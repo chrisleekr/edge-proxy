@@ -179,7 +179,9 @@ func TestRefusedBatchIsCountedNotResent(t *testing.T) {
 	}
 	_, span := p.Tracer("test").Start(t.Context(), "GET")
 	span.End()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// Longer than the exporter's longest first retry wait (7.5s), so a resend
+	// would reach the collector before shutdown gives up.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	_ = p.Shutdown(ctx)
 	if n := posts.Load(); n != 1 {
