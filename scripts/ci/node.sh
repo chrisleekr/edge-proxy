@@ -3,15 +3,15 @@
 # machine has none. Keep in step with node-version in
 # .github/workflows/ci.yml and the Node stage of build/admin.Dockerfile and
 # build/autopilot.Dockerfile.
-node_version="26.13.1"
+node_version="26.14.0"
 
 if ! command -v node >/dev/null; then
   # GitLab's Go image has no Node: install the pinned release, checked
   # against hashes recorded here rather than ones fetched alongside it.
   # .tar.gz because that image has no xz.
   case "$(uname -m)" in
-    x86_64) arch=x64 sha=518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778 ;;
-    aarch64) arch=arm64 sha=80a330b35415382878df18d41afbd106ea89bfb3be0087d6608e289a14c5cc7d ;;
+    x86_64) arch=x64 sha=a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c ;;
+    aarch64) arch=arm64 sha=206121672327663b8b41d73a3a72bd412f4e5d336aad55cbdb3abe4af06787c7 ;;
     *) echo "no pinned Node for $(uname -m)" >&2; exit 1 ;;
   esac
   tarball="node-v${node_version}-linux-${arch}.tar.gz"

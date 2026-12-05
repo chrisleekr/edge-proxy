@@ -97,7 +97,11 @@ func New(c Config, instance string, log *slog.Logger) (*Provider, error) {
 	// exporter, which reports while it reads its environment.
 	otel.SetLogger(logr.FromSlogHandler(log.Handler()))
 	otel.SetErrorHandler(&errorLog{log: log})
-	exp, err := otlptracehttp.New(context.Background(), otlptracehttp.WithEndpointURL(c.Endpoint))
+	// The batcher exports one batch at a time, so a retried batch blocks the
+	// rest while the queue drops spans anyway, and its failure is counted
+	// only after up to a minute of retries. A failed batch is dropped and
+	// counted at once instead; the next batch is the retry.
+	exp, err := otlptracehttp.New(context.Background(), otlptracehttp.WithEndpointURL(c.Endpoint), otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}))
 	if err != nil {
 		return nil, fmt.Errorf("trace exporter: %w", err)
 	}

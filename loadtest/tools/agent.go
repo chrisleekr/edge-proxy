@@ -274,7 +274,11 @@ func (a *agentRunner) run(ctx context.Context, c claimed) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", s.Tool, err)
 		}
-		out, _ := res.StructuredContent.(map[string]any)
+		// The SDK decodes numbers as json.Number; a round trip gives the float64 that absorb reads.
+		var out map[string]any
+		if b, err := json.Marshal(res.StructuredContent); err == nil {
+			_ = json.Unmarshal(b, &out)
+		}
 		if res.IsError {
 			log.Printf("case %d: %s refused: %s", c.CaseID, s.Tool, text(res))
 			continue
