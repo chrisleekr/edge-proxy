@@ -138,7 +138,7 @@ services:
       retries: 30
 
   valkey:
-    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     # Rate-limit state has TTLs and needs no persistence.
     command: [valkey-server, --save, "", --appendonly, "no"]
     healthcheck:
@@ -206,7 +206,7 @@ services:
   # make demo only: Routes in admin is built from these lines. It reads
   # Docker's socket to find edge-1's output, which a load test never needs.
   log-shipper:
-    image: timberio/vector:0.62.0-distroless-libc@sha256:22100806cedabab3768edd6ac919be1a3a026b1020c5b280174a54573572db9d
+    image: timberio/vector:0.63.0-distroless-libc@sha256:5f46b23416108245581f8b87550ca1c1b23be78fb7dac9c4f51207ad03afc904
     profiles: [demo]
     command: [--config, /etc/vector/vector.yaml]
     configs: [{ source: vector, target: /etc/vector/vector.yaml }]
@@ -249,7 +249,7 @@ services:
   # Three-shard Valkey cluster, fixed IPs because nodes
   # announce addresses, not names.
   valkey-c1: &cluster-node
-    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     profiles: [cluster]
     command: [valkey-server, --cluster-enabled, "yes", --cluster-require-full-coverage, "no", --save, "", --appendonly, "no"]
     networks: { default: { ipv4_address: 10.77.0.21 } }
@@ -260,7 +260,7 @@ services:
     <<: *cluster-node
     networks: { default: { ipv4_address: 10.77.0.23 } }
   valkey-cluster-init:
-    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     profiles: [cluster]
     depends_on: [valkey-c1, valkey-c2, valkey-c3]
     command: [sh, -c, "sleep 2 && valkey-cli --cluster create 10.77.0.21:6379 10.77.0.22:6379 10.77.0.23:6379 --cluster-replicas 0 --cluster-yes"]
