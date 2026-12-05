@@ -76,13 +76,24 @@ export function Input({ label, hint, info, className = '', ...props }: InputHTML
   );
 }
 
+// Logo is inline so it follows the text colour and needs no request.
+export function Logo({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true" className={className}>
+      <path d="M2 6H10L18 14H30V18H18L10 26H2V22H8L12 18H2V14H12L8 10H2Z" />
+      <rect x="18" y="4" width="6" height="8" />
+      <rect x="18" y="20" width="6" height="8" />
+    </svg>
+  );
+}
+
 // Page owns the screen's title: it names the browser tab and takes focus
 // on arrival, so keyboard and screen reader users land on the new screen
 // instead of on the body.
 export function Page({ title, info, actions, children }: { title: string; info?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   const h1 = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    document.title = `${title} · Edge Policy Admin`;
+    document.title = `${title} · Edge Proxy`;
   }, [title]);
   useEffect(() => h1.current?.focus({ preventScroll: true }), []);
   // A #id address (a Find result, a Jump link) lands on its card.

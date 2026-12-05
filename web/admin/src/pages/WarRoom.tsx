@@ -78,7 +78,7 @@ export function WarRoom() {
   const zoom = !live && zoomed?.key === key ? zoomed : null;
 
   useEffect(() => {
-    document.title = 'War room · Edge Policy Admin';
+    document.title = 'War room · Edge Proxy';
   }, []);
   useEffect(() => {
     if (!expanded) return;

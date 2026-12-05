@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useState } from 'react';
-import { api, meQuery } from '../api';
+import { api, meQuery, providersQuery } from '../api';
+import { useSearch } from '../router';
 import { Badge, Button, Card, Check, ConfirmButton, ErrorBox, Hint, Notice, Input, Page, Table, day, when } from '../ui';
 
 interface User {
@@ -299,12 +300,81 @@ function Tokens() {
   );
 }
 
+const linkFailures: Record<string, string> = {
+  expired: 'That link took too long. Try again.',
+  refused: 'The provider refused the sign-in.',
+  busy: 'Too many attempts. Wait a moment and try again.',
+  failed: 'Linking failed. Try again.',
+  unavailable: 'The provider is not answering. Try again later.',
+  session: 'Your session changed during the link. Try again.',
+  taken: 'That account is already linked to another admin user.',
+};
+
+function SignInMethod({ id, name, email }: { id: string; name: string; email?: string | undefined }) {
+  const qc = useQueryClient();
+  const [password, setPassword] = useState('');
+  const link = useMutation({
+    mutationFn: () => api<{ url: string }>('POST', `/api/auth/oidc/${encodeURIComponent(id)}/link`, { current: password }),
+    onSuccess: ({ url }) => window.location.assign(url),
+  });
+  const unlink = useMutation({
+    mutationFn: () => api('DELETE', `/api/auth/oidc/${encodeURIComponent(id)}`),
+    onSuccess: () => qc.invalidateQueries(meQuery),
+  });
+  if (email !== undefined)
+    return (
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center gap-3">
+          <span className="text-body">
+            {name}: Linked as {email}
+          </span>
+          <ConfirmButton
+            variant="danger"
+            title={`Unlink ${name}?`}
+            action="Unlink"
+            confirm={`You can no longer sign in with ${name}.`}
+            disabled={unlink.isPending}
+            onConfirm={() => unlink.mutate()}
+          >
+            Unlink
+          </ConfirmButton>
+        </div>
+        <ErrorBox error={unlink.error} />
+      </div>
+    );
+  return (
+    <form className="flex max-w-sm flex-col gap-2" onSubmit={(e) => (e.preventDefault(), link.mutate())}>
+      <Input label={`Current password (to link ${name})`} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+      <ErrorBox error={link.error} />
+      <Button type="submit" className="self-start" disabled={link.isPending}>
+        Link {name}
+      </Button>
+    </form>
+  );
+}
+
 export function Account() {
+  const providers = useQuery(providersQuery).data?.providers ?? [];
+  const me = useQuery(meQuery).data;
+  const [search] = useSearch();
+  const linked = providers.find((p) => p.id === search.get('linked'));
+  const linkFailure = linkFailures[search.get('link_error') ?? ''];
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const change = useMutation({ mutationFn: () => api('POST', '/api/auth/password', { current, new: next }), onSuccess: () => window.location.assign('/') });
   return (
     <Page title="Account">
+      {linked && <Notice>Linked {linked.name}. You can now sign in with it.</Notice>}
+      {linkFailure && <Notice tone="red">{linkFailure}</Notice>}
+      {providers.length > 0 && (
+        <Card title="Sign-in methods">
+          <div className="flex flex-col gap-4">
+            {providers.map((p) => (
+              <SignInMethod key={p.id} id={p.id} name={p.name} email={me?.identities?.find((i) => i.provider === p.id)?.email} />
+            ))}
+          </div>
+        </Card>
+      )}
       <Card title="Change password">
         <form className="flex max-w-sm flex-col gap-2" onSubmit={(e) => (e.preventDefault(), change.mutate())}>
           <Input label="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />

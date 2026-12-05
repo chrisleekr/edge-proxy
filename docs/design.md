@@ -35,7 +35,7 @@ An admin service with an admin UI manages that policy. The edge does not replace
 | JWT | Validated at the edge. Issuers defined once; access rules choose which are accepted |
 | JWKS | URL set in admin. If keys were never obtained, traffic passes. Once obtained, the latest good set is kept forever |
 | Locale | From `Accept-Language` only. Optional |
-| Admin auth | Username/password now, OIDC later, behind extensible interfaces |
+| Admin auth | Username/password and OpenID Connect, behind extensible interfaces |
 | Audit | Everything, kept forever, append-only, tamper-evident, visible in the admin UI |
 | Publishing | No second approver. Every publish is a version you can view, compare and revert. Degraded publishes roll back automatically; every signal is configurable |
 | Deployables | Edge and admin are separate. Only the edge scales |
@@ -922,7 +922,7 @@ Configs are small: they're bounded by the budgets in [§12.2](#122-validation-on
 
 Three independent layers:
 
-1. **Authenticators** prove who someone is: local password now, OIDC next, SAML or LDAP later.
+1. **Authenticators** prove who someone is: local password and OIDC, SAML or LDAP later.
 2. **Identity linking** maps that proof to one internal user, so one user can log in several ways.
 3. **Authorization** checks permissions.
 
@@ -976,11 +976,14 @@ type SecondFactor interface {
 
 **Requests:** each JSON body is one value, read through [`http.MaxBytesReader`](https://pkg.go.dev/net/http#MaxBytesReader): 10 MB for API calls, 2 MB for a stats report, 8 KB for login. A larger body gets 413 and data after the value gets 400. The server sets `ReadTimeout` 30s and `IdleTimeout` 120s, and no `WriteTimeout`, because audit export streams its response.
 
-**OIDC (next):**
-- `github.com/coreos/go-oidc/v3` + `golang.org/x/oauth2`, authorization code flow with PKCE, `state`, `nonce`.
-- **Provider settings live in deployment config, not the UI.** UI-editable settings would let an admin add an IdP they control, or lock everyone out.
-- Roles come from `group_role_mappings`.
-- Local login can be limited to break-glass accounts, which require MFA.
+**OIDC (built):**
+- `github.com/coreos/go-oidc/v3` + `golang.org/x/oauth2`, authorization code flow with PKCE, `state`, `nonce`. The three secrets live in a `__Host-` cookie that lasts 10 minutes and is cleared by every callback; its `state` is checked before any call to the provider. The cookie is signed with HMAC-SHA256 under a key derived (HKDF) from the current audit key, so every replica can check it and a browser can't write its own: a forged link intent bound to a stolen session would otherwise skip the password check.
+- **Provider settings live in deployment config, not the UI** (`ADMIN_PUBLIC_URL`, `OIDC_PROVIDERS_FILE`). UI-editable settings would let an admin add an IdP they control, or lock everyone out.
+- **Identity is the issuer plus `sub`**, stored in `user_identities`. The email is kept for display only, and there is no automatic sign-up and no linking by email.
+- **Linking is explicit:** a signed-in user confirms their password (the strict password-change budget) and the provider asks them to sign in again; the callback must still find the same session. Callbacks spend only the per-peer login budget, because a shared per-provider key would let one sprayer lock everyone out.
+- **Discovery is lazy,** so admin starts with the provider down; a failure is not retried for 30 seconds.
+- **Groups are not mapped yet,** so roles stay on the Users page and `group_role_mappings` is unused.
+- **`PASSWORD_SIGN_IN=false`** leaves only providers and makes `POST /api/auth/login` answer 404. Setting it back to `true` is the break-glass.
 
 **Bootstrap and machines:**
 - The first `admin` is created from the CLI (`admin create-user <name> admin`, password on stdin), or at first start from `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD_FILE` when no user exists yet. There are no default credentials.
@@ -1503,7 +1506,7 @@ The guard excludes from the cohort counts only keys holding at least 5% of a rul
 - Body inspection.
 - Per-message WebSocket limits.
 - Multi-region quotas.
-- OIDC: designed, built after local auth.
+- Mapping provider groups to roles (OIDC sign-in itself is built).
 
 ## 21. Glossary
 

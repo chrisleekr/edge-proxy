@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -111,6 +112,13 @@ type Server struct {
 	// connClient calls the connectors; connTimeout bounds each call.
 	connClient  *http.Client
 	connTimeout time.Duration
+	// oidcHTTP calls the sign-in providers: deployment config, so no SSRF
+	// guard, but never a redirect. oidc holds them by id.
+	oidcHTTP *http.Client
+	oidc     map[string]*oidcProvider
+	// oidcKey signs the oidc cookie. It is derived from the audit key, which
+	// every replica holds outside Postgres, under its own label.
+	oidcKey []byte
 
 	// registered lists every route as "METHOD /path permission", so a test
 	// can check the API reference against it.
@@ -141,6 +149,16 @@ func NewServer(cfg *Config, db *pgxpool.Pool, log *slog.Logger) *Server {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	s.connTimeout = connCallTimeout
+	s.oidcHTTP = &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	s.oidc = map[string]*oidcProvider{}
+	// A 32-byte SHA-256 output from a key LoadConfig checked; it cannot fail.
+	s.oidcKey, _ = hkdf.Key(sha256.New, cfg.Audit.Keys[cfg.Audit.Current], nil, "edge-proxy oidc sign-in state", 32)
+	for _, o := range cfg.OIDC {
+		s.oidc[o.ID] = &oidcProvider{cfg: o}
+	}
 	s.routes()
 	return s
 }

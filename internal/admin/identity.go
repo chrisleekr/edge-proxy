@@ -85,23 +85,30 @@ func (k *knownPeers) sweep(now time.Time) {
 // throttle takes one password attempt for user from peer from each budget.
 func (s *Server) throttle(user, peer string) bool {
 	now := s.now()
-	ms := now.UnixMilli()
-	take := func(l *ratelimit.Local[string], key string, p ratelimit.Params) bool {
-		res, tracked := l.Take(key, p, ms)
-		if !tracked {
-			res, _ = s.overflow.Take("overflow", overflowAttempts, ms)
-		}
-		return res.Allowed
-	}
-	if !take(s.pairLimit, user+"\x00"+peer, pairAttempts) || !take(s.ipLimit, peer, peerAttempts) {
+	if !s.take(s.pairLimit, user+"\x00"+peer, pairAttempts) || !s.peerAllowed(peer) {
 		return false
 	}
-	return s.known.has(user, peer, now) || take(s.userLimit, user, userAttempts)
+	return s.known.has(user, peer, now) || s.take(s.userLimit, user, userAttempts)
+}
+
+// peerAllowed spends one attempt from the peer's budget. OIDC callbacks use
+// only this: they carry no username, and a shared key would let one sprayer
+// lock everyone out.
+func (s *Server) peerAllowed(peer string) bool { return s.take(s.ipLimit, peer, peerAttempts) }
+
+func (s *Server) take(l *ratelimit.Local[string], key string, p ratelimit.Params) bool {
+	ms := s.now().UnixMilli()
+	res, tracked := l.Take(key, p, ms)
+	if !tracked {
+		res, _ = s.overflow.Take("overflow", overflowAttempts, ms)
+	}
+	return res.Allowed
 }
 
 func (s *Server) identityRoutes() {
 	s.public("POST /api/auth/login", s.login)
 	s.handle("POST /api/auth/logout", "", s.logout)
+	s.oidcRoutes()
 	s.handle("GET /api/auth/me", "", s.me)
 	s.handle("POST /api/auth/password", "", s.changePassword)
 	s.handle("GET /api/roles", "", s.listRoles)
@@ -124,12 +131,15 @@ var (
 const maxLoginBody = 8 << 10
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
+	if !s.cfg.PasswordSignIn {
+		return fail(http.StatusNotFound, "password sign-in is turned off")
+	}
 	var in struct{ Username, Password string }
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
 	if err := readJSON(w, r, &in); err != nil {
 		return err
 	}
-	ctx, now := r.Context(), s.now()
+	ctx := r.Context()
 	name := strings.ToLower(in.Username)
 	if len(name) > 64 {
 		name = name[:64] // audit stores what was tried, bounded
@@ -156,8 +166,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		}
 		return errLogin
 	}
+	if err := s.signIn(w, r, userID, name, map[string]string{"peer": s.peer(r)}); err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, map[string]string{"username": name})
+}
+
+// signIn starts a new session for a user whose credentials were checked, and
+// audits it. Password and OIDC sign-ins share it so both rotate the session.
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request, userID, name string, details map[string]string) error {
+	ctx, now := r.Context(), s.now()
 	token, h := newSecret()
-	err = s.change(ctx, "user:"+name, func(tx pgx.Tx) (admindb.Event, error) {
+	err := s.change(ctx, "user:"+name, func(tx pgx.Tx) (admindb.Event, error) {
 		// A new session on every login: an ID planted before login is never used.
 		if c, err := r.Cookie(sessionCookie); err == nil {
 			if _, err := tx.Exec(ctx, "UPDATE sessions SET revoked_at = $1 WHERE id_hash = $2", now, hashSecret(c.Value)); err != nil {
@@ -166,7 +186,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		}
 		_, err := tx.Exec(ctx, "INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at) VALUES ($1, $2, $3, $3, $4)",
 			h, userID, now, now.Add(s.cfg.SessionMaxAge))
-		return admindb.Event{Action: "auth.login.success", Target: name, Details: map[string]string{"peer": s.peer(r)}}, err
+		return admindb.Event{Action: "auth.login.success", Target: name, Details: details}, err
 	})
 	if err != nil {
 		return err
@@ -176,7 +196,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		Name: sessionCookie, Value: token, Path: "/", MaxAge: int(s.cfg.SessionMaxAge / time.Second),
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
-	return writeJSON(w, http.StatusOK, map[string]string{"username": name})
+	return nil
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, p *principal) error {
@@ -202,6 +222,13 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, p *principal) error 
 	}
 	slices.Sort(perms)
 	me := map[string]any{"username": p.username, "permissions": perms}
+	if p.userID != "" {
+		ids, err := s.identities(r.Context(), p.userID)
+		if err != nil {
+			return err
+		}
+		me["identities"] = ids
+	}
 	// Only stats pages link to the log store.
 	if s.cfg.LogSearchURL != "" && p.can("stats.read") {
 		me["log_search_url"] = s.cfg.LogSearchURL

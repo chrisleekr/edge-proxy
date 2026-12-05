@@ -18,6 +18,10 @@ validation:
 
 theme:
   name: material
+  custom_dir: overrides
+  favicon: assets/favicon.svg
+  icon:
+    logo: edge-proxy/logo
   features:
     - navigation.tabs
     - navigation.tabs.sticky
