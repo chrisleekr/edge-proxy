@@ -9,8 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -39,10 +41,30 @@ const (
 
 var errProviderDown = errors.New("provider discovery failed")
 
-// logErr caps a provider error for the log: go-oidc embeds the whole discovery
-// body in its errors and oauth2 up to 1 MiB of the token response.
-func logErr(err error) string {
-	return strings.ToValidUTF8(err.Error()[:min(len(err.Error()), 256)], "")
+// providerCode is an RFC 6749 error code, which the provider controls.
+var providerCode = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// logErr describes a provider failure without provider-controlled text: go-oidc
+// embeds the discovery body in its errors and oauth2 the token response, so
+// anything but the status, a well-formed error code, or a transport error
+// (which holds no provider body) is reduced to category.
+func logErr(err error, category string) string {
+	var re *oauth2.RetrieveError
+	var ue *url.Error
+	switch {
+	case errors.As(err, &re):
+		code := ""
+		if providerCode.MatchString(re.ErrorCode) {
+			code = re.ErrorCode
+		}
+		return fmt.Sprintf("token endpoint answered %d %s", re.Response.StatusCode, code)
+	// The cap error is wrapped as text by oauth2 and go-oidc, so errors.Is can't see it.
+	case strings.Contains(err.Error(), errBodyTooLarge.Error()):
+		return errBodyTooLarge.Error()
+	case errors.As(err, &ue):
+		return ue.Error()
+	}
+	return category
 }
 
 // oidcState is the oidc cookie's content.
@@ -102,7 +124,7 @@ func (s *Server) discover(ctx context.Context, o *oidcProvider) (*oidc.Provider,
 	p, err := oidc.NewProvider(ctx, o.cfg.Issuer)
 	if err != nil {
 		o.failed = s.now()
-		s.log.Warn("oidc discovery failed", "provider", o.cfg.ID, "err", logErr(err))
+		s.log.Warn("oidc discovery failed", "provider", o.cfg.ID, "err", logErr(err, "bad provider response"))
 		return nil, errProviderDown
 	}
 	// The client secret goes to the token endpoint, and keys are fetched from jwks_uri.
@@ -279,6 +301,11 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	// Before any network call, so a forged or stale callback costs nothing.
 	if o == nil || !ok || st.Provider != o.cfg.ID || subtle.ConstantTimeCompare([]byte(st.State), []byte(q.Get("state"))) != 1 {
+		// A signed-in user's link outlived its cookie: the Shell shows no sign-in error, Account does.
+		if _, err := r.Cookie(sessionCookie); err == nil {
+			http.Redirect(w, r, "/account?link_error=expired", http.StatusFound)
+			return nil
+		}
 		return s.oidcDone(w, r, st, "expired")
 	}
 	// After the guard, so a stale callback from another tab leaves a newer flow's cookie alone.
@@ -296,7 +323,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	}
 	id, err := s.exchange(r.Context(), o, p, q.Get("code"), st)
 	if err != nil {
-		s.log.Warn("oidc sign-in failed", "provider", o.cfg.ID, "err", logErr(err)) // never the code or tokens
+		s.log.Warn("oidc sign-in failed", "provider", o.cfg.ID, "err", logErr(err, "id token rejected")) // never the code or tokens
 		return s.oidcDone(w, r, st, "failed")
 	}
 	if st.Intent == intentLink {

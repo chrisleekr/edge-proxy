@@ -116,6 +116,7 @@ function UserList() {
   const qc = useQueryClient();
   const users = useQuery({ queryKey: ['users'], queryFn: () => api<User[]>('GET', '/api/users') });
   const me = useQuery(meQuery);
+  const passwordOff = useQuery(providersQuery).data?.password === false;
   const disable = useMutation({ mutationFn: (id: string) => api('POST', `/api/users/${id}/disable`), onSuccess: () => qc.invalidateQueries({ queryKey: ['users'] }) });
   const [form, setForm] = useState({ username: '', email: '', password: '', roles: ['viewer'] });
   const create = useMutation({
@@ -179,7 +180,11 @@ function UserList() {
             <ErrorBox error={create.error} />
             {create.isSuccess && (
               <div className="mb-2">
-                <Notice>Added {create.variables.username}. They can sign in with the initial password.</Notice>
+                <Notice>
+                  {passwordOff
+                    ? `Added ${create.variables.username}. Password sign-in is off, so they can't sign in yet: turn it on so they can sign in and link a provider on Account.`
+                    : `Added ${create.variables.username}. They can sign in with the initial password.`}
+                </Notice>
               </div>
             )}
             <Button type="submit" variant="primary" disabled={create.isPending}>
@@ -307,7 +312,7 @@ const linkFailures: Record<string, string> = {
   failed: 'Linking failed. Try again.',
   unavailable: 'The provider is not answering. Try again later.',
   session: 'Your session changed during the link. Try again.',
-  taken: 'That account is already linked, to you or to another admin user.',
+  taken: 'This provider may already be linked to your admin account, or this provider account may already be linked to another admin user.',
 };
 
 function SignInMethod({ id, name, email }: { id: string; name: string; email?: string | undefined }) {

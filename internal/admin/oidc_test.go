@@ -39,6 +39,7 @@ type fakeIdP struct {
 	tamperNonce bool
 	down        bool
 	tweak       func(doc map[string]any) // edits the discovery document
+	tokenBody   string                   // answers the token endpoint with 400 and this body when set
 	tokenCalls  int
 	lastQuery   url.Values
 	codes       map[string]fakeCode
@@ -86,6 +87,12 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.tokenCalls++
+		if f.tokenBody != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(f.tokenBody))
+			return
+		}
 		c, ok := f.codes[r.PostFormValue("code")]
 		sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
 		if !ok || base64.RawURLEncoding.EncodeToString(sum[:]) != c.challenge {
@@ -327,6 +334,26 @@ func TestOIDCSignIn(t *testing.T) {
 		}
 	})
 
+	t.Run("a signed-in browser whose oidc cookie is gone goes back to Account", func(t *testing.T) {
+		f := newFakeIdP(t)
+		h := oidcHarness(t, f, nil)
+		h.user("alice", "viewer")
+		c := h.browser()
+		_ = h.signInAs(c, "alice")
+		wantRedirect(t, c.do("GET", "/api/auth/oidc/auth0/callback?code=c&state=s", nil), "/account?link_error=expired")
+	})
+
+	t.Run("a token error's text from the provider never reaches the log", func(t *testing.T) {
+		f := newFakeIdP(t)
+		h := oidcHarness(t, f, nil)
+		f.set(func() { f.tokenBody = `{"error":"invalid_grant","error_description":"SECRET-MARKER"}` })
+		wantRedirect(t, h.continueWith(h.browser(), f, "auth0"), "/?signin=failed")
+		logs := h.logs.String()
+		if !strings.Contains(logs, "invalid_grant") || strings.Contains(logs, "SECRET-MARKER") {
+			t.Fatalf("log = %s", logs)
+		}
+	})
+
 	t.Run("a matching callback clears the cookie even when it fails", func(t *testing.T) {
 		f := newFakeIdP(t)
 		h := oidcHarness(t, f, nil)
@@ -462,7 +489,7 @@ func TestOIDCLink(t *testing.T) {
 			r.AddCookie(&http.Cookie{Name: oidcCookie, Value: value})
 			w := httptest.NewRecorder()
 			h.s.Handler().ServeHTTP(w, r)
-			if got := w.Header().Get("Location"); got != "/?signin=expired" {
+			if got := w.Header().Get("Location"); got != "/account?link_error=expired" {
 				t.Fatalf("%s: went to %q", name, got)
 			}
 		}
@@ -682,6 +709,7 @@ func TestLoadConfigOIDC(t *testing.T) {
 		return file(string(b))
 	}
 	good := prov()
+	oneProvider := `[{"id":"a","name":"A","issuer":"https://i/","client_id":"c","client_secret":"s"}]`
 	cases := []struct {
 		name string
 		set  map[string]string
@@ -700,6 +728,9 @@ func TestLoadConfigOIDC(t *testing.T) {
 		{"issuer with an empty fragment", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": prov("issuer", "https://idp.example.com/#")}, "no query or fragment"},
 		{"a second JSON value after the array", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": file(`[{"id":"a","name":"A","issuer":"https://i/","client_id":"c","client_secret":"s"}] {}`)}, "must hold one JSON array"},
 		{"whitespace after the array", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": file(`[{"id":"a","name":"A","issuer":"https://i/","client_id":"c","client_secret":"s"}]` + "\n\n ")}, ""},
+		{"a file of exactly 64 KiB", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": file(oneProvider + strings.Repeat(" ", 64<<10-len(oneProvider)))}, ""},
+		{"a file one byte over 64 KiB", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": file(oneProvider + strings.Repeat(" ", 64<<10-len(oneProvider)+1))}, "is over 64 KiB"},
+		{"a second value after padding to 64 KiB", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": file(oneProvider + strings.Repeat(" ", 64<<10-len(oneProvider)) + "{}")}, "is over 64 KiB"},
 		{"http issuer", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": prov("issuer", "http://idp.example.com")}, "issuer must be an https URL"},
 		{"bad id", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": prov("id", "Auth/0")}, "id must be 1 to 32"},
 		{"missing client secret", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": prov("client_secret", "")}, "name, client_id and client_secret are required"},

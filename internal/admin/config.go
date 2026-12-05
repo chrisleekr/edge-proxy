@@ -106,6 +106,9 @@ type OIDCProvider struct {
 // maxOIDCProviders bounds the sign-in page and the per-provider discovery cache.
 const maxOIDCProviders = 8
 
+// maxOIDCFile bounds the providers file read at startup.
+const maxOIDCFile = 64 << 10
+
 var oidcID = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 // Connector is an HTTP API and its bearer token, empty for none.
@@ -401,8 +404,18 @@ func readOIDCProviders(p *envparse.Parser, path string) []OIDCProvider {
 		return nil
 	}
 	defer func() { _ = f.Close() }()
+	// One byte past the limit tells a file of exactly the limit from a longer one.
+	raw, err := io.ReadAll(io.LimitReader(f, maxOIDCFile+1))
+	if err != nil {
+		p.Fail("OIDC_PROVIDERS_FILE", "cannot read the file")
+		return nil
+	}
+	if len(raw) > maxOIDCFile {
+		p.Fail("OIDC_PROVIDERS_FILE", "is over 64 KiB")
+		return nil
+	}
 	var list []OIDCProvider
-	d := json.NewDecoder(io.LimitReader(f, 64<<10))
+	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&list); err != nil {
 		p.Fail("OIDC_PROVIDERS_FILE", "is not a JSON array of providers: "+err.Error())
