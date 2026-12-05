@@ -1,7 +1,7 @@
 // Command tools runs the load-test environment's helpers:
 //
 //	tools upstream   mock upstream: ?latency=10ms&status=503, /sse streams
-//	tools idp        mock IdP over TLS with its own CA: /jwks.json, /token?sub=
+//	tools idp        mock IdP over TLS with its own CA: /jwks.json, /token?sub=, and OIDC sign-in for admin: discovery, :8090/authorize, /oidc/token
 //	tools seed       first user, test policy published, edge token file
 //	tools bootstrap  write a bootstrap snapshot of the test policy to $SHARED
 //	tools probe URL  wait until URL answers 200, for the image smoke
@@ -155,6 +155,15 @@ func idp() error {
 		}
 		_, _ = io.WriteString(w, s)
 	})
+	om := newOIDCMock(signer)
+	mux.HandleFunc("GET /.well-known/openid-configuration", om.discovery)
+	mux.HandleFunc("POST /oidc/token", om.token)
+	// Plain HTTP and published to the host, so a browser there can be sent to it.
+	go func() {
+		auth := http.NewServeMux()
+		auth.HandleFunc("GET /authorize", om.authorize)
+		log.Print((&http.Server{Addr: ":8090", Handler: auth, ReadHeaderTimeout: 5 * time.Second}).ListenAndServe())
+	}()
 	srv := &http.Server{Addr: ":8443", Handler: mux, ReadHeaderTimeout: 5 * time.Second, TLSConfig: &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}}, MinVersion: tls.VersionTLS12}}
 	return srv.ListenAndServeTLS("", "")

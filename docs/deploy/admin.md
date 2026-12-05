@@ -25,6 +25,9 @@ Environment variables only. The image's commands:
 | `JWKS_ALLOWED_HOSTS` | none | Same as the edge's: JWKS hosts allowed to resolve to private addresses. Admin also fetches the [IP lists](../use/ip-lists.md) added in the UI through this guard, so a list served from a private host needs its host here |
 | `VERIFIED_BOT_SOURCES` | none | Comma-separated `https` URLs, at most 16, of crawler IP range lists in the JSON format Google publishes. No query, credentials or fragment. See below |
 | `ADMIN_TRUSTED_PROXIES` | none | CIDRs or IPs of admin's own HTTPS proxy. Login throttling and audit then use the rightmost `X-Forwarded-For` address it didn't add; without it every user shares the proxy's login budget |
+| `ADMIN_PUBLIC_URL` | none | The origin people type to reach admin, such as `https://admin.example.com`: `https` with no path, or `http://localhost` and `http://127.0.0.1` (any port) for a local demo. Sign-in providers return people to `<ADMIN_PUBLIC_URL>/api/auth/oidc/<id>/callback`. Never taken from the request's `Host`. Set it together with `OIDC_PROVIDERS_FILE` |
+| `OIDC_PROVIDERS_FILE` | none | JSON file of the sign-in providers, 1 to 8. See [Single sign-on](#single-sign-on). Set it together with `ADMIN_PUBLIC_URL` |
+| `PASSWORD_SIGN_IN` | `true` | `false` hides the password form and answers `POST /api/auth/login` with 404, so people sign in only through a provider. Refused without `OIDC_PROVIDERS_FILE`. To get back in if the provider is lost, set it to `true` and restart. A user can link a provider only from a session, so with `false` a user added later can't sign in until it is `true` again |
 | `INSTANCE` | hostname | Replica name |
 | `LOG_SEARCH_URL` | none | Your log store's search, as an http or https URL template with no credentials, such as `https://logs.example.com/search?q=status:{status}%20host:{host}&from={from}&to={to}`. **Stats**, **Dashboard**, a route and an anomaly then link their counts to the matching access lines there; admin stores counts only. See below |
 | `ALERTMANAGER_URL` | none | Alertmanager's base URL, such as `http://alertmanager.monitoring.svc:9093`. Admin posts [anomaly notifications](../operate/notifications.md) to its `/api/v2/alerts`. Without it, anomalies are only shown in admin |
@@ -65,6 +68,35 @@ Environment variables only. The image's commands:
 **`METRICS_LINK_URL`:** `{query}`, `{from_ms}` and `{to_ms}` (Unix milliseconds) are URL-encoded. Prometheus's own UI takes no Unix milliseconds, so its link shows the range ending when it is opened, not the window the tool queried. The Prometheus tools answer it as `link`; unset, `link` is `null`.
 
 **Tracing on admin:** `TRACE_SHUTDOWN_TIMEOUT` bounds only the final flush, and a caller's sampled flag is followed only from `ADMIN_TRUSTED_PROXIES`; see [Monitoring](../operate/monitoring.md#admin-traces).
+
+## Single sign-on
+
+Admin can sign people in through any OpenID Connect provider (Auth0, Okta, Entra, Google, Keycloak), alongside passwords. Providers are deployment config, never the UI, so an admin user can't add an identity provider they control. Roles stay on the Users page; groups from the provider are not mapped.
+
+`OIDC_PROVIDERS_FILE` holds client secrets, so mount it from a secret. It is a JSON array of 1 to 8 providers, at most 64 KiB, and unknown fields are refused:
+
+```json
+[{"id": "auth0", "name": "Auth0", "issuer": "https://dev-xxxx.us.auth0.com/", "client_id": "...", "client_secret": "..."}]
+```
+
+- `id`: 1 to 32 lowercase letters, digits or `-`, unique. It appears in the callback URL.
+- `name`: the label on the sign-in page's "Continue with" button.
+- `issuer`: an `https` URL that must equal the `issuer` in the provider's discovery document exactly, including a trailing slash.
+- `client_id` and `client_secret`: required.
+
+Admin uses authorization code flow with PKCE, `state` and `nonce`, and asks for the `openid email profile` scopes. A person's identity is the issuer and the `sub` claim, never the email. There is no automatic sign-up and no linking by email: a provider account nobody linked is refused and the attempt is audited.
+
+**Linking.** A signed-in user links a provider on **Account**, after entering their current password. The provider then asks them to sign in again, and on return admin stores the issuer, `sub` and email (shown as "linked as", never matched on). A provider account can be linked to one user, and a user can link one account per provider. Linking needs a session, so a new user signs in with their password first, while `PASSWORD_SIGN_IN` is `true`. Unlinking is also on Account. Both are audited (`auth.identity.link` and `auth.identity.unlink`), and each sign-in records its `method`.
+
+**Availability.** Admin starts and serves with the provider down. It contacts the provider when someone first signs in or links, and after a failure doesn't try again for 30 seconds; people see "the provider isn't answering" and can use their password. Admin calls providers without the private-address guard, because the file is deployment config, and follows no redirects. A private CA is trusted through `SSL_CERT_FILE`.
+
+**Break-glass.** Every user keeps a password, because creating one requires it. With `PASSWORD_SIGN_IN=false`, set it back to `true` and restart to sign in with a password again. Admin refuses to start when `OIDC_PROVIDERS_FILE` is missing, unreadable or invalid, whatever `PASSWORD_SIGN_IN` says: repair the file, or unset both `OIDC_PROVIDERS_FILE` and `ADMIN_PUBLIC_URL`, and restart.
+
+**Auth0.**
+
+1. Create an application of type **Regular Web Application**.
+2. Add `https://<host>/api/auth/oidc/auth0/callback` to **Allowed Callback URLs**, with `<host>` the host in `ADMIN_PUBLIC_URL`. Allowed Logout URLs are not needed.
+3. Use `https://<tenant>.auth0.com/` as the issuer, with the trailing slash, and the application's client ID and secret.
 
 ## Connectors
 

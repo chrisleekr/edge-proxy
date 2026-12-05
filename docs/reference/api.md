@@ -8,8 +8,10 @@ Draft writes and publish use optimistic concurrency: send the `ETag` from the la
 
 | Method and path | Permission | Does |
 |---|---|---|
-| `POST /api/auth/login` | public | Session sign-in |
-| `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/password` | signed in | Sign out, current user (with `log_search_url`, the deployment's `LOG_SEARCH_URL`, when it is set), change password |
+| `POST /api/auth/login` | public | Session sign-in; 404 when `PASSWORD_SIGN_IN` is `false` |
+| `GET /api/auth/providers`, `GET /api/auth/oidc/{id}/start`, `GET /api/auth/oidc/{id}/callback` | public | The sign-in methods (`{password, providers: [{id, name}]}`), then the redirect to a [provider](../deploy/admin.md#single-sign-on) and its return. Failures redirect to `/?signin=<reason>` or, when linking, `/account?link_error=<reason>` |
+| `POST /api/auth/oidc/{id}/link`, `DELETE /api/auth/oidc/{id}` | signed in with a session | Link a provider to your account (body `{current}`, your password, spending the same budget as changing it; returns `{url}` to send the browser to), and unlink it. Both need a session: a bearer token gets 403 |
+| `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/password` | signed in | Sign out, current user (with `identities`, the providers linked, and `log_search_url`, the deployment's `LOG_SEARCH_URL`, when it is set), change password |
 | `GET /api/roles` | signed in | Roles and their permissions |
 | `GET /api/draft` | `config.read` | Read the draft: `{config, tests}`, people's rules only, plus `overlay`, the active version's [autopilot rules](../use/publishing.md#autopilot-rules) that have not expired, and `adopted`, the ones adopted since the last publish |
 | `PUT /api/draft` | `config.write` | Replace the draft; a save validates everything |

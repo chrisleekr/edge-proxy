@@ -87,6 +87,12 @@ export interface Me {
   permissions: string[];
   // The deployment's LOG_SEARCH_URL template; absent when it is not set.
   log_search_url?: string;
+  identities?: { provider: string; email: string }[];
+}
+
+export interface Providers {
+  password: boolean;
+  providers: { id: string; name: string }[];
 }
 
 // Json is a value the server defines and validates; the UI passes it
@@ -214,6 +220,8 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 export const etag = (revision: number) => `"${revision}"`;
 
 // meQuery is the signed-in user; App watches it to show sign in.
+// Public: the sign-in page reads it before there is a session.
+export const providersQuery = { queryKey: ['providers'], queryFn: () => api<Providers>('GET', '/api/auth/providers'), retry: false };
 export const meQuery = { queryKey: ['me'], queryFn: () => api<Me>('GET', '/api/auth/me'), retry: false };
 
 // useCan says whether the signed-in role holds a permission, from the

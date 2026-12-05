@@ -67,6 +67,11 @@ configs:
   # The demo log shipper's token, for this throwaway environment only.
   log-token:
     content: demo-log-shipper-token-not-a-secret-0001
+  # The demo admin's sign-in provider: the mock IdP, whose client secret is
+  # for this throwaway environment only.
+  oidc-providers:
+    content: |
+      [{"id": "demo", "name": "Demo IdP", "issuer": "https://idp:8443", "client_id": "edge-admin", "client_secret": "demo-oidc-client-secret-not-a-secret"}]
   # The demo autopilot runner's token, for this throwaway environment only.
   autopilot-token:
     content: demo-autopilot-runner-token-not-a-secret-01
@@ -151,6 +156,8 @@ services:
     command: [idp]
     environment: { SHARED: /shared }
     volumes: [shared:/shared]
+    # The authorize page, for the browser signing in to admin on the host.
+    ports: ["127.0.0.1:8090:8090"]
 
   migrate:
     image: edge-proxy/admin:dev
@@ -164,8 +171,8 @@ services:
 
   admin:
     image: edge-proxy/admin:dev
-    environment: { <<: *admin-env, LOG_INGEST_TOKEN_FILE: /log-token, AUTOPILOT_TOKEN_FILE: /autopilot-token }
-    configs: [{ source: log-token, target: /log-token }, { source: autopilot-token, target: /autopilot-token }]
+    environment: { <<: *admin-env, LOG_INGEST_TOKEN_FILE: /log-token, AUTOPILOT_TOKEN_FILE: /autopilot-token, ADMIN_PUBLIC_URL: "http://localhost:8081", OIDC_PROVIDERS_FILE: /oidc-providers }
+    configs: [{ source: log-token, target: /log-token }, { source: autopilot-token, target: /autopilot-token }, { source: oidc-providers, target: /oidc-providers }]
     ports: ["127.0.0.1:8081:8081"]
     volumes: [shared:/shared:ro]
     # Room for DRAIN_DELAY, the 10s in-flight wait, the stats write and TRACE_SHUTDOWN_TIMEOUT before Docker kills it.

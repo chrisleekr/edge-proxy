@@ -5,12 +5,15 @@ package admin
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -79,9 +82,34 @@ type Config struct {
 	// MetricsLinkURL is a template for links to a Prometheus query a
 	// person can open, with {query}, {from_ms} and {to_ms}.
 	MetricsLinkURL string
+	// PublicURL is the origin people reach admin at (ADMIN_PUBLIC_URL). OIDC
+	// redirect URIs are built from it, never from the request's Host.
+	PublicURL string
+	// OIDC lists the sign-in providers (OIDC_PROVIDERS_FILE). It is deployment
+	// config so an admin can't add an identity provider they control.
+	OIDC []OIDCProvider
+	// PasswordSignIn is false (PASSWORD_SIGN_IN) to leave only the providers.
+	PasswordSignIn bool
 	// UI is the built admin UI, or nil or empty to serve the API only.
 	UI fs.FS
 }
+
+// OIDCProvider is one OpenID Connect provider people can sign in with.
+type OIDCProvider struct {
+	ID           string `json:"id"`     // in URLs: ^[a-z0-9-]{1,32}$
+	Name         string `json:"name"`   // button label
+	Issuer       string `json:"issuer"` // must equal discovery's issuer exactly
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
+// maxOIDCProviders bounds the sign-in page and the per-provider discovery cache.
+const maxOIDCProviders = 8
+
+// maxOIDCFile bounds the providers file read at startup.
+const maxOIDCFile = 64 << 10
+
+var oidcID = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 // Connector is an HTTP API and its bearer token, empty for none.
 type Connector struct{ URL, Token string }
@@ -175,6 +203,7 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 		}
 	}
 	loadBootstrap(p, getenv, c)
+	loadOIDC(p, getenv, c)
 	loadConnectors(p, getenv, c)
 	d, err := edge.LoadDeployment(getenv)
 	// Without sources the field is always false, so a rule reading it is refused.
@@ -332,4 +361,94 @@ func readSecretFile(p *envparse.Parser, getenv func(string) string, name string)
 func validSourceURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && len(s) <= snapshot.MaxBotSourceLen
+}
+
+// loadOIDC reads the public URL, the providers file and the password switch.
+// All three are read on every load so the docs check sees them.
+func loadOIDC(p *envparse.Parser, getenv func(string) string, c *Config) {
+	c.PublicURL = strings.TrimSuffix(getenv("ADMIN_PUBLIC_URL"), "/")
+	c.OIDC = readOIDCProviders(p, getenv("OIDC_PROVIDERS_FILE"))
+	c.PasswordSignIn = getenv("PASSWORD_SIGN_IN") == "" || p.Bool("PASSWORD_SIGN_IN")
+	switch {
+	case (c.PublicURL == "") != (getenv("OIDC_PROVIDERS_FILE") == ""):
+		p.Fail("ADMIN_PUBLIC_URL", "set it together with OIDC_PROVIDERS_FILE")
+	case c.PublicURL != "" && !validPublicURL(c.PublicURL):
+		p.Fail("ADMIN_PUBLIC_URL", "must be an https origin with no path, or http://localhost or http://127.0.0.1")
+	}
+	if !c.PasswordSignIn && getenv("OIDC_PROVIDERS_FILE") == "" {
+		p.Fail("PASSWORD_SIGN_IN", "false would leave no way to sign in; set OIDC_PROVIDERS_FILE")
+	}
+}
+
+// validPublicURL accepts an https origin, or plain http on localhost for the demo.
+func validPublicURL(s string) bool {
+	// url.Parse drops an empty query or fragment, so "https://a.example#" would otherwise pass.
+	if strings.ContainsAny(s, "?#") {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return false
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))
+}
+
+// readOIDCProviders reads and checks the providers file; an empty path is none.
+func readOIDCProviders(p *envparse.Parser, path string) []OIDCProvider {
+	if path == "" {
+		return nil
+	}
+	f, err := os.Open(path) //nolint:gosec // an operator-chosen path
+	if err != nil {
+		p.Fail("OIDC_PROVIDERS_FILE", "cannot read the file")
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	// One byte past the limit tells a file of exactly the limit from a longer one.
+	raw, err := io.ReadAll(io.LimitReader(f, maxOIDCFile+1))
+	if err != nil {
+		p.Fail("OIDC_PROVIDERS_FILE", "cannot read the file")
+		return nil
+	}
+	if len(raw) > maxOIDCFile {
+		p.Fail("OIDC_PROVIDERS_FILE", "is over 64 KiB")
+		return nil
+	}
+	var list []OIDCProvider
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&list); err != nil {
+		p.Fail("OIDC_PROVIDERS_FILE", "is not a JSON array of providers: "+err.Error())
+		return nil
+	}
+	// Anything after the array would be silently ignored.
+	if _, err := d.Token(); err != io.EOF {
+		p.Fail("OIDC_PROVIDERS_FILE", "must hold one JSON array")
+		return nil
+	}
+	if len(list) == 0 || len(list) > maxOIDCProviders {
+		p.Fail("OIDC_PROVIDERS_FILE", fmt.Sprintf("must list 1 to %d providers", maxOIDCProviders))
+		return nil
+	}
+	seen, issuers := map[string]bool{}, map[string]bool{}
+	for i, o := range list {
+		at := fmt.Sprintf("provider %d: ", i+1)
+		u, err := url.Parse(o.Issuer)
+		switch {
+		case !oidcID.MatchString(o.ID):
+			p.Fail("OIDC_PROVIDERS_FILE", at+"id must be 1 to 32 lowercase letters, digits or -")
+		case seen[o.ID]:
+			p.Fail("OIDC_PROVIDERS_FILE", at+"id "+o.ID+" is listed twice")
+		case o.Name == "" || o.ClientID == "" || o.ClientSecret == "":
+			p.Fail("OIDC_PROVIDERS_FILE", at+"name, client_id and client_secret are required")
+		// go-oidc appends the discovery path to the raw issuer, so a query or fragment would swallow it.
+		case err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(o.Issuer, "?#"):
+			p.Fail("OIDC_PROVIDERS_FILE", at+"issuer must be an https URL with no query or fragment")
+		case issuers[o.Issuer]:
+			// Identities are keyed by issuer, so two providers sharing one would share users.
+			p.Fail("OIDC_PROVIDERS_FILE", at+"issuer "+o.Issuer+" is listed twice")
+		}
+		seen[o.ID], issuers[o.Issuer] = true, true
+	}
+	return list
 }

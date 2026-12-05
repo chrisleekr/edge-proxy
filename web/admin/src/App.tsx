@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, Fragment, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from 'react';
-import { api, type Me, meQuery, Problem, type Saved } from './api';
+import { api, type Me, meQuery, Problem, providersQuery, type Saved } from './api';
 import { DraftProvider, useDraft, useOptionalDraft } from './draft';
 import { phases, rulesOf } from './phases';
 import { Audit } from './pages/Audit';
@@ -23,8 +23,8 @@ import { Tests } from './pages/Tests';
 import { Account, Users } from './pages/Users';
 import { Compare, VersionDetail, Versions } from './pages/Versions';
 import { allowed, nav } from './nav';
-import { Link, navigate, usePath } from './router';
-import { ago, Button, CanWrite, Confirm, Crash, ErrorBox, Info, Input, Issues, Modal, NotFound, Pending, when, who, words } from './ui';
+import { Link, navigate, usePath, useSearch } from './router';
+import { ago, Button, CanWrite, Confirm, Crash, ErrorBox, Info, Input, Issues, Logo, Modal, NotFound, Notice, Pending, when, who, words } from './ui';
 
 export function App() {
   const me = useQuery(meQuery);
@@ -71,14 +71,14 @@ function Unreachable() {
 
 function Login() {
   useEffect(() => {
-    document.title = 'Sign in · Edge Policy Admin';
+    document.title = 'Sign in · Edge Proxy';
   }, []);
   return (
     <main className="grid min-h-screen place-items-center p-4">
       <div className="flex w-full max-w-sm flex-col gap-5 rounded-dialog bg-panel p-8 shadow-card">
-        <div>
-          <p className="eyebrow text-muted">Edge Proxy</p>
-          <h1 className="mt-1">Edge Policy Admin</h1>
+        <div className="flex items-center gap-3">
+          <Logo className="size-8 text-heading" />
+          <h1>Edge Proxy</h1>
         </div>
         <LoginForm />
       </div>
@@ -86,8 +86,34 @@ function Login() {
   );
 }
 
+const signinFailures: Record<string, string> = {
+  expired: 'That sign-in took too long. Try again.',
+  refused: 'The provider refused the sign-in.',
+  busy: 'Too many sign-in attempts. Wait a moment and try again.',
+  failed: 'The sign-in failed. Try again.',
+  unavailable: 'The provider is not answering. Try again later.',
+  not_linked: "That account isn't linked to an admin user. Sign in with your password, then link it on Account.",
+};
+
 function LoginForm({ username: known }: { username?: string }) {
   const qc = useQueryClient();
+  const providersResult = useQuery(providersQuery);
+  const providers = providersResult.data;
+  const [search] = useSearch();
+  const code = search.get('signin') ?? '';
+  const failure =
+    code === 'not_linked' && providers?.password === false
+      ? "That account isn't linked to an admin user. Sign in with a linked provider, or ask an administrator."
+      : signinFailures[code];
+  const links = providers?.providers.map((p) => (
+    <a
+      key={p.id}
+      href={`/api/auth/oidc/${encodeURIComponent(p.id)}/start`}
+      className="rounded-control bg-panel px-3.5 py-1.5 text-center text-sm font-medium text-heading shadow-field hover:bg-soft"
+    >
+      Continue with {p.name}
+    </a>
+  ));
   const [username, setUsername] = useState(known ?? '');
   const [password, setPassword] = useState('');
   const login = useMutation({
@@ -99,24 +125,39 @@ function LoginForm({ username: known }: { username?: string }) {
     e.preventDefault();
     login.mutate();
   };
+  // Until providers load the password form shows, so nothing jumps.
+  const passwordForm = providers?.password !== false;
   return (
-    <form onSubmit={submit} className="flex flex-col gap-4">
-      {known && <p className="text-body">Sign in again to keep working. Unsaved changes are kept.</p>}
-      <Input label="Username" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus={!known} />
-      <Input
-        label="Password"
-        type="password"
-        autoComplete="current-password"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        required
-        data-autofocus={known ? true : undefined}
-      />
-      <ErrorBox error={login.error} />
-      <Button type="submit" variant="primary" disabled={login.isPending}>
-        {login.isPending ? 'Signing in…' : 'Sign in'}
-      </Button>
-    </form>
+    <div className="flex flex-col gap-4">
+      <ErrorBox error={providersResult.error} />
+      {providersResult.error && (
+        <Button type="button" className="self-start" disabled={providersResult.isFetching} onClick={() => void providersResult.refetch()}>
+          Try again
+        </Button>
+      )}
+      {failure && <Notice tone="red">{failure}</Notice>}
+      {passwordForm && (
+        <form onSubmit={submit} className="flex flex-col gap-4">
+          {known && <p className="text-body">Sign in again to keep working. Unsaved changes are kept.</p>}
+          <Input label="Username" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus={!known} />
+          <Input
+            label="Password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            data-autofocus={known ? true : undefined}
+          />
+          <ErrorBox error={login.error} />
+          <Button type="submit" variant="primary" disabled={login.isPending}>
+            {login.isPending ? 'Signing in…' : 'Sign in'}
+          </Button>
+        </form>
+      )}
+      {known && links?.length ? <p className="text-body">Continuing with a provider reloads the page, so unsaved changes are lost.</p> : null}
+      {links}
+    </div>
   );
 }
 
@@ -248,9 +289,9 @@ function Shell({ me }: { me: Me }) {
 
 function Brand() {
   return (
-    <Link to="/" className="flex flex-col px-2 leading-tight">
-      <span className="eyebrow text-muted">Edge Proxy</span>
-      <span className="text-base font-semibold tracking-tight whitespace-nowrap text-heading">Policy Admin</span>
+    <Link to="/" className="flex items-center gap-2 px-2">
+      <Logo className="size-6 text-heading" />
+      <span className="text-base font-semibold tracking-tight whitespace-nowrap text-heading">Edge Proxy</span>
     </Link>
   );
 }

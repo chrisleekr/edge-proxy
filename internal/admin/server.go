@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -111,6 +112,13 @@ type Server struct {
 	// connClient calls the connectors; connTimeout bounds each call.
 	connClient  *http.Client
 	connTimeout time.Duration
+	// oidcHTTP calls the sign-in providers: deployment config, so no SSRF
+	// guard, but never a redirect. oidc holds them by id.
+	oidcHTTP *http.Client
+	oidc     map[string]*oidcProvider
+	// oidcKey signs the oidc cookie. It is derived from the audit key, which
+	// every replica holds outside Postgres, under its own label.
+	oidcKey []byte
 
 	// registered lists every route as "METHOD /path permission", so a test
 	// can check the API reference against it.
@@ -141,6 +149,17 @@ func NewServer(cfg *Config, db *pgxpool.Pool, log *slog.Logger) *Server {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	s.connTimeout = connCallTimeout
+	s.oidcHTTP = &http.Client{
+		Transport:     &capTransport{base: http.DefaultTransport.(*http.Transport).Clone()},
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	s.oidc = map[string]*oidcProvider{}
+	// A 32-byte SHA-256 output from a key LoadConfig checked; it cannot fail.
+	s.oidcKey, _ = hkdf.Key(sha256.New, cfg.Audit.Keys[cfg.Audit.Current], nil, "edge-proxy oidc sign-in state", 32)
+	for _, o := range cfg.OIDC {
+		s.oidc[o.ID] = &oidcProvider{cfg: o}
+	}
 	s.routes()
 	return s
 }
@@ -543,4 +562,36 @@ func (s *Server) sweep(now time.Time) {
 		l.Sweep(now.UnixMilli())
 	}
 	s.known.sweep(now)
+}
+
+// maxOIDCBody caps a provider response: go-oidc reads discovery and JWKS
+// documents with no limit of its own.
+const maxOIDCBody = 1 << 20
+
+var errBodyTooLarge = errors.New("provider response is too large")
+
+// capTransport fails a response body that runs past maxOIDCBody, rather than
+// truncating it into something that might still parse.
+type capTransport struct{ base http.RoundTripper }
+
+func (t *capTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(r)
+	if err == nil {
+		resp.Body = &capBody{ReadCloser: resp.Body, left: maxOIDCBody}
+	}
+	return resp, err
+}
+
+type capBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *capBody) Read(p []byte) (int, error) {
+	// One byte past the cap tells "exactly the cap" from "more".
+	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.left+1)])
+	if b.left -= int64(n); b.left < 0 {
+		return 0, errBodyTooLarge
+	}
+	return n, err
 }

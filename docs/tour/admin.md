@@ -41,4 +41,6 @@ A token is shown once, when it is created.
 
 ![Account](../assets/screenshots/account.png)
 
-Change your own password. Passwords are hashed with Argon2id and checked against the optional blocklist (`PASSWORD_BLOCKLIST_PATH`); sign-in attempts are throttled.
+Change your own password, and link or unlink the sign-in providers the deployment offers. Passwords are hashed with Argon2id and checked against the optional blocklist (`PASSWORD_BLOCKLIST_PATH`); sign-in attempts are throttled.
+
+When providers are configured, Account has a Sign-in methods card. To link one, enter your current password and choose Link; the provider then asks you to sign in, and the card shows the email it linked as. Unlink removes it, and is refused when it is your only way to sign in. The sign-in page shows a Continue with button per provider; it only works for accounts that are already linked. The deployment can turn password sign-in off, and then the sign-in page shows only the providers.

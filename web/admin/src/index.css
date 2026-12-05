@@ -88,6 +88,8 @@
   :root {
     /* Native controls, scrollbars and the date picker follow the mode. */
     color-scheme: light dark;
+    /* Pan and pinch zoom stay; double-tap zoom goes, as in a native app. */
+    touch-action: manipulation;
   }
   body {
     background: var(--color-page);
@@ -176,6 +178,13 @@
     main a {
       display: inline-block;
       min-height: 24px;
+    }
+    /* iOS zooms the page when a focused field's text is under 16px. */
+    input:not([type='checkbox'], [type='radio'], [type='hidden']),
+    select,
+    textarea,
+    .cm-scroller {
+      font-size: 1rem;
     }
   }
   input[type='checkbox'],

@@ -282,6 +282,8 @@ The gate needs:
 
 The listener and certificate for the admin host belong to your gateway. `extraObjects` can render them next to the chart.
 
+Alternatively, admin can sign people in itself through an OpenID Connect provider, with no gate in front: set `ADMIN_PUBLIC_URL` and `OIDC_PROVIDERS_FILE` from a Secret, as [Single sign-on](admin.md#single-sign-on) describes.
+
 ## Argo CD
 
 The chart works unchanged as an Argo CD application:
