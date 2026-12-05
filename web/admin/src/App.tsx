@@ -130,6 +130,11 @@ function LoginForm({ username: known }: { username?: string }) {
   return (
     <div className="flex flex-col gap-4">
       <ErrorBox error={providersResult.error} />
+      {providersResult.error && (
+        <Button type="button" className="self-start" disabled={providersResult.isFetching} onClick={() => void providersResult.refetch()}>
+          Try again
+        </Button>
+      )}
       {failure && <Notice tone="red">{failure}</Notice>}
       {passwordForm && (
         <form onSubmit={submit} className="flex flex-col gap-4">
