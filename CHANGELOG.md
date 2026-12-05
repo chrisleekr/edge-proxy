@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.0](https://github.com/chrisleekr/edge-proxy/compare/v1.5.0...v1.6.0) (2026-12-05)
+
+
+### Features
+
+* **admin:** add a read-only admin UI demo on the docs site, and MCP client docs ([#55](https://github.com/chrisleekr/edge-proxy/issues/55)) ([561e681](https://github.com/chrisleekr/edge-proxy/commit/561e6816913d118fbc41cc91366ede89877c818c))
+* **admin:** sign in with OpenID Connect providers, and add the Edge Proxy logo ([#54](https://github.com/chrisleekr/edge-proxy/issues/54)) ([b228c2d](https://github.com/chrisleekr/edge-proxy/commit/b228c2d695eab61dbf7b5396cee5624a5e735748))
+
+
+### Bug Fixes
+
+* **autopilot:** match replayed calls that differ only in schema defaults ([#60](https://github.com/chrisleekr/edge-proxy/issues/60)) ([93447c7](https://github.com/chrisleekr/edge-proxy/commit/93447c71351122350ceb496c569e548e37562d94))
+
 ## [1.5.0](https://github.com/chrisleekr/edge-proxy/compare/v1.4.0...v1.5.0) (2026-11-27)
 
 
