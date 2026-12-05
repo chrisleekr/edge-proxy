@@ -6,7 +6,7 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: 'demo-check',
   forbidOnly: !!process.env.CI,
-  timeout: 120_000,
+  timeout: 30_000,
   webServer: {
     command: `npx vite preview --outDir "${process.env.DEMO_DIR}" --base /edge-proxy/demo/ --port 4173 --strictPort`,
     url: 'http://localhost:4173/edge-proxy/demo/',
