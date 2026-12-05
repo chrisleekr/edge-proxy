@@ -45,7 +45,7 @@ var toolConnector = map[string]string{
 var connQueryProp = map[string]any{"type": "string", "minLength": 1, "maxLength": connMaxQuery}
 
 func minutesWithDefault(def int) map[string]any {
-	return map[string]any{"type": "integer", "minimum": 1, "maximum": mcpMaxMinutes, "description": fmt.Sprintf("how far back, in minutes; default %d", def)}
+	return map[string]any{"type": "integer", "minimum": 1, "maximum": mcpMaxMinutes, "default": def, "description": fmt.Sprintf("how far back, in minutes; default %d", def)}
 }
 
 // configuredTools is every tool but those of connectors cfg leaves unset.
@@ -417,11 +417,11 @@ func (s *Server) grafanaAnnotations(ctx context.Context, args json.RawMessage) (
 	if err := strict(args, &in); err != nil {
 		return nil, err
 	}
-	m, err := minutesOr(in.Minutes, 1440)
+	m, err := minutesOr(in.Minutes, defaultAnnotMinutes)
 	if err != nil {
 		return nil, err
 	}
-	limit, err := limitArg(in.Limit, 100, 100)
+	limit, err := limitArg(in.Limit, defaultAnnotLimit, 100)
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +469,7 @@ func (s *Server) grafanaDashboards(ctx context.Context, args json.RawMessage) (m
 	if utf8.RuneCountInString(in.Query) > 200 {
 		return nil, fail(http.StatusUnprocessableEntity, "query is at most 200 characters")
 	}
-	limit, err := limitArg(in.Limit, 20, 20)
+	limit, err := limitArg(in.Limit, defaultListLimit, 20)
 	if err != nil {
 		return nil, err
 	}
@@ -562,11 +562,11 @@ func (s *Server) ddSearchLogs(ctx context.Context, args json.RawMessage) (map[st
 	if err := queryArg(in.Query); err != nil {
 		return nil, err
 	}
-	m, err := minutesOr(in.Minutes, 15)
+	m, err := minutesOr(in.Minutes, defaultLogMinutes)
 	if err != nil {
 		return nil, err
 	}
-	limit, err := limitArg(in.Limit, 50, 50)
+	limit, err := limitArg(in.Limit, defaultLogLimit, 50)
 	if err != nil {
 		return nil, err
 	}

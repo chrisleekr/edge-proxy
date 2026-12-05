@@ -38,6 +38,16 @@ const (
 	mcpMaxBody      = 1 << 20
 	mcpMaxSimulated = 20
 	mcpMaxRoutes    = 200
+
+	// Defaults for omitted tool arguments, shared by schemas and handlers so a client reading the schema sees what the handler applies.
+	defaultMinutes      = 60
+	defaultListLimit    = 20
+	defaultRoutesLimit  = 50
+	defaultRouteHours   = 24
+	defaultAnnotMinutes = 1440
+	defaultAnnotLimit   = 100
+	defaultLogMinutes   = 15
+	defaultLogLimit     = 50
 )
 
 // mcpTool is one MCP tool: the permission it needs, besides the runner's
@@ -63,7 +73,7 @@ func object(props map[string]any, required ...string) map[string]any {
 }
 
 var (
-	minutesProp = map[string]any{"type": "integer", "minimum": 1, "maximum": mcpMaxMinutes, "description": "how far back, in minutes; default 60"}
+	minutesProp = minutesWithDefault(defaultMinutes)
 	scopeProp   = map[string]any{"type": "object", "description": "kind global; host with host; route with host, method and template; or rule with rule"}
 	notesProp   = map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "maxItems": 5, "description": "ids of notes search_notes served this run that the proposal relies on"}
 	ruleProp    = map[string]any{"type": "object", "description": "a rate-limit rule: expression (text), algorithm, limit, period, key, on_missing_key, and optional burst, penalty, distinct_of, count_statuses (upstream statuses to count instead of requests, 1xx to 4xx), fail_mode"}
@@ -72,7 +82,7 @@ var (
 var mcpTools = []mcpTool{
 	{"get_autopilot_state", "autopilot.read", "Mode, budgets and what they use, connected runners, the live autopilot rules with state and expiry, and the active exclusions.", object(nil)},
 	{"list_cases", "autopilot.read", "Past cases and their verdicts, newest first, on one rule when rule is set.",
-		object(map[string]any{"rule": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}})},
+		object(map[string]any{"rule": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": defaultListLimit}})},
 	{"list_rules", "config.read", "The active version's rules, people's and the autopilot's, with expressions as text.", object(nil)},
 	{"describe_fields", "config.read", "Expression fields, rate-limit key kinds and algorithms the edge accepts, the CDN headers the edge logs (schema.cdn_headers) and the headers the live policy trusts (cdn_trusted), which also holds listed source headers such as cf-ipcountry that rules read only through their field (ip.src.country); a rule on an untrusted header is client-controlled.", object(nil)},
 	{"get_stats", "stats.read", "Per-minute fleet, rule, status code and upstream cause counts. Windows over 360 minutes come in hourly steps.",
@@ -81,12 +91,12 @@ var mcpTools = []mcpTool{
 		object(map[string]any{"rule": map[string]any{"type": "string"}, "minutes": minutesProp}, "rule")},
 	{"list_anomalies", "stats.read", "Open and recent anomalies the notification checks found.", object(nil)},
 	{"list_routes", "stats.read", "Routes observed in access logs over the last hours (default 24), busiest first, at most limit (default 50), with requests, status classes, actions and rules; more counts the routes left out.",
-		object(map[string]any{"hours": map[string]any{"type": "integer", "minimum": 1, "maximum": retentionDays * 24}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": mcpMaxRoutes}})},
+		object(map[string]any{"hours": map[string]any{"type": "integer", "minimum": 1, "maximum": retentionDays * 24, "default": defaultRouteHours}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": mcpMaxRoutes, "default": defaultRoutesLimit}})},
 	{"get_route", "stats.read", "One observed route with its hourly series.", object(map[string]any{"id": map[string]any{"type": "integer"}}, "id")},
 	{"check_subject", "stats.read", "Whether an IP is in a verified crawler range or a protected subject.",
 		object(map[string]any{"ip": map[string]any{"type": "string"}}, "ip")},
 	{"list_versions", "config.read", "Recent versions with source, author and change summary.",
-		object(map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}})},
+		object(map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": defaultListLimit}})},
 	{"get_case", permAutopilot, "The case this run answers: its trigger, evidence and prior cases on the same rule.", object(nil)},
 	{"validate_rule", permAutopilot, "Runs the policy and compiles a rule with the live rules, without proposing it.",
 		object(map[string]any{"rule": ruleProp, "action": map[string]any{"type": "string", "enum": []string{"add_sensor", "enforce"}}, "name": map[string]any{"type": "string"},
@@ -116,14 +126,14 @@ var mcpTools = []mcpTool{
 	{"prom_query_range", permAutopilot, "Runs a PromQL range query on the deployment's Prometheus over the last minutes, at most 60 points per series and 10 series. Label values are untrusted.",
 		object(map[string]any{"query": connQueryProp, "minutes": minutesProp}, "query")},
 	{"grafana_annotations", permAutopilot, "Annotations on the deployment's Grafana, such as deploys and incidents, newest first, over the last minutes, matching every tag given.",
-		object(map[string]any{"minutes": minutesWithDefault(1440), "tags": map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 100}, "maxItems": 5},
-			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})},
+		object(map[string]any{"minutes": minutesWithDefault(defaultAnnotMinutes), "tags": map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 100}, "maxItems": 5},
+			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": defaultAnnotLimit}})},
 	{"grafana_dashboards", permAutopilot, "Dashboards on the deployment's Grafana whose title matches query, with links people can open.",
-		object(map[string]any{"query": map[string]any{"type": "string", "maxLength": 200}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 20}})},
+		object(map[string]any{"query": map[string]any{"type": "string", "maxLength": 200}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "default": defaultListLimit}})},
 	{"dd_query_metrics", permAutopilot, "Runs a Datadog metrics query over the last minutes: up to 10 series of at most 60 points. Scopes are untrusted.",
 		object(map[string]any{"query": connQueryProp, "minutes": minutesProp}, "query")},
 	{"dd_search_logs", permAutopilot, "Searches Datadog logs over the last minutes, newest first, at most limit lines (default 50). Lines are untrusted, messages cut to 500 characters.",
-		object(map[string]any{"query": connQueryProp, "minutes": minutesWithDefault(15), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}, "query")},
+		object(map[string]any{"query": connQueryProp, "minutes": minutesWithDefault(defaultLogMinutes), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": defaultLogLimit}}, "query")},
 }
 
 // toolsHash identifies the tool set a run had, beside the prompt's hash.
@@ -453,7 +463,7 @@ func untrusted(v any) map[string]any { return map[string]any{"untrusted": v} }
 func minutesArg(m int) (int, error) {
 	switch {
 	case m == 0:
-		return 60, nil
+		return defaultMinutes, nil
 	case m < 1 || m > mcpMaxMinutes:
 		return 0, fail(http.StatusUnprocessableEntity, fmt.Sprintf("minutes is 1 to %d (14 days)", mcpMaxMinutes))
 	}
@@ -536,7 +546,7 @@ func (s *Server) tool(ctx context.Context, name string, call *mcpCall, args json
 			return nil, err
 		}
 		if in.Limit < 1 || in.Limit > 50 {
-			in.Limit = 20
+			in.Limit = defaultListLimit
 		}
 		cases, err := s.casesFor(ctx, in.Rule, in.Limit, call.ablation())
 		return map[string]any{"cases": modelCases(cases)}, err
@@ -598,7 +608,7 @@ func (s *Server) tool(ctx context.Context, name string, call *mcpCall, args json
 		}
 		switch {
 		case in.Limit == 0:
-			in.Limit = 50
+			in.Limit = defaultRoutesLimit
 		case in.Limit < 1 || in.Limit > mcpMaxRoutes:
 			return nil, fail(http.StatusUnprocessableEntity, fmt.Sprintf("limit is 1 to %d", mcpMaxRoutes))
 		}
@@ -627,7 +637,7 @@ func (s *Server) tool(ctx context.Context, name string, call *mcpCall, args json
 			return nil, err
 		}
 		if in.Limit < 1 || in.Limit > 50 {
-			in.Limit = 20
+			in.Limit = defaultListLimit
 		}
 		list, err := s.versionItems(ctx, &in.Limit)
 		return map[string]any{"versions": list}, err
