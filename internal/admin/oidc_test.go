@@ -558,6 +558,49 @@ func TestOIDCOnlySignIn(t *testing.T) {
 	}
 }
 
+func TestOIDCOnlyConcurrentUnlinkKeepsAWayIn(t *testing.T) {
+	f := newFakeIdP(t)
+	h := oidcHarness(t, f, map[string]string{"PASSWORD_SIGN_IN": "false"})
+	id := h.user("alice", "viewer")
+	for _, issuer := range []string{f.srv.URL, "https://other.example.test/"} {
+		if _, err := h.owner.Exec(t.Context(), "INSERT INTO user_identities (provider, subject, user_id) VALUES ($1, 'sub-1', $2)", issuer, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := h.browser()
+	wantRedirect(t, h.continueWith(c, f, "auth0"), "/")
+
+	// Plays an unlink of "other" that is mid-flight: it holds the user row and has deleted its link, uncommitted.
+	tx, err := h.owner.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), "SELECT 1 FROM users WHERE id = $1 FOR UPDATE", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), "DELETE FROM user_identities WHERE user_id = $1 AND provider = 'https://other.example.test/'", id); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan int, 1)
+	go func() { done <- c.do("DELETE", "/api/auth/oidc/auth0", nil).StatusCode }()
+	select {
+	case code := <-done:
+		t.Fatalf("unlink answered %d while another unlink held the user", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != http.StatusConflict {
+		t.Fatalf("unlink of the last link answered %d, want 409", code)
+	}
+	if h.identityRows() != 1 {
+		t.Fatalf("%d identities left, want 1", h.identityRows())
+	}
+}
+
 func TestLoadConfigOIDC(t *testing.T) {
 	dir := t.TempDir()
 	file := func(body string) string {

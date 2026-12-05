@@ -99,7 +99,11 @@ function LoginForm({ username: known }: { username?: string }) {
   const qc = useQueryClient();
   const providers = useQuery(providersQuery).data;
   const [search] = useSearch();
-  const failure = signinFailures[search.get('signin') ?? ''];
+  const code = search.get('signin') ?? '';
+  const failure =
+    code === 'not_linked' && providers?.password === false
+      ? "That account isn't linked to an admin user. Sign in with a linked provider, or ask an administrator."
+      : signinFailures[code];
   const links = providers?.providers.map((p) => (
     <a
       key={p.id}

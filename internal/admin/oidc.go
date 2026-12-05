@@ -90,7 +90,8 @@ func (s *Server) discover(ctx context.Context, o *oidcProvider) (*oidc.Provider,
 	if !o.failed.IsZero() && s.now().Sub(o.failed) < discoveryBackoff {
 		return nil, errProviderDown
 	}
-	ctx, cancel := context.WithTimeout(oidc.ClientContext(ctx, s.oidcHTTP), discoveryTimeout)
+	// Detached from the request: one client hanging up must not back the provider off for everyone.
+	ctx, cancel := context.WithTimeout(oidc.ClientContext(context.WithoutCancel(ctx), s.oidcHTTP), discoveryTimeout)
 	defer cancel()
 	p, err := oidc.NewProvider(ctx, o.cfg.Issuer)
 	if err != nil {
@@ -346,6 +347,10 @@ func (s *Server) oidcUnlink(w http.ResponseWriter, r *http.Request, p *principal
 		return fail(http.StatusForbidden, "sign in with a password to unlink a provider")
 	}
 	err = s.change(r.Context(), p.actor, func(tx pgx.Tx) (admindb.Event, error) {
+		// Serializes concurrent unlinks: under READ COMMITTED both would count two links and delete.
+		if _, err := tx.Exec(r.Context(), "SELECT 1 FROM users WHERE id = $1 FOR UPDATE", p.userID); err != nil {
+			return admindb.Event{}, err
+		}
 		if !s.cfg.PasswordSignIn {
 			// Without the password form the last linked provider is the only way in.
 			issuers := make([]string, len(s.cfg.OIDC))
