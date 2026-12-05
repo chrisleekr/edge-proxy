@@ -1,6 +1,6 @@
 # Admin image: the UI is built with Node, embedded with go:embed, and the
 # static binary runs on distroless as nonroot. Node is never in the image.
-FROM --platform=$BUILDPLATFORM node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS ui
+FROM --platform=$BUILDPLATFORM node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS ui
 WORKDIR /ui
 COPY web/admin/package.json web/admin/package-lock.json ./
 RUN npm ci
