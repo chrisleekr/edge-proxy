@@ -2,6 +2,8 @@
 
 Run the whole system on your machine, send traffic through it and publish a change. Takes about five minutes, most of it the first image build.
 
+To look around first, [try the read-only demo](https://chrisleekr.github.io/edge-proxy/demo/) in your browser.
+
 You need Docker with Compose v2 and `make`.
 
 ## 1. Start it

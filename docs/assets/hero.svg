@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-labelledby="title desc">
+  <title id="title">Edge Proxy. Check every request before your gateway.</title>
+  <desc id="desc">Edge Proxy sits between your CDN and your gateway and applies rate limits, JWT checks, CORS and header rules published from one admin UI. The example shows the local demo policy deciding four requests: two allowed, one blocked with 429 by the login rate limit and one blocked with 401 for a missing JWT.</desc>
+
+  <rect x="1" y="1" width="1198" height="438" rx="24" fill="#0b0f14" stroke="#21262d" stroke-width="2"/>
+
+  <g id="message" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <g transform="translate(64 44) scale(1.1)">
+      <rect width="40" height="40" rx="8" fill="#ffffff"/>
+      <g fill="#171717" transform="translate(4 4)"><path d="M2 6H10L18 14H30V18H18L10 26H2V22H8L12 18H2V14H12L8 10H2Z"/><rect x="18" y="4" width="6" height="8"/><rect x="18" y="20" width="6" height="8"/></g>
+    </g>
+    <text x="124" y="77" fill="#e6edf3" font-size="30" font-weight="650">Edge Proxy</text>
+    <text x="64" y="138" fill="#9aa4ae" font-size="18" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" letter-spacing="1">CDN  →  EDGE PROXY  →  YOUR GATEWAY</text>
+    <g font-size="58" font-weight="750" letter-spacing="-2">
+      <text x="62" y="214" fill="#e6edf3">Check every request</text>
+      <text x="62" y="282" fill="#e3b341">before your gateway.</text>
+    </g>
+    <g font-size="24" fill="#b8c2cc">
+      <text x="64" y="340">Rate limits, JWT checks, CORS and header rules,</text>
+      <text x="64" y="374">published from one admin UI to every replica.</text>
+    </g>
+  </g>
+
+  <g id="demo-trace" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect x="688" y="44" width="456" height="352" rx="16" fill="#11161d" stroke="#2a323c" stroke-width="2"/>
+    <text x="712" y="84" fill="#e6edf3" font-size="20" font-weight="600">demo policy · 18 rules</text>
+    <text x="712" y="110" fill="#9aa4ae" font-size="18">every request: allowed or blocked</text>
+    <path d="M688 128 H1144" stroke="#2a323c" stroke-width="2"/>
+    <g font-size="20">
+      <g transform="translate(712 144)">
+        <rect width="62" height="32" rx="6" fill="#12321d"/><text x="31" y="23" fill="#56d364" text-anchor="middle" font-weight="700">200</text>
+        <text x="82" y="23" fill="#e6edf3">GET /pages/home</text><text x="408" y="23" fill="#56d364" text-anchor="end" font-weight="600">allowed</text>
+        <text x="80" y="51" fill="#9aa4ae" font-size="18">passed every rule</text>
+      </g>
+      <g transform="translate(712 206)">
+        <rect width="62" height="32" rx="6" fill="#12321d"/><text x="31" y="23" fill="#56d364" text-anchor="middle" font-weight="700">200</text>
+        <text x="82" y="23" fill="#e6edf3">GET /login</text><text x="408" y="23" fill="#56d364" text-anchor="end" font-weight="600">allowed</text>
+        <text x="80" y="51" fill="#9aa4ae" font-size="18">login-per-ip: 2 of 2 per min</text>
+      </g>
+      <g transform="translate(712 268)">
+        <rect width="62" height="32" rx="6" fill="#3a2c0c"/><text x="31" y="23" fill="#e3b341" text-anchor="middle" font-weight="700">429</text>
+        <text x="82" y="23" fill="#e6edf3">GET /login</text><text x="408" y="23" fill="#ff7b72" text-anchor="end" font-weight="600">blocked</text>
+        <text x="80" y="51" fill="#9aa4ae" font-size="18">login-per-ip: over 2 per min</text>
+      </g>
+      <g transform="translate(712 330)">
+        <rect width="62" height="32" rx="6" fill="#3d1418"/><text x="31" y="23" fill="#ff7b72" text-anchor="middle" font-weight="700">401</text>
+        <text x="82" y="23" fill="#e6edf3">GET /private/me</text><text x="408" y="23" fill="#ff7b72" text-anchor="end" font-weight="600">blocked</text>
+        <text x="80" y="51" fill="#9aa4ae" font-size="18">private-needs-auth: no JWT</text>
+      </g>
+    </g>
+  </g>
+</svg>

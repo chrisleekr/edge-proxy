@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from 'react';
 import { api, type Checked, type Config, type Issue } from '../api';
 import { useDraft } from '../draft';
 import { phases, ruleLink, rulesOf } from '../phases';
-import { Link, navigate, useLeaveGuard } from '../router';
+import { Link, loc, navigate, useLeaveGuard } from '../router';
 import { Errors, Labeled } from '../RuleForms';
 import { valueExample } from '../values';
 import { Button, CanWrite, ConfirmButton, Editable, Hint, Input, NotFound, Page, Pending, ReadOnlyNote } from '../ui';
@@ -62,7 +62,7 @@ export function ValueListEditor({ list }: { list: string }) {
   const existing = list && Object.hasOwn(all, list) ? all[list] : undefined;
   const old = list || undefined;
   const [name, setName] = useState(list);
-  const [field, setField] = useState(existing?.field ?? new URLSearchParams(window.location.search).get('field') ?? '');
+  const [field, setField] = useState(existing?.field ?? new URLSearchParams(loc().search).get('field') ?? '');
   const [values, setValues] = useState<string[]>(existing?.values ?? []);
   const snapshot = JSON.stringify({ name, field, values });
   const [initial] = useState(snapshot);

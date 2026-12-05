@@ -83,7 +83,7 @@ Draft writes and publish use optimistic concurrency: send the `ETag` from the la
 | `POST /v1/autopilot/cases/{id}/heartbeat` | `autopilot.agent` | Extend the 10 minute lease of `run_id`, and update `providers`. `409` once the lease lapsed |
 | `POST /v1/autopilot/cases/{id}/result` | `autopilot.agent` | The run's verdict (`attack`, `benign` or `unsure`), `summary` (at most 300 characters), `needs_you` (at most 5 items, each an `ask` of 1 to 300 characters and a `rule` that is an autopilot rule id of at most 64 characters or empty), `details` (at most 4,000 characters). None of these strings may hold NUL. A value over a limit answers `422`, `proposals`, `status`, `usage`, `provider_cost_usd`, the transcript's size and hash and `last_seq`. A result after the lease lapsed is kept as `lease_lost` and answers `409` |
 | `POST /v1/autopilot/runs/{id}/events` | `autopilot.agent` | Runner events of a run (`seq`, `kind`, `at`, `payload`), at most 1 MiB a batch. An event over 64 KiB is kept as its size and hash; a run keeps at most 1,000 events and 4 MiB, past which a batch gets `409` |
-| `POST /v1/mcp` | signed in, with a bearer token only; each [tool](#mcp-tools) checks its own permission | The [MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports) server the runner and Claude Code call. A session cookie gets `401` |
+| `POST /v1/mcp` | signed in, with a bearer token only; each [tool](#mcp-tools) checks its own permission | The [MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports) server the runner and people's MCP clients call ([how to connect](../use/mcp.md)). A session cookie gets `401` |
 
 ## MCP tools
 

@@ -683,7 +683,7 @@ Details:
 - Off, autopilot opens no cases and publishes nothing.
 - The three automatic case settings are different: each stops one kind of new case, and the queued cases, the live rules and the active version stay as they are.
 
-## From Claude Code
+## CDN headers in a run
 
 `describe_fields` also tells a run two lists of CDN headers:
 
@@ -692,14 +692,9 @@ Details:
 
 Only the `cdn_trusted` headers are the CDN's values: a client can send the others, so a run never excludes traffic by one of them. A run never names a CDN header carrying a network or location (ISP, postal code, latitude, longitude); `named_subjects` refuses it.
 
-The same MCP tools answer a person's API token, limited to its scopes. The runner's own tools (`get_case`, `validate_rule`, `simulate_rule`, `propose`, `record_learning` and the [connector](#external-metrics-and-logs) tools) need `autopilot.agent`, which no person's token has:
+## From your own MCP client
 
-```bash
-claude mcp add --transport http edge-admin https://admin.internal/v1/mcp \
-  --header "Authorization: Bearer $EDGE_ADMIN_TOKEN"
-```
-
-A token with `autopilot.read`, `config.read` and `stats.read` reads cases, rules, stats, anomalies, routes and versions. See [Claude Code MCP](https://code.claude.com/docs/en/mcp) for the command.
+The same MCP tools answer a person's API token, limited to its scopes and read-only: ask your assistant what a case found, which autopilot rules are live, or what a rule is limiting. The runner's own tools (`get_case`, `validate_rule`, `simulate_rule`, `propose`, `record_learning` and the [connector](#external-metrics-and-logs) tools) need `autopilot.agent`, which no person's token has. [Ask admin from an AI assistant (MCP)](mcp.md) shows how to connect and what to ask.
 
 ## Permissions
 

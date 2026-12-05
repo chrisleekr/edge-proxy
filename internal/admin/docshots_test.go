@@ -30,6 +30,8 @@ var shotTime = time.Date(2026, 3, 2, 9, 30, 0, 0, time.UTC)
 // the images are regenerated. The browser runs in a pinned Docker image so
 // the pixels don't depend on the host. DOC_SCREENSHOTS=1 compares and
 // DOC_SCREENSHOTS=update rewrites (scripts/ci/screenshots.sh).
+// DOC_SCREENSHOTS=demo skips the comparison and only records the demo.
+// Every mode also records the answers the docs demo replays.
 func TestDocScreenshots(t *testing.T) {
 	mode := os.Getenv("DOC_SCREENSHOTS")
 	if mode == "" {
@@ -374,23 +376,31 @@ func TestDocScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	args := []string{"playwright", "test", "-c", "playwright.docs.config.ts"}
-	if mode == "update" {
-		args = append(args, "--update-snapshots")
-	}
-	cmd := exec.Command("npx", args...)
-	cmd.Dir = "../../web/admin"
-	cmd.Env = append(os.Environ(), "BASE_URL="+h.srv.URL, "PW_WS="+ws, "SHOT_TIME="+shotTime.Format(time.RFC3339),
-		"SHOT_USER=admin", "SHOT_PASSWORD="+goodPassword)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		// What the page showed when it failed, since CI keeps no artifacts.
-		if pages, _ := filepath.Glob("../../web/admin/test-results/*/error-context.md"); pages != nil {
-			b, _ := os.ReadFile(pages[0])
-			t.Logf("%s:\n%s", pages[0], b)
+	// The screenshots run first: the demo spec's sign-in writes an audit row, which the audit screenshot would show.
+	run := func(spec string) {
+		args := []string{"playwright", "test", "-c", "playwright.docs.config.ts", spec}
+		if mode == "update" {
+			args = append(args, "--update-snapshots")
 		}
-		t.Fatalf("playwright: %v (run scripts/ci/screenshots.sh update after a deliberate UI change)", err)
+		cmd := exec.Command("npx", args...)
+		cmd.Dir = "../../web/admin"
+		cmd.Env = append(os.Environ(), "BASE_URL="+h.srv.URL, "PW_WS="+ws, "SHOT_TIME="+shotTime.Format(time.RFC3339),
+			"SHOT_USER=admin", "SHOT_PASSWORD="+goodPassword)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			// What the page showed when it failed, since CI keeps no artifacts.
+			if pages, _ := filepath.Glob("../../web/admin/test-results/*/error-context.md"); pages != nil {
+				b, _ := os.ReadFile(pages[0])
+				t.Logf("%s:\n%s", pages[0], b)
+			}
+			t.Fatalf("playwright %s: %v (run scripts/ci/screenshots.sh update after a deliberate UI change)", spec, err)
+		}
 	}
+	// demo mode records the demo only; deploys use it so a screenshot difference never blocks the demo.
+	if mode != "demo" {
+		run("screenshots.spec.ts")
+	}
+	run("demo.spec.ts")
 }
 
 // viewerCountries are the access lines' countries for the war room shot,

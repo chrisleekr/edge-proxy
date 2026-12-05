@@ -3,7 +3,12 @@ import { type AnchorHTMLAttributes, type MouseEvent, type ReactNode, useEffect, 
 // A path router over the History API: the admin needs only exact paths and
 // one numeric parameter, which a routing library would not simplify.
 
-const here = () => window.location.pathname + window.location.search;
+// GitHub Pages has no index.html fallback for deep links, and MkDocs owns the site's 404 page, so the docs demo keeps the app path in the hash.
+const hashed = import.meta.env.MODE === 'demo';
+export const loc = () => (hashed ? new URL(window.location.hash.slice(1) || '/', window.location.origin) : window.location);
+export const toURL = (to: string) => (hashed ? `#${to}` : to);
+
+const here = () => loc().pathname + loc().search;
 
 // Screens holding edits that leaving would lose register a message here.
 const guards = new Set<{ message: string }>();
@@ -16,7 +21,7 @@ let shown = here();
 window.addEventListener('popstate', () => {
   if (here() === shown) return;
   if (leaveOK()) shown = here();
-  else window.history.pushState(null, '', shown);
+  else window.history.pushState(null, '', toURL(shown));
 });
 
 const subscribe = (cb: () => void) => {
@@ -25,7 +30,7 @@ const subscribe = (cb: () => void) => {
 };
 
 export function usePath() {
-  return useSyncExternalStore(subscribe, () => window.location.pathname);
+  return useSyncExternalStore(subscribe, () => loc().pathname);
 }
 
 // useSearch keeps a screen's choices, such as filters and the time range,
@@ -33,14 +38,14 @@ export function usePath() {
 // entry: changing a filter is not a step back should undo. An empty value
 // removes its key.
 export function useSearch() {
-  const search = useSyncExternalStore(subscribe, () => window.location.search);
+  const search = useSyncExternalStore(subscribe, () => loc().search);
   const set = (changes: Record<string, string>) => {
-    const p = new URLSearchParams(window.location.search);
+    const p = new URLSearchParams(loc().search);
     for (const [k, v] of Object.entries(changes)) {
       if (v) p.set(k, v);
       else p.delete(k);
     }
-    window.history.replaceState(null, '', `${window.location.pathname}${p.size ? `?${p}` : ''}`);
+    window.history.replaceState(null, '', toURL(`${loc().pathname}${p.size ? `?${p}` : ''}`));
     shown = here();
     window.dispatchEvent(new PopStateEvent('popstate'));
   };
@@ -50,7 +55,9 @@ export function useSearch() {
 // keep carries the picked time range on to a target that sets none, so it
 // holds from screen to screen.
 export function keep(to: string) {
-  const range = new URLSearchParams(window.location.search).get('range');
+  // The demo holds one recorded range, so a picked range would turn every later screen into an error.
+  if (hashed) return to;
+  const range = new URLSearchParams(loc().search).get('range');
   if (!range || /[?&]range=/.test(to)) return to;
   const [target = '', ...hash] = to.split('#');
   return `${target}${target.includes('?') ? '&' : '?'}range=${encodeURIComponent(range)}${hash.length ? `#${hash.join('#')}` : ''}`;
@@ -60,7 +67,7 @@ export function keep(to: string) {
 // when they have just saved their own edits.
 export function navigate(to: string, { force = false } = {}) {
   if (!force && !leaveOK()) return;
-  window.history.pushState(null, '', keep(to));
+  window.history.pushState(null, '', toURL(keep(to)));
   shown = here();
   window.dispatchEvent(new PopStateEvent('popstate'));
   // Reset first so the new screen does not inherit the old offset. A #id card
@@ -98,15 +105,15 @@ export function useBeforeUnload(when: boolean) {
 // Extra props, such as a title or aria-label, go to the <a>.
 export function Link({ to, children, current, ...props }: Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> & { to: string; children: ReactNode; current?: boolean }) {
   // Subscribed, so the href follows a range picked after render.
-  useSyncExternalStore(subscribe, () => window.location.search);
+  useSyncExternalStore(subscribe, () => loc().search);
   const onClick = (e: MouseEvent) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
     navigate(to);
   };
-  const exact = window.location.pathname === to.split(/[?#]/)[0];
+  const exact = loc().pathname === to.split(/[?#]/)[0];
   return (
-    <a {...props} href={keep(to)} onClick={onClick} aria-current={current === false ? undefined : exact ? 'page' : current ? 'true' : undefined}>
+    <a {...props} href={toURL(keep(to))} onClick={onClick} aria-current={current === false ? undefined : exact ? 'page' : current ? 'true' : undefined}>
       {children}
     </a>
   );

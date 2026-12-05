@@ -1,6 +1,6 @@
 import { type ButtonHTMLAttributes, Children, Component, createContext, type InputHTMLAttributes, lazy, type ReactNode, Suspense, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { type Issue, Problem } from './api';
-import { Link } from './router';
+import { Link, loc } from './router';
 
 // Edges are 1px shadows, not borders, so a button and a field in a row
 // line up exactly. danger is subtle so a row of destructive actions stays quiet; the
@@ -98,7 +98,7 @@ export function Page({ title, info, actions, children }: { title: string; info?:
   useEffect(() => h1.current?.focus({ preventScroll: true }), []);
   // A #id address (a Find result, a Jump link) lands on its card.
   useEffect(() => {
-    const id = window.location.hash.slice(1);
+    const id = loc().hash.slice(1);
     if (id) document.getElementById(id)?.scrollIntoView();
   }, []);
   return (
@@ -145,7 +145,7 @@ export function Card({
   // A card that renders after its data loads mounts after Page and navigate
   // have already looked for it.
   useEffect(() => {
-    if (anchor && window.location.hash === `#${anchor}`) document.getElementById(anchor)?.scrollIntoView();
+    if (anchor && loc().hash === `#${anchor}`) document.getElementById(anchor)?.scrollIntoView();
   }, [anchor]);
   const tip = intro && info ? (
     <>

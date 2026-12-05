@@ -4,7 +4,7 @@ import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import { api, type Checked, type Config, type Issue, type Json, type JsonObject, type Rendered, type Rule, type Schema, useCan } from '../api';
 import { useDraft } from '../draft';
 import { phaseOf, phases, ruleLink, rulesOf } from '../phases';
-import { Link, navigate, useLeaveGuard } from '../router';
+import { Link, loc, navigate, useLeaveGuard } from '../router';
 import { RuleBuilder, toAST, usePreview } from '../RuleBuilder';
 import { Errors, RuleForm } from '../RuleForms';
 import { ipListsQuery } from './IPLists';
@@ -129,7 +129,7 @@ const mine = (issues: Issue[] | undefined, base: string) => (issues ?? []).filte
 // RuleEditor edits a rule. A new rule opened from a route (?route=<id>)
 // starts with a condition that matches that route.
 export function RuleEditor({ phase, id }: { phase: string; id: string }) {
-  const route = id ? null : new URLSearchParams(window.location.search).get('route');
+  const route = id ? null : new URLSearchParams(loc().search).get('route');
   const cond = useQuery({
     queryKey: ['route-condition', route],
     queryFn: () => api<{ expression: Json; text: string }>('GET', `/api/observed-routes/${route}/condition`),

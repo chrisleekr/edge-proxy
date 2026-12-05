@@ -236,6 +236,8 @@ Chart 0.7.0 and later can run the [autopilot runner](autopilot.md) beside admin:
 
 `route.admin` adds an HTTPRoute to admin. On Istio, `route.admin.oauth2Proxy` also puts an external authorization provider such as [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) in front of it, so only people who pass your single sign-on reach admin's own sign-in page.
 
+From chart 0.7.4, the route forwards `/v1/mcp` and no other `/v1` path. Edges, the log shipper and the autopilot runner call admin through its Service, so their tokens work only inside the cluster, while people's [MCP clients](../use/mcp.md) reach `/v1/mcp` with their own token. The gate blocks MCP clients, because they send a bearer token and not its cookie, so connect them without it.
+
 ```yaml
 admin:
   # The gateway pods, so sign-in throttling sees each visitor.

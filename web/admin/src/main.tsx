@@ -18,10 +18,16 @@ const qc: QueryClient = new QueryClient({
   }),
 });
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <QueryClientProvider client={qc}>
-      <App />
-    </QueryClientProvider>
-  </StrictMode>,
-);
+async function boot() {
+  // Vite replaces MODE at build time, so the normal build drops this branch and ships no demo code.
+  if (import.meta.env.MODE === 'demo') await (await import('./demo/install')).install();
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <QueryClientProvider client={qc}>
+        <App />
+      </QueryClientProvider>
+    </StrictMode>,
+  );
+}
+
+void boot();
