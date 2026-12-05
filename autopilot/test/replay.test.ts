@@ -21,7 +21,7 @@ const tools = [
     permission: 'stats.read',
     evidence: true,
     description: 'Counts per minute for one rate-limit rule and its most-limited subjects.',
-    input_schema: { type: 'object', properties: { rule: { type: 'string' }, minutes: { type: 'integer' } }, required: ['rule'], additionalProperties: false },
+    input_schema: { type: 'object', properties: { rule: { type: 'string' }, minutes: { type: 'integer', minimum: 1, maximum: 20160, default: 60 } }, required: ['rule'], additionalProperties: false },
   },
   {
     name: 'get_route',
@@ -187,6 +187,35 @@ test('an unrecorded call is an error the model sees', async (t) => {
   // The proposal never reached admin: the replay read the case and the contract, and nothing else.
   assert.deepEqual(admin.requests, ['GET /api/autopilot/cases/7', 'GET /api/autopilot/contract']);
 });
+
+// statsRead is case 7 with its stats read recorded under the given arguments.
+function statsRead(args: Record<string, unknown>) {
+  const read = caseRead(contract.tools_sha256);
+  return { ...read, tool_calls: read.tool_calls.map((e) => (e.seq === 2 ? { ...e, payload: { ...e.payload, arguments: args } } : e)) };
+}
+
+const statsCases: { name: string; recorded: Record<string, unknown>; call: Record<string, unknown>; answered: boolean }[] = [
+  { name: 'a call that spells out an argument default gets the answer recorded without it', recorded: { rule: 'ap-login-401-17' }, call: { rule: 'ap-login-401-17', minutes: 60 }, answered: true },
+  { name: 'a call that leaves out an argument gets the answer recorded with its default spelled out', recorded: { rule: 'ap-login-401-17', minutes: 60 }, call: { rule: 'ap-login-401-17' }, answered: true },
+  { name: 'a call with a null argument counts as leaving it out', recorded: { rule: 'ap-login-401-17', minutes: 60 }, call: { rule: 'ap-login-401-17', minutes: null }, answered: true },
+  { name: 'a call with another value than the default is not recorded', recorded: { rule: 'ap-login-401-17' }, call: { rule: 'ap-login-401-17', minutes: 1440 }, answered: false },
+];
+
+for (const c of statsCases) {
+  test(c.name, async (t) => {
+    const admin = await startAdmin(t, statsRead(c.recorded));
+    const seen = newSeen();
+    await replayMain({ claude: model([{ tool: 'get_rule_stats', arguments: c.call }], 'attack', seen) }, ['7', '--admin', admin.url, '--token-file', admin.tokenFile]);
+    const [answer] = seen.answers;
+    if (c.answered) {
+      assert.equal(answer?.isError ?? false, false);
+      assert.deepEqual(answer?.structuredContent, { ...stats, evidence_id: 2 });
+    } else {
+      assert.equal(answer?.isError, true);
+      assert.deepEqual(texts(answer), ['not recorded in run 11; a replay answers only the calls the run made, and never proposes or records']);
+    }
+  });
+}
 
 test('a recorded refusal is refused again', async (t) => {
   const admin = await startAdmin(t);

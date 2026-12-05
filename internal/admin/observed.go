@@ -872,7 +872,7 @@ func (s *Server) span(r *http.Request) (from, to time.Time, err error) {
 		to = earlierOf(ceil(t, time.Hour), end)
 		return from, laterOf(from, to), nil
 	}
-	hours := 24
+	hours := defaultRouteHours
 	if v := q.Get("hours"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > retentionDays*24 {

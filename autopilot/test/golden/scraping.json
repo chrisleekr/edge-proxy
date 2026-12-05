@@ -7,32 +7,32 @@
       "rule": "ap-catalog-per-user-2",
       "signal": "rule_logged",
       "summary": {
-        "untrusted": "Logged 390 requests it would have refused in the last 5 minutes: it is set to log only, or the kill switch is on"
+        "untrusted": "Logged 1101 requests it would have refused in the last minute: it is set to log only, or the kill switch is on"
       }
     },
     "run_id": 4,
     "verdict": "attack",
     "rule": "ap-catalog-per-user-2",
     "route_id": null,
-    "anomaly_id": 2,
+    "anomaly_id": 4,
     "question": "",
     "state": "done",
     "attempts": 1,
     "lease_until": null,
     "summary": "Answered by the load-test plan",
-    "opened_by": "system:autopilot",
-    "created_at": "2026-10-28T22:49:26.339315Z",
-    "closed_at": "2026-10-28T22:49:27.150154Z",
-    "ablation_of": null,
     "needs_you": [],
-    "details": ""
+    "details": "",
+    "opened_by": "system:autopilot",
+    "created_at": "2026-12-05T11:30:48.369672Z",
+    "closed_at": "2026-12-05T11:30:49.165278Z",
+    "ablation_of": null
   },
   "run": {
     "id": 4,
     "provider": "claude",
     "model": "claude-opus-5-5",
-    "prompt_sha256": "ae9524d749d5d15fd4b45539d35dfa8dd8a8367f4c66aa596e81513bf246661d",
-    "tools_sha256": "2ae0b43cf930c740e142a38c403a6ff15b3d6108d3a5c57433a0e94ed76f3ae6",
+    "prompt_sha256": "5ce3c0c7a3c44d724ee1a437bec7807355c8743dd1480448d8dab8476f2640c2",
+    "tools_sha256": "04a3f51edc9285629edb5459574d903f76b2e3b0f11929d3d8266b093aa68e34",
     "input_tokens": 0,
     "output_tokens": 0,
     "cache_read_tokens": 0,
@@ -41,71 +41,13 @@
     "provider_cost_usd_micros": null,
     "attempt": 1,
     "error_category": "",
-    "finished_at": "2026-10-28T22:49:27.150154Z",
+    "finished_at": "2026-12-05T11:30:49.165278Z",
     "runner": "tools-agent",
-    "started_at": "2026-10-28T22:49:27.103115Z",
+    "started_at": "2026-12-05T11:30:49.131372Z",
     "status": "ok",
     "telemetry_complete": true,
     "tool_calls": 5,
-    "turns": 6,
-    "output_schema": {
-      "type": "object",
-      "required": [
-        "verdict",
-        "summary",
-        "needs_you",
-        "details",
-        "proposals"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "verdict": {
-          "type": "string",
-          "enum": [
-            "attack",
-            "benign",
-            "unsure"
-          ]
-        },
-        "summary": {
-          "type": "string",
-          "maxLength": 300
-        },
-        "needs_you": {
-          "type": "array",
-          "maxItems": 5,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "rule",
-              "ask"
-            ],
-            "properties": {
-              "rule": {
-                "type": "string",
-                "maxLength": 43
-              },
-              "ask": {
-                "type": "string",
-                "maxLength": 300
-              }
-            }
-          }
-        },
-        "details": {
-          "type": "string",
-          "maxLength": 4000
-        },
-        "proposals": {
-          "type": "array",
-          "items": {
-            "type": "integer"
-          },
-          "maxItems": 50
-        }
-      }
-    }
+    "turns": 6
   },
   "calls": [
     {
@@ -113,14 +55,14 @@
       "tool": "get_case",
       "arguments": {},
       "result": {
-        "anomaly_id": 2,
+        "anomaly_id": 4,
         "attempt": 1,
         "brief": {
           "kind": "anomaly",
           "rule": "ap-catalog-per-user-2",
           "signal": "rule_logged",
           "summary": {
-            "untrusted": "Logged 390 requests it would have refused in the last 5 minutes: it is set to log only, or the kill switch is on"
+            "untrusted": "Logged 1101 requests it would have refused in the last minute: it is set to log only, or the kill switch is on"
           }
         },
         "case_id": 4,
@@ -140,7 +82,7 @@
         "budgets": {
           "cases_hour": {
             "max": 60,
-            "used": 5
+            "used": 4
           },
           "enforcing": {
             "max": 10,
@@ -151,19 +93,23 @@
             "used": 5
           }
         },
-        "cases_open": 4,
+        "cases_open": 5,
         "credentials": {
           "claude": true,
           "openai": false
         },
+        "exclusions": [],
         "mode": "auto",
         "rules": [
           {
             "case_id": 1,
             "enforcing_since": null,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "starts_with(http.request.uri.path, \"/api/catalog/\")"
+            },
+            "host": {
+              "untrusted": ""
             },
             "id": "ap-catalog-per-user-2",
             "key": [
@@ -171,8 +117,11 @@
             ],
             "kind": "sensor",
             "limit": 100,
-            "live_since": "2026-10-28T22:47:26.331732Z",
+            "live_since": "2026-12-05T11:28:48.364625Z",
             "outcome": null,
+            "path_prefix": {
+              "untrusted": "/api/catalog/"
+            },
             "period": "1m0s",
             "shadow_ratio": null,
             "state": "observing"
@@ -180,9 +129,12 @@
           {
             "case_id": 1,
             "enforcing_since": null,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "starts_with(http.request.uri.path, \"/api/orders/\")"
+            },
+            "host": {
+              "untrusted": ""
             },
             "id": "ap-idor-paths-1",
             "key": [
@@ -190,8 +142,11 @@
             ],
             "kind": "sensor",
             "limit": 30,
-            "live_since": "2026-10-28T22:47:26.331732Z",
+            "live_since": "2026-12-05T11:28:48.364625Z",
             "outcome": null,
+            "path_prefix": {
+              "untrusted": "/api/orders/"
+            },
             "period": "1m0s",
             "shadow_ratio": null,
             "state": "observing"
@@ -199,9 +154,12 @@
           {
             "case_id": 1,
             "enforcing_since": null,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "http.request.uri.path eq \"/login\" and http.request.method eq \"POST\""
+            },
+            "host": {
+              "untrusted": ""
             },
             "id": "ap-login-401-3",
             "key": [
@@ -209,8 +167,11 @@
             ],
             "kind": "sensor",
             "limit": 10,
-            "live_since": "2026-10-28T22:47:26.331732Z",
+            "live_since": "2026-12-05T11:28:48.364625Z",
             "outcome": null,
+            "path_prefix": {
+              "untrusted": ""
+            },
             "period": "1m0s",
             "shadow_ratio": null,
             "state": "observing"
@@ -218,9 +179,12 @@
           {
             "case_id": 1,
             "enforcing_since": null,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "http.request.method eq \"GET\""
+            },
+            "host": {
+              "untrusted": ""
             },
             "id": "ap-notfound-per-ip-4",
             "key": [
@@ -228,8 +192,11 @@
             ],
             "kind": "sensor",
             "limit": 20,
-            "live_since": "2026-10-28T22:47:26.331732Z",
+            "live_since": "2026-12-05T11:28:48.364625Z",
             "outcome": null,
+            "path_prefix": {
+              "untrusted": ""
+            },
             "period": "1m0s",
             "shadow_ratio": null,
             "state": "observing"
@@ -237,9 +204,12 @@
           {
             "case_id": 1,
             "enforcing_since": null,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "http.request.uri.path eq \"/api/search\" and http.request.method eq \"POST\""
+            },
+            "host": {
+              "untrusted": ""
             },
             "id": "ap-search-per-ip-5",
             "key": [
@@ -247,8 +217,11 @@
             ],
             "kind": "sensor",
             "limit": 30,
-            "live_since": "2026-10-28T22:47:26.331732Z",
+            "live_since": "2026-12-05T11:28:48.364625Z",
             "outcome": null,
+            "path_prefix": {
+              "untrusted": ""
+            },
             "period": "1m0s",
             "shadow_ratio": null,
             "state": "observing"
@@ -257,7 +230,7 @@
         "runners": [
           {
             "id": "tools-agent",
-            "last_seen": "2026-10-28T22:49:17.120665Z",
+            "last_seen": "2026-12-05T11:30:39.197005Z",
             "providers": [
               "claude"
             ],
@@ -280,36 +253,36 @@
         "series": [
           {
             "counts": {
-              "evaluated": 490,
+              "evaluated": 90,
               "failed": 0,
               "id": "ap-catalog-per-user-2",
               "limited": 0,
-              "logged": 390
+              "logged": 0
             },
-            "fleet_requests": 21544,
-            "minute": "2026-10-28T22:47:00Z"
+            "fleet_requests": 4080,
+            "minute": "2026-12-05T11:28:00Z"
           },
           {
             "counts": {
               "evaluated": 1200,
-              "failed": 0,
+              "failed": 1,
               "id": "ap-catalog-per-user-2",
               "limited": 0,
-              "logged": 1099
+              "logged": 1101
             },
-            "fleet_requests": 53020,
-            "minute": "2026-10-28T22:48:00Z"
+            "fleet_requests": 54841,
+            "minute": "2026-12-05T11:29:00Z"
           },
           {
             "counts": {
-              "evaluated": 500,
+              "evaluated": 900,
               "failed": 0,
               "id": "ap-catalog-per-user-2",
               "limited": 0,
-              "logged": 500
+              "logged": 887
             },
-            "fleet_requests": 22127,
-            "minute": "2026-10-28T22:49:00Z"
+            "fleet_requests": 41129,
+            "minute": "2026-12-05T11:30:00Z"
           }
         ],
         "step_minutes": 1,
@@ -319,8 +292,8 @@
               "display": "sub=scr…",
               "key": "rl:distinct:60000:ap-catalog-per-user-2:3c52d0debd70676:{2yqc26INzfBml5pYN_Dkjw}",
               "limited": 0,
-              "rule": "ap-catalog-per-user-2",
-              "logged": 1920
+              "logged": 1792,
+              "rule": "ap-catalog-per-user-2"
             }
           ]
         }
@@ -332,17 +305,6 @@
       "arguments": {},
       "result": {
         "config_rules": [
-          {
-            "expression": {
-              "untrusted": "starts_with(http.request.uri.path, \"/private/\")"
-            },
-            "id": "private-needs-auth",
-            "settings": {
-              "auth": {
-                "mode": "required"
-              }
-            }
-          },
           {
             "expression": {
               "untrusted": "starts_with(http.request.uri.path, \"/api/catalog/\")"
@@ -357,10 +319,24 @@
         ],
         "rate_limit_rules": [
           {
+            "action": "block",
+            "algorithm": "sliding_window",
+            "autopilot": false,
+            "expression": {
+              "untrusted": "true"
+            },
+            "id": "site-per-ip",
+            "key": [
+              "ip"
+            ],
+            "limit": 6000,
+            "period": "1m0s"
+          },
+          {
             "action": "log",
             "algorithm": "distinct",
             "autopilot": true,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "starts_with(http.request.uri.path, \"/api/catalog/\")"
             },
@@ -375,7 +351,7 @@
             "action": "log",
             "algorithm": "distinct",
             "autopilot": true,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "starts_with(http.request.uri.path, \"/api/orders/\")"
             },
@@ -390,7 +366,7 @@
             "action": "log",
             "algorithm": "sliding_window",
             "autopilot": true,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "http.request.uri.path eq \"/login\" and http.request.method eq \"POST\""
             },
@@ -405,7 +381,7 @@
             "action": "log",
             "algorithm": "sliding_window",
             "autopilot": true,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "http.request.method eq \"GET\""
             },
@@ -420,7 +396,7 @@
             "action": "log",
             "algorithm": "sliding_window",
             "autopilot": true,
-            "expires_at": "2026-10-28T22:52:26Z",
+            "expires_at": "2026-12-05T11:33:48Z",
             "expression": {
               "untrusted": "http.request.uri.path eq \"/api/search\" and http.request.method eq \"POST\""
             },
@@ -465,7 +441,7 @@
         "accepted": true,
         "checks": [
           {
-            "detail": "action add_sensor or enforce, a name of 1 to 40 of a-z, 0-9 and -, a rule, a ttl of at least 4m0s and cites naming an observing sensor",
+            "detail": "action add_sensor or enforce, a name of 1 to 40 of a-z, 0-9 and - not starting ap- (admin adds it), a rule, a ttl of at least 4m0s (for enforce, over 2m0s, so it outlasts observe_for) and cites naming an observing sensor",
             "name": "not_overlay_shape",
             "ok": true
           },
@@ -480,8 +456,13 @@
             "ok": true
           },
           {
-            "detail": "the key includes ip or a jwt_claim, values a client can't choose",
+            "detail": "the key includes ip or a jwt_claim, or is ja4 alone with the expression requiring a client signal",
             "name": "key_needs_ip_or_jwt",
+            "ok": true
+          },
+          {
+            "detail": "a ja4-only rule has no penalty: a penalty is checked before the rule and would block every client on the fingerprint",
+            "name": "shared_key_penalty",
             "ok": true
           },
           {
@@ -500,7 +481,7 @@
             "ok": true
           },
           {
-            "detail": "the rule and the sensor it cites end by 2026-11-04T22:47:26Z, max_lifetime after the sensor went live",
+            "detail": "the rule and the sensor it cites end by 2026-12-12T11:28:48Z, max_lifetime after the sensor went live",
             "name": "lifetime_over_max",
             "ok": true
           },
@@ -510,7 +491,7 @@
             "ok": true
           },
           {
-            "detail": "the rule names no IP, AS number, X-Forwarded-For or JWT claim value",
+            "detail": "the rule names no IP, AS number, X-Forwarded-For, JWT claim value or a client IP, network or location header",
             "name": "named_subjects",
             "ok": true
           },
@@ -541,27 +522,29 @@
     }
   ],
   "contract": {
-    "prompt_sha256": "ae9524d749d5d15fd4b45539d35dfa8dd8a8367f4c66aa596e81513bf246661d",
+    "prompt_sha256": "5ce3c0c7a3c44d724ee1a437bec7807355c8743dd1480448d8dab8476f2640c2",
     "tools": [
       {
         "name": "get_autopilot_state",
         "permission": "autopilot.read",
+        "evidence": false,
         "description": "Mode, budgets and what they use, connected runners, the live autopilot rules with state and expiry, and the active exclusions.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {},
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "list_cases",
         "permission": "autopilot.read",
+        "evidence": false,
         "description": "Past cases and their verdicts, newest first, on one rule when rule is set.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "limit": {
+              "default": 20,
               "maximum": 50,
               "minimum": 1,
               "type": "integer"
@@ -571,39 +554,40 @@
             }
           },
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "list_rules",
         "permission": "config.read",
+        "evidence": false,
         "description": "The active version's rules, people's and the autopilot's, with expressions as text.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {},
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "describe_fields",
         "permission": "config.read",
+        "evidence": false,
         "description": "Expression fields, rate-limit key kinds and algorithms the edge accepts, the CDN headers the edge logs (schema.cdn_headers) and the headers the live policy trusts (cdn_trusted), which also holds listed source headers such as cf-ipcountry that rules read only through their field (ip.src.country); a rule on an untrusted header is client-controlled.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {},
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "get_stats",
         "permission": "stats.read",
+        "evidence": true,
         "description": "Per-minute fleet, rule, status code and upstream cause counts. Windows over 360 minutes come in hourly steps.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "minutes": {
+              "default": 60,
               "description": "how far back, in minutes; default 60",
               "maximum": 20160,
               "minimum": 1,
@@ -611,17 +595,18 @@
             }
           },
           "type": "object"
-        },
-        "evidence": true
+        }
       },
       {
         "name": "get_rule_stats",
         "permission": "stats.read",
+        "evidence": true,
         "description": "Evaluated, limited, logged, failed and capped per minute for one rate-limit rule, in hourly steps past 360 minutes, and its 50 most-limited subjects.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "minutes": {
+              "default": 60,
               "description": "how far back, in minutes; default 60",
               "maximum": 20160,
               "minimum": 1,
@@ -635,45 +620,47 @@
             "rule"
           ],
           "type": "object"
-        },
-        "evidence": true
+        }
       },
       {
         "name": "list_anomalies",
         "permission": "stats.read",
+        "evidence": true,
         "description": "Open and recent anomalies the notification checks found.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {},
           "type": "object"
-        },
-        "evidence": true
+        }
       },
       {
         "name": "list_routes",
         "permission": "stats.read",
+        "evidence": true,
         "description": "Routes observed in access logs over the last hours (default 24), busiest first, at most limit (default 50), with requests, status classes, actions and rules; more counts the routes left out.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "hours": {
+              "default": 24,
               "maximum": 720,
               "minimum": 1,
               "type": "integer"
             },
             "limit": {
+              "default": 50,
               "maximum": 200,
               "minimum": 1,
               "type": "integer"
             }
           },
           "type": "object"
-        },
-        "evidence": true
+        }
       },
       {
         "name": "get_route",
         "permission": "stats.read",
+        "evidence": true,
         "description": "One observed route with its hourly series.",
         "input_schema": {
           "additionalProperties": false,
@@ -686,12 +673,12 @@
             "id"
           ],
           "type": "object"
-        },
-        "evidence": true
+        }
       },
       {
         "name": "check_subject",
         "permission": "stats.read",
+        "evidence": true,
         "description": "Whether an IP is in a verified crawler range or a protected subject.",
         "input_schema": {
           "additionalProperties": false,
@@ -704,40 +691,41 @@
             "ip"
           ],
           "type": "object"
-        },
-        "evidence": true
+        }
       },
       {
         "name": "list_versions",
         "permission": "config.read",
+        "evidence": false,
         "description": "Recent versions with source, author and change summary.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "limit": {
+              "default": 20,
               "maximum": 50,
               "minimum": 1,
               "type": "integer"
             }
           },
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "get_case",
         "permission": "autopilot.agent",
+        "evidence": false,
         "description": "The case this run answers: its trigger, evidence and prior cases on the same rule.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {},
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "validate_rule",
         "permission": "autopilot.agent",
+        "evidence": false,
         "description": "Runs the policy and compiles a rule with the live rules, without proposing it.",
         "input_schema": {
           "additionalProperties": false,
@@ -775,12 +763,12 @@
             "rule"
           ],
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "simulate_rule",
         "permission": "autopilot.agent",
+        "evidence": false,
         "description": "Which rules, the candidate included, match up to 20 test requests.",
         "input_schema": {
           "additionalProperties": false,
@@ -802,12 +790,12 @@
             "requests"
           ],
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "propose",
         "permission": "autopilot.agent",
+        "evidence": false,
         "description": "Proposes add_sensor, enforce or retire. retire ends a proposed or observing sensor; enforcing rules end by expiry or a person. Admin checks the policy and budgets and answers whether it accepted the proposal and why not.",
         "input_schema": {
           "additionalProperties": false,
@@ -856,12 +844,12 @@
             "rationale"
           ],
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "record_learning",
         "permission": "autopilot.agent",
+        "evidence": false,
         "description": "Records what this case taught for later cases: a note of kind context, expected_pattern, attack_signature, collateral_risk or key_preference on a scope (global, an observed host or route, or a live rule). An observed note has a claim admin recomputes on its own data and cites evidence ids of stats reads of this run; a hypothesis is a context note whose statement says it is one. At most 3 a run. Admin answers the note with the statistics it attached, or why it refused.",
         "input_schema": {
           "additionalProperties": false,
@@ -925,12 +913,12 @@
             "statement"
           ],
           "type": "object"
-        },
-        "evidence": false
+        }
       },
       {
         "name": "search_notes",
         "permission": "autopilot.read",
+        "evidence": false,
         "description": "Notes earlier cases recorded, newest first, at most 20. A run is served the ones whose claim matches its data now, and hypotheses; cite them in propose notes.",
         "input_schema": {
           "additionalProperties": false,
@@ -951,11 +939,10 @@
             }
           },
           "type": "object"
-        },
-        "evidence": false
+        }
       }
     ],
-    "tools_sha256": "f47278a3619a2a29e47b85fcb4cc7a29e5bb06c48c68649d18c47272cdc2ce00",
+    "tools_sha256": "04a3f51edc9285629edb5459574d903f76b2e3b0f11929d3d8266b093aa68e34",
     "output_schema": {
       "type": "object",
       "required": [

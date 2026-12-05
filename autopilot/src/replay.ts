@@ -145,6 +145,7 @@ const unrecorded = (run: number) => `not recorded in run ${run}; a replay answer
 
 // Recorded answers the calls of one run and notes what it was asked.
 class Recorded {
+  readonly #defaults = new Map<string, [string, unknown][]>();
   readonly #byKey = new Map<string, Call[]>();
   readonly #made = new Set<Call>();
   readonly #evidence: Set<string>;
@@ -154,16 +155,30 @@ class Recorded {
   constructor(b: Bundle) {
     this.#run = b.run.id;
     this.#evidence = new Set(b.contract.tools.filter((t) => t.evidence).map((t) => t.name));
+    for (const t of b.contract.tools) {
+      const props = (t.input_schema as { properties?: Record<string, { default?: unknown }> }).properties ?? {};
+      this.#defaults.set(t.name, Object.entries(props).flatMap(([n, p]) => (p.default === undefined ? [] : [[n, p.default] as [string, unknown]])));
+    }
     for (const c of b.calls) {
-      const k = callKey(c.tool, c.arguments);
+      const k = this.#key(c.tool, c.arguments);
       this.#byKey.set(k, [...(this.#byKey.get(k) ?? []), c]);
     }
+  }
+
+  // #key fills absent and null top-level arguments with the schema default, as
+  // admin does, so a call matches its record when they differ only in defaults.
+  #key(tool: string, args: unknown): string {
+    const a: Record<string, unknown> = { ...(args as Record<string, unknown> | null | undefined) };
+    for (const [n, d] of this.#defaults.get(tool) ?? []) {
+      a[n] ??= d;
+    }
+    return callKey(tool, a);
   }
 
   // answer gives a call its recorded answer as admin sent it. A call the
   // run made twice gets its answers in order, then the last again.
   answer(tool: string, args: unknown): CallToolResult {
-    const list = this.#byKey.get(callKey(tool, args)) ?? [];
+    const list = this.#byKey.get(this.#key(tool, args)) ?? [];
     const c = list.find((x) => !this.#made.has(x)) ?? list.at(-1);
     if (!c) {
       this.unrecorded.push({ tool, arguments: args ?? {} });
