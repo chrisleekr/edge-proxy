@@ -116,7 +116,7 @@ function UserList() {
   const qc = useQueryClient();
   const users = useQuery({ queryKey: ['users'], queryFn: () => api<User[]>('GET', '/api/users') });
   const me = useQuery(meQuery);
-  const passwordOff = useQuery(providersQuery).data?.password === false;
+  const password = useQuery(providersQuery).data?.password;
   const disable = useMutation({ mutationFn: (id: string) => api('POST', `/api/users/${id}/disable`), onSuccess: () => qc.invalidateQueries({ queryKey: ['users'] }) });
   const [form, setForm] = useState({ username: '', email: '', password: '', roles: ['viewer'] });
   const create = useMutation({
@@ -181,9 +181,9 @@ function UserList() {
             {create.isSuccess && (
               <div className="mb-2">
                 <Notice>
-                  {passwordOff
-                    ? `Added ${create.variables.username}. Password sign-in is off, so they can't sign in yet: turn it on so they can sign in and link a provider on Account.`
-                    : `Added ${create.variables.username}. They can sign in with the initial password.`}
+                  Added {create.variables.username}.
+                  {password === true && ' They can sign in with the initial password.'}
+                  {password === false && " Password sign-in is off, so they can't sign in yet: turn it on so they can sign in and link a provider on Account."}
                 </Notice>
               </div>
             )}

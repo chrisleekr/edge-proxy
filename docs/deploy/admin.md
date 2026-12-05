@@ -90,7 +90,7 @@ Admin uses authorization code flow with PKCE, `state` and `nonce`, and asks for 
 
 **Availability.** Admin starts and serves with the provider down. It contacts the provider when someone first signs in or links, and after a failure doesn't try again for 30 seconds; people see "the provider isn't answering" and can use their password. Admin calls providers without the private-address guard, because the file is deployment config, and follows no redirects. A private CA is trusted through `SSL_CERT_FILE`.
 
-**Break-glass.** Every user keeps a password, because creating one requires it. With `PASSWORD_SIGN_IN=false`, set it back to `true` and restart to sign in with a password again.
+**Break-glass.** Every user keeps a password, because creating one requires it. With `PASSWORD_SIGN_IN=false`, set it back to `true` and restart to sign in with a password again. Admin refuses to start when `OIDC_PROVIDERS_FILE` is missing, unreadable or invalid, whatever `PASSWORD_SIGN_IN` says: repair the file, or unset both `OIDC_PROVIDERS_FILE` and `ADMIN_PUBLIC_URL`, and restart.
 
 **Auth0.**
 

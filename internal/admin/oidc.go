@@ -301,9 +301,10 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	// Before any network call, so a forged or stale callback costs nothing.
 	if o == nil || !ok || st.Provider != o.cfg.ID || subtle.ConstantTimeCompare([]byte(st.State), []byte(q.Get("state"))) != 1 {
-		// A signed-in user's link outlived its cookie: the Shell shows no sign-in error, Account does.
-		if _, err := r.Cookie(sessionCookie); err == nil {
-			http.Redirect(w, r, "/account?link_error=expired", http.StatusFound)
+		// A verified cookie names its flow. Without one, a session cookie suggests a link: Account shows
+		// link_error, and signin covers a session that lapsed meanwhile, where the sign-in form shows instead.
+		if _, err := r.Cookie(sessionCookie); err == nil && st.Intent == "" {
+			http.Redirect(w, r, "/account?link_error=expired&signin=expired", http.StatusFound)
 			return nil
 		}
 		return s.oidcDone(w, r, st, "expired")

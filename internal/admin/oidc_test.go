@@ -340,7 +340,18 @@ func TestOIDCSignIn(t *testing.T) {
 		h.user("alice", "viewer")
 		c := h.browser()
 		_ = h.signInAs(c, "alice")
-		wantRedirect(t, c.do("GET", "/api/auth/oidc/auth0/callback?code=c&state=s", nil), "/account?link_error=expired")
+		wantRedirect(t, c.do("GET", "/api/auth/oidc/auth0/callback?code=c&state=s", nil), "/account?link_error=expired&signin=expired")
+	})
+
+	t.Run("a sign-in that outlived its cookie says so even with a leftover session cookie", func(t *testing.T) {
+		f := newFakeIdP(t)
+		h := oidcHarness(t, f, nil)
+		h.user("alice", "viewer")
+		c := h.browser()
+		_ = h.signInAs(c, "alice")
+		start := c.do("GET", "/api/auth/oidc/auth0/start", nil)
+		h.advance(oidcCookieLife + time.Second)
+		wantRedirect(t, h.viaIdP(c, f, start.Header.Get("Location")), "/?signin=expired")
 	})
 
 	t.Run("a token error's text from the provider never reaches the log", func(t *testing.T) {
@@ -489,7 +500,7 @@ func TestOIDCLink(t *testing.T) {
 			r.AddCookie(&http.Cookie{Name: oidcCookie, Value: value})
 			w := httptest.NewRecorder()
 			h.s.Handler().ServeHTTP(w, r)
-			if got := w.Header().Get("Location"); got != "/account?link_error=expired" {
+			if got := w.Header().Get("Location"); got != "/account?link_error=expired&signin=expired" {
 				t.Fatalf("%s: went to %q", name, got)
 			}
 		}
