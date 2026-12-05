@@ -236,8 +236,6 @@ Chart 0.7.0 and later can run the [autopilot runner](autopilot.md) beside admin:
 
 `route.admin` adds an HTTPRoute to admin. On Istio, `route.admin.oauth2Proxy` also puts an external authorization provider such as [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) in front of it, so only people who pass your single sign-on reach admin's own sign-in page.
 
-Alternatively, admin can sign people in itself through an OpenID Connect provider, with no gate in front: set `ADMIN_PUBLIC_URL` and `OIDC_PROVIDERS_FILE` from a Secret, as [Single sign-on](admin.md#single-sign-on) describes.
-
 ```yaml
 admin:
   # The gateway pods, so sign-in throttling sees each visitor.
@@ -283,6 +281,8 @@ The gate needs:
 - exact hostnames: the chart refuses a wildcard, because Istio could not match it once a port is added.
 
 The listener and certificate for the admin host belong to your gateway. `extraObjects` can render them next to the chart.
+
+Alternatively, admin can sign people in itself through an OpenID Connect provider, with no gate in front: set `ADMIN_PUBLIC_URL` and `OIDC_PROVIDERS_FILE` from a Secret, as [Single sign-on](admin.md#single-sign-on) describes.
 
 ## Argo CD
 

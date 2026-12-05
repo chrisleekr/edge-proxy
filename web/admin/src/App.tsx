@@ -97,7 +97,8 @@ const signinFailures: Record<string, string> = {
 
 function LoginForm({ username: known }: { username?: string }) {
   const qc = useQueryClient();
-  const providers = useQuery(providersQuery).data;
+  const providersResult = useQuery(providersQuery);
+  const providers = providersResult.data;
   const [search] = useSearch();
   const code = search.get('signin') ?? '';
   const failure =
@@ -128,6 +129,7 @@ function LoginForm({ username: known }: { username?: string }) {
   const passwordForm = providers?.password !== false;
   return (
     <div className="flex flex-col gap-4">
+      <ErrorBox error={providersResult.error} />
       {failure && <Notice tone="red">{failure}</Notice>}
       {passwordForm && (
         <form onSubmit={submit} className="flex flex-col gap-4">
@@ -148,6 +150,7 @@ function LoginForm({ username: known }: { username?: string }) {
           </Button>
         </form>
       )}
+      {known && links?.length ? <p className="text-body">Continuing with a provider reloads the page, so unsaved changes are lost.</p> : null}
       {links}
     </div>
   );

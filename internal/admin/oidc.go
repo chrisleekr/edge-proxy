@@ -39,6 +39,12 @@ const (
 
 var errProviderDown = errors.New("provider discovery failed")
 
+// logErr caps a provider error for the log: go-oidc embeds the whole discovery
+// body in its errors and oauth2 up to 1 MiB of the token response.
+func logErr(err error) string {
+	return strings.ToValidUTF8(err.Error()[:min(len(err.Error()), 256)], "")
+}
+
 // oidcState is the oidc cookie's content.
 type oidcState struct {
 	Provider string `json:"provider"`
@@ -96,7 +102,16 @@ func (s *Server) discover(ctx context.Context, o *oidcProvider) (*oidc.Provider,
 	p, err := oidc.NewProvider(ctx, o.cfg.Issuer)
 	if err != nil {
 		o.failed = s.now()
-		s.log.Warn("oidc discovery failed", "provider", o.cfg.ID, "err", err.Error())
+		s.log.Warn("oidc discovery failed", "provider", o.cfg.ID, "err", logErr(err))
+		return nil, errProviderDown
+	}
+	// The client secret goes to the token endpoint, and keys are fetched from jwks_uri.
+	var meta struct {
+		JWKS string `json:"jwks_uri"`
+	}
+	if err := p.Claims(&meta); err != nil || !strings.HasPrefix(p.Endpoint().TokenURL, "https://") || !strings.HasPrefix(meta.JWKS, "https://") {
+		o.failed = s.now()
+		s.log.Warn("oidc discovery failed", "provider", o.cfg.ID, "err", "token endpoint or jwks_uri is not https")
 		return nil, errProviderDown
 	}
 	o.p = p
@@ -261,12 +276,13 @@ func (s *Server) exchange(ctx context.Context, o *oidcProvider, p *oidc.Provider
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	o := s.oidc[r.PathValue("id")]
 	st, ok := s.readOIDCCookie(r)
-	clearOIDCCookie(w)
 	q := r.URL.Query()
 	// Before any network call, so a forged or stale callback costs nothing.
 	if o == nil || !ok || st.Provider != o.cfg.ID || subtle.ConstantTimeCompare([]byte(st.State), []byte(q.Get("state"))) != 1 {
 		return s.oidcDone(w, r, st, "expired")
 	}
+	// After the guard, so a stale callback from another tab leaves a newer flow's cookie alone.
+	clearOIDCCookie(w)
 	if q.Get("error") != "" {
 		return s.oidcDone(w, r, st, "refused")
 	}
@@ -280,7 +296,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	}
 	id, err := s.exchange(r.Context(), o, p, q.Get("code"), st)
 	if err != nil {
-		s.log.Warn("oidc sign-in failed", "provider", o.cfg.ID, "err", err.Error()) // never the code or tokens
+		s.log.Warn("oidc sign-in failed", "provider", o.cfg.ID, "err", logErr(err)) // never the code or tokens
 		return s.oidcDone(w, r, st, "failed")
 	}
 	if st.Intent == intentLink {
@@ -301,10 +317,12 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.Exec(r.Context(), "UPDATE user_identities SET email = $1 WHERE provider = $2 AND subject = $3", id.Email, o.cfg.Issuer, id.Subject); err != nil {
+	// The email refresh joins the sign-in's transaction so it is audited with it.
+	refresh := func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.Context(), "UPDATE user_identities SET email = $1 WHERE provider = $2 AND subject = $3", id.Email, o.cfg.Issuer, id.Subject)
 		return err
 	}
-	if err := s.signIn(w, r, userID, name, map[string]string{"peer": s.peer(r), "method": o.cfg.ID}); err != nil {
+	if err := s.signIn(w, r, userID, name, map[string]string{"peer": s.peer(r), "method": o.cfg.ID, "email": id.Email}, refresh); err != nil {
 		return err
 	}
 	http.Redirect(w, r, "/", http.StatusFound)
@@ -344,7 +362,7 @@ func (s *Server) oidcUnlink(w http.ResponseWriter, r *http.Request, p *principal
 	}
 	// A leaked API token must not be able to remove its owner's way to sign in.
 	if p.session == nil {
-		return fail(http.StatusForbidden, "sign in with a password to unlink a provider")
+		return fail(http.StatusForbidden, "sign in to unlink a provider")
 	}
 	err = s.change(r.Context(), p.actor, func(tx pgx.Tx) (admindb.Event, error) {
 		// Serializes concurrent unlinks: under READ COMMITTED both would count two links and delete.

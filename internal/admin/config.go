@@ -379,6 +379,10 @@ func loadOIDC(p *envparse.Parser, getenv func(string) string, c *Config) {
 
 // validPublicURL accepts an https origin, or plain http on localhost for the demo.
 func validPublicURL(s string) bool {
+	// url.Parse drops an empty query or fragment, so "https://a.example#" would otherwise pass.
+	if strings.ContainsAny(s, "?#") {
+		return false
+	}
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return false
@@ -404,6 +408,11 @@ func readOIDCProviders(p *envparse.Parser, path string) []OIDCProvider {
 		p.Fail("OIDC_PROVIDERS_FILE", "is not a JSON array of providers: "+err.Error())
 		return nil
 	}
+	// Anything after the array would be silently ignored.
+	if _, err := d.Token(); err != io.EOF {
+		p.Fail("OIDC_PROVIDERS_FILE", "must hold one JSON array")
+		return nil
+	}
 	if len(list) == 0 || len(list) > maxOIDCProviders {
 		p.Fail("OIDC_PROVIDERS_FILE", fmt.Sprintf("must list 1 to %d providers", maxOIDCProviders))
 		return nil
@@ -419,8 +428,9 @@ func readOIDCProviders(p *envparse.Parser, path string) []OIDCProvider {
 			p.Fail("OIDC_PROVIDERS_FILE", at+"id "+o.ID+" is listed twice")
 		case o.Name == "" || o.ClientID == "" || o.ClientSecret == "":
 			p.Fail("OIDC_PROVIDERS_FILE", at+"name, client_id and client_secret are required")
-		case err != nil || u.Scheme != "https" || u.Host == "":
-			p.Fail("OIDC_PROVIDERS_FILE", at+"issuer must be an https URL")
+		// go-oidc appends the discovery path to the raw issuer, so a query or fragment would swallow it.
+		case err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(o.Issuer, "?#"):
+			p.Fail("OIDC_PROVIDERS_FILE", at+"issuer must be an https URL with no query or fragment")
 		case issuers[o.Issuer]:
 			// Identities are keyed by issuer, so two providers sharing one would share users.
 			p.Fail("OIDC_PROVIDERS_FILE", at+"issuer "+o.Issuer+" is listed twice")

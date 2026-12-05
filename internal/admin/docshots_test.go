@@ -59,8 +59,9 @@ func TestDocScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One provider so Account shows its sign-in methods; the issuer is never contacted.
+	const issuer = "https://idp.example.test/"
 	providers := filepath.Join(t.TempDir(), "providers.json")
-	if err := os.WriteFile(providers, []byte(`[{"id":"auth0","name":"Auth0","issuer":"https://idp.example.test/","client_id":"edge-admin","client_secret":"s3cret"}]`), 0o600); err != nil {
+	if err := os.WriteFile(providers, []byte(`[{"id":"auth0","name":"Auth0","issuer":"`+issuer+`","client_id":"edge-admin","client_secret":"s3cret"}]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h := newHarnessWith(t, map[string]string{"AUTOPILOT_TOKEN_FILE": token, "ADMIN_PUBLIC_URL": "https://admin.example.test", "OIDC_PROVIDERS_FILE": providers})
@@ -73,7 +74,7 @@ func TestDocScreenshots(t *testing.T) {
 	}
 	at(4 * 24 * time.Hour)
 	adminID := h.user("admin", "admin")
-	if _, err := h.owner.Exec(t.Context(), `INSERT INTO user_identities (provider, subject, user_id, email) VALUES ('auth0', 'auth0|1', $1, 'admin@example.com')`, adminID); err != nil {
+	if _, err := h.owner.Exec(t.Context(), `INSERT INTO user_identities (provider, subject, user_id, email) VALUES ($1, 'auth0|1', $2, 'admin@example.com')`, issuer, adminID); err != nil {
 		t.Fatal(err)
 	}
 	pub := h.signedIn("admin")

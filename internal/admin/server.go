@@ -150,6 +150,7 @@ func NewServer(cfg *Config, db *pgxpool.Pool, log *slog.Logger) *Server {
 	}
 	s.connTimeout = connCallTimeout
 	s.oidcHTTP = &http.Client{
+		Transport:     &capTransport{base: http.DefaultTransport.(*http.Transport).Clone()},
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -561,4 +562,36 @@ func (s *Server) sweep(now time.Time) {
 		l.Sweep(now.UnixMilli())
 	}
 	s.known.sweep(now)
+}
+
+// maxOIDCBody caps a provider response: go-oidc reads discovery and JWKS
+// documents with no limit of its own.
+const maxOIDCBody = 1 << 20
+
+var errBodyTooLarge = errors.New("provider response is too large")
+
+// capTransport fails a response body that runs past maxOIDCBody, rather than
+// truncating it into something that might still parse.
+type capTransport struct{ base http.RoundTripper }
+
+func (t *capTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(r)
+	if err == nil {
+		resp.Body = &capBody{ReadCloser: resp.Body, left: maxOIDCBody}
+	}
+	return resp, err
+}
+
+type capBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *capBody) Read(p []byte) (int, error) {
+	// One byte past the cap tells "exactly the cap" from "more".
+	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.left+1)])
+	if b.left -= int64(n); b.left < 0 {
+		return 0, errBodyTooLarge
+	}
+	return n, err
 }

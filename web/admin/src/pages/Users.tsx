@@ -307,7 +307,7 @@ const linkFailures: Record<string, string> = {
   failed: 'Linking failed. Try again.',
   unavailable: 'The provider is not answering. Try again later.',
   session: 'Your session changed during the link. Try again.',
-  taken: 'That account is already linked to another admin user.',
+  taken: 'That account is already linked, to you or to another admin user.',
 };
 
 function SignInMethod({ id, name, email }: { id: string; name: string; email?: string | undefined }) {
@@ -364,7 +364,7 @@ export function Account() {
   const change = useMutation({ mutationFn: () => api('POST', '/api/auth/password', { current, new: next }), onSuccess: () => window.location.assign('/') });
   return (
     <Page title="Account">
-      {linked && <Notice>Linked {linked.name}. You can now sign in with it.</Notice>}
+      {linked && me?.identities?.some((i) => i.provider === linked.id) && <Notice>Linked {linked.name}. You can now sign in with it.</Notice>}
       {linkFailure && <Notice tone="red">{linkFailure}</Notice>}
       {providers.length > 0 && (
         <Card title="Sign-in methods">

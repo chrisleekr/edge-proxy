@@ -166,7 +166,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		}
 		return errLogin
 	}
-	if err := s.signIn(w, r, userID, name, map[string]string{"peer": s.peer(r)}); err != nil {
+	if err := s.signIn(w, r, userID, name, map[string]string{"peer": s.peer(r)}, nil); err != nil {
 		return err
 	}
 	return writeJSON(w, http.StatusOK, map[string]string{"username": name})
@@ -174,13 +174,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 
 // signIn starts a new session for a user whose credentials were checked, and
 // audits it. Password and OIDC sign-ins share it so both rotate the session.
-func (s *Server) signIn(w http.ResponseWriter, r *http.Request, userID, name string, details map[string]string) error {
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request, userID, name string, details map[string]string, inTx func(pgx.Tx) error) error {
 	ctx, now := r.Context(), s.now()
 	token, h := newSecret()
 	err := s.change(ctx, "user:"+name, func(tx pgx.Tx) (admindb.Event, error) {
 		// A new session on every login: an ID planted before login is never used.
 		if c, err := r.Cookie(sessionCookie); err == nil {
 			if _, err := tx.Exec(ctx, "UPDATE sessions SET revoked_at = $1 WHERE id_hash = $2", now, hashSecret(c.Value)); err != nil {
+				return admindb.Event{}, err
+			}
+		}
+		if inTx != nil {
+			if err := inTx(tx); err != nil {
 				return admindb.Event{}, err
 			}
 		}
@@ -222,7 +227,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, p *principal) error 
 	}
 	slices.Sort(perms)
 	me := map[string]any{"username": p.username, "permissions": perms}
-	if p.userID != "" {
+	if p.userID != "" && len(s.cfg.OIDC) > 0 {
 		ids, err := s.identities(r.Context(), p.userID)
 		if err != nil {
 			return err

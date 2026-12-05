@@ -38,6 +38,7 @@ type fakeIdP struct {
 	sub, email  string
 	tamperNonce bool
 	down        bool
+	tweak       func(doc map[string]any) // edits the discovery document
 	tokenCalls  int
 	lastQuery   url.Values
 	codes       map[string]fakeCode
@@ -60,9 +61,13 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 			http.Error(w, "down", http.StatusInternalServerError)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": f.srv.URL, "authorization_endpoint": f.srv.URL + "/authorize",
+		doc := map[string]any{"issuer": f.srv.URL, "authorization_endpoint": f.srv.URL + "/authorize",
 			"token_endpoint": f.srv.URL + "/token", "jwks_uri": f.srv.URL + "/jwks", "response_types_supported": []string{"code"},
-			"subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}})
+			"subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}}
+		if f.tweak != nil {
+			f.tweak(doc)
+		}
+		_ = json.NewEncoder(w).Encode(doc)
 	})
 	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig",
@@ -128,7 +133,7 @@ func oidcHarness(t *testing.T, f *fakeIdP, extra map[string]string) *harness {
 	e := map[string]string{"ADMIN_PUBLIC_URL": "https://admin.example.test", "OIDC_PROVIDERS_FILE": path}
 	maps.Copy(e, extra)
 	h := newHarnessWith(t, e)
-	h.s.oidcHTTP = f.http
+	h.s.oidcHTTP.Transport = &capTransport{base: f.http.Transport}
 	h.s.cfg.PublicURL = h.srv.URL // the harness's own origin, so the callback reaches it
 	return h
 }
@@ -218,6 +223,16 @@ func (h *harness) identityRows() int {
 	return n
 }
 
+// oidcCookieOf is the oidc cookie a response sets, nil when it sets none.
+func oidcCookieOf(resp *http.Response) *http.Cookie {
+	for _, c := range resp.Cookies() {
+		if c.Name == oidcCookie {
+			return c
+		}
+	}
+	return nil
+}
+
 func TestOIDCSignIn(t *testing.T) {
 	t.Run("a linked user continues with the provider and lands signed in", func(t *testing.T) {
 		f := newFakeIdP(t)
@@ -302,12 +317,32 @@ func TestOIDCSignIn(t *testing.T) {
 		} {
 			t.Log(name)
 			wantRedirect(t, resp, "/?signin=expired")
-			if cookie := resp.Header.Get("Set-Cookie"); !strings.Contains(cookie, "__Host-edge_oidc=;") && !strings.Contains(cookie, "Max-Age=0") {
-				t.Fatalf("%s: the oidc cookie was not cleared: %q", name, cookie)
+			// A stale callback must not clear the cookie of a newer flow in another tab.
+			if c := oidcCookieOf(resp); c != nil {
+				t.Fatalf("%s: the oidc cookie was touched: %+v", name, c)
 			}
 		}
 		if n := f.calls(); n != 0 {
 			t.Fatalf("%d token calls for forged callbacks", n)
+		}
+	})
+
+	t.Run("a matching callback clears the cookie even when it fails", func(t *testing.T) {
+		f := newFakeIdP(t)
+		h := oidcHarness(t, f, nil)
+		c := h.browser()
+		resp := c.do("GET", "/api/auth/oidc/auth0/start", nil)
+		var state string
+		for _, ck := range resp.Cookies() {
+			if ck.Name == oidcCookie {
+				st, _ := h.s.readOIDCCookie(&http.Request{Header: http.Header{"Cookie": {ck.String()}}})
+				state = st.State
+			}
+		}
+		resp = c.do("GET", "/api/auth/oidc/auth0/callback?error=access_denied&state="+url.QueryEscape(state), nil)
+		wantRedirect(t, resp, "/?signin=refused")
+		if ck := oidcCookieOf(resp); ck == nil || ck.Value != "" || ck.MaxAge >= 0 {
+			t.Fatalf("the oidc cookie was not cleared: %+v", ck)
 		}
 	})
 
@@ -534,6 +569,21 @@ func TestOIDCProviderDown(t *testing.T) {
 	wantSignedIn(t, fresh, "alice", true)
 }
 
+func TestOIDCDiscoveryRefused(t *testing.T) {
+	for name, tweak := range map[string]func(map[string]any){
+		"a token endpoint over http":    func(d map[string]any) { d["token_endpoint"] = "http://idp.example.test/token" },
+		"a jwks_uri over http":          func(d map[string]any) { d["jwks_uri"] = "http://idp.example.test/jwks" },
+		"a document past the 1 MiB cap": func(d map[string]any) { d["padding"] = strings.Repeat("a", maxOIDCBody) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeIdP(t)
+			f.set(func() { f.tweak = tweak })
+			h := oidcHarness(t, f, nil)
+			wantRedirect(t, h.browser().do("GET", "/api/auth/oidc/auth0/start", nil), "/?signin=unavailable")
+		})
+	}
+}
+
 func TestOIDCOnlySignIn(t *testing.T) {
 	f := newFakeIdP(t)
 	h := oidcHarness(t, f, map[string]string{"PASSWORD_SIGN_IN": "false"})
@@ -590,6 +640,19 @@ func TestOIDCOnlyConcurrentUnlinkKeepsAWayIn(t *testing.T) {
 		t.Fatalf("unlink answered %d while another unlink held the user", code)
 	case <-time.After(200 * time.Millisecond):
 	}
+	// The 200 ms wait alone can pass before the request reaches the lock; wait until a backend is blocked on it (the runtime role sees only its own sessions, which is where the unlink runs).
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var waiting int
+		if err := h.db.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the unlink never waited on the user row")
+		}
+	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -631,6 +694,12 @@ func TestLoadConfigOIDC(t *testing.T) {
 		{"public URL without providers", map[string]string{"ADMIN_PUBLIC_URL": "https://admin.example.com"}, "ADMIN_PUBLIC_URL: set it together"},
 		{"public URL with a path", map[string]string{"ADMIN_PUBLIC_URL": "https://admin.example.com/admin", "OIDC_PROVIDERS_FILE": good}, "ADMIN_PUBLIC_URL: must be an https origin"},
 		{"public URL over http on a real host", map[string]string{"ADMIN_PUBLIC_URL": "http://admin.example.com", "OIDC_PROVIDERS_FILE": good}, "ADMIN_PUBLIC_URL: must be an https origin"},
+		{"public URL with an empty fragment", map[string]string{"ADMIN_PUBLIC_URL": "https://admin.example.com#", "OIDC_PROVIDERS_FILE": good}, "ADMIN_PUBLIC_URL: must be an https origin"},
+		{"public URL with a query", map[string]string{"ADMIN_PUBLIC_URL": "https://admin.example.com?x", "OIDC_PROVIDERS_FILE": good}, "ADMIN_PUBLIC_URL: must be an https origin"},
+		{"issuer with a query", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": prov("issuer", "https://idp.example.com/?region=eu")}, "no query or fragment"},
+		{"issuer with an empty fragment", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": prov("issuer", "https://idp.example.com/#")}, "no query or fragment"},
+		{"a second JSON value after the array", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": file(`[{"id":"a","name":"A","issuer":"https://i/","client_id":"c","client_secret":"s"}] {}`)}, "must hold one JSON array"},
+		{"whitespace after the array", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": file(`[{"id":"a","name":"A","issuer":"https://i/","client_id":"c","client_secret":"s"}]` + "\n\n ")}, ""},
 		{"http issuer", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": prov("issuer", "http://idp.example.com")}, "issuer must be an https URL"},
 		{"bad id", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": prov("id", "Auth/0")}, "id must be 1 to 32"},
 		{"missing client secret", map[string]string{"ADMIN_PUBLIC_URL": "https://a.example.com", "OIDC_PROVIDERS_FILE": prov("client_secret", "")}, "name, client_id and client_secret are required"},
