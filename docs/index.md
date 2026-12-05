@@ -15,6 +15,8 @@ flowchart LR
 
 Edge Proxy is one shared policy layer in front of all your services. It sits behind your content delivery network (CDN) or web application firewall (WAF), decides what each request may do, and forwards what it allows to the load balancer or gateway that routes your services. No service has to build its own rate limiting, token checks or Cross-Origin Resource Sharing (CORS) handling.
 
+[Try the demo](https://chrisleekr.github.io/edge-proxy/demo/) of the admin UI in your browser, or [run it on your machine](get-started.md).
+
 **What it can do**
 
 - **Limit traffic.** Exact rate limits counted once across every replica, keyed on the client IP, a user or tenant ID from a verified token, or other request values.
@@ -22,6 +24,7 @@ Edge Proxy is one shared policy layer in front of all your services. It sits beh
 - **Shape requests and answers.** Set the headers your services receive, answer CORS, pick the visitor's language and return your own error pages.
 - **Change policy safely.** Test a rule before you publish it, send it to a share of traffic first, roll it back automatically when errors rise, and keep every change in a tamper-evident audit log.
 - **See and respond.** Traffic per route and per rule, a [War room](tour/monitor.md#war-room) screen for incidents, alerts, and an optional [autopilot](use/autopilot.md) that adds short-lived rate limits during an attack.
+- **Ask your AI assistant.** Admin is a Model Context Protocol (MCP) server: connect any MCP client with a read-only token and ask "why did 429s jump on /login?" or "what was published today?". See [Ask admin from an AI assistant (MCP)](use/mcp.md).
 
 **Who it is for**
 
@@ -53,6 +56,7 @@ Or jump straight to a task:
 | Find the rule for a job | [Use cases](use/cases/index.md) |
 | Write rules | [Policy](use/policy.md) and [Rate limiting](use/rate-limiting.md) |
 | Let autopilot add rate limits during an attack | [Autopilot](use/autopilot.md) |
+| Ask an AI assistant about traffic, rules and incidents | [Ask admin from an AI assistant (MCP)](use/mcp.md) |
 | Ship a change safely | [Publish and roll back](use/publishing.md) |
 | Find your way around the admin UI | [Admin UI tour](tour/index.md) |
 | Run it in production | [Deploy](deploy/index.md), then [Operate](operate/monitoring.md) |
@@ -101,6 +105,7 @@ If approximate per-IP limits and static headers are all you need, a vendor alone
 | Policy tests and simulate | Prove a rule before you publish it | [Policy tests](use/policy.md#policy-tests) and [Tests and simulate](tour/release.md#tests-and-simulate) |
 | Draft, publish, canary, rollback guard and revert | Ship a change to a share of traffic and undo it | [Publish and roll back](use/publishing.md) |
 | Autopilot | Adds short-lived limits during an attack, within checks and budgets you set | [Autopilot](use/autopilot.md) |
+| MCP server | Any MCP client reads stats, routes, rules, versions and autopilot cases with a read-only token | [Ask admin from an AI assistant (MCP)](use/mcp.md) |
 | Routes | Every route served, with its traffic and what each rule does to it | [Routes](tour/monitor.md#routes) |
 | War room | One screen for an incident, made to stay open on a wall | [War room](tour/monitor.md#war-room) |
 | Stats, Fleet and Dashboard | Exact counts per rule, the edges in the fleet and the overview | [Fleet](tour/monitor.md#fleet), [Stats](tour/monitor.md#stats) and [Overview](tour/monitor.md#dashboard) |

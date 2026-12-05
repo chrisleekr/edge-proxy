@@ -81,11 +81,12 @@ On a sweep it proposes each plan sensor not yet live. On an anomaly of a plan se
 
 ## Docs and screenshots
 
-A change to behavior, settings, the API or the UI updates the docs in the same merge request. Three checks fail CI when it doesn't:
+A change to behavior, settings, the API or the UI updates the docs in the same merge request. Four checks fail CI when it doesn't:
 
 - **Reference tables match the code** (`make test`, `internal/admin/docs_test.go`). Every environment variable the edge, admin and runner read is in [Edge settings](../deploy/edge.md), [Admin settings](../deploy/admin.md) or [Autopilot runner](../deploy/autopilot.md), every admin route is in the [API reference](../reference/api.md) with the permission it needs, every expression field is in [Expressions](../reference/expressions.md), and every policy field and admin setting is in [Policy fields](../reference/policy-fields.md). Each table check also fails on an entry the code no longer has. A separate check requires every admin UI page in the sidebar to have a section in the [Admin UI tour](../tour/index.md); tour sections without a sidebar page are allowed.
 - **Examples run** (`make test`, `internal/admin/docs_test.go`). Every recipe under [Use](../use/policy.md) (a section with **Rule**, **Also set** and **Prove it** blocks, as in the [use cases](../use/cases/index.md)) is built on the starter policy the way the admin UI builds it, saved through the same strict decode and `snapshot.Compile`, and its policy tests must pass. A recipe that saves with a validation warning fails unless its section says "expect the warning", as the `Cookie` allowlist case does. Every other policy test shown under Use must decode and be valid. A changed field, setting or behavior that breaks an example fails the build.
 - **Screenshots match the UI** (`make screenshots`, part of `make ui`). `TestDocScreenshots` starts admin with the demo policy, an hour of stats and some access logs, all at a fixed time, and renders each page shown in [Admin UI tour](../tour/index.md) in Chromium at 1280x800. It compares every image with `docs/assets/screenshots`; a single changed pixel fails.
+- **The demo replays every page** (`scripts/ci/demo.sh check`, part of `make ui`). The same run follows every in-app link from the dashboard, plus the pages only buttons open, listed in that spec, and records every `/api` answer they make to `web/admin/demo-data/api.json` (gitignored, written by `web/admin/docs-shots/demo.spec.ts`). The recording fails on an answer it dropped or a 5xx. The check builds the admin UI with `vite build --mode demo` into a temporary directory, serves it with `vite preview` and opens each recorded page with a fresh load. It fails on a request the recording lacks, a link to a page it lacks, a console error, a page error or a request outside the preview's origin. It also fails when code outside `router.tsx` reads `location.pathname`, `search` or `hash`: the demo keeps the app's address in the hash, which only the router reads. `make ui` fails if `web/admin/dist/app` holds the demo's code. The docs deploy runs `scripts/ci/demo.sh build site/demo` to publish it as [Try the demo](../try-the-demo.md).
 
 After a deliberate UI change, rewrite the images and commit them with the change:
 
@@ -93,7 +94,7 @@ After a deliberate UI change, rewrite the images and commit them with the change
 ./scripts/ci/screenshots.sh update
 ```
 
-The browser runs in the pinned `mcr.microsoft.com/playwright` image for `linux/amd64`, on a Mac too, so an image rendered locally matches CI. Its version must equal `@playwright/test` in `web/admin/package.json`; the test fails until `testenv.PlaywrightVersion` is changed to match. To add a page, add it to `web/admin/docs-shots/screenshots.spec.ts` and, if it needs data, seed it in `internal/admin/docshots_test.go`.
+The browser runs in the pinned `mcr.microsoft.com/playwright` image for `linux/amd64`, on a Mac too, so an image rendered locally matches CI. Its version must equal `@playwright/test` in `web/admin/package.json`; the test fails until `testenv.PlaywrightVersion` is changed to match. To add a page to the screenshots, add it to `web/admin/docs-shots/screenshots.spec.ts` and, if it needs data, seed it in `internal/admin/docshots_test.go`.
 
 ## Testing rules
 

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api, type Diff, etag, type Json, Problem, type GuardGate, type Version, type VersionDetail as Detail } from '../api';
 import { draftKey, useDraft } from '../draft';
-import { Link, navigate } from '../router';
+import { Link, loc, navigate, toURL } from '../router';
 import { Badge, Button, Card, Check, ConfirmButton, ErrorBox, Hint, Notice, Input, NotFound, Page, Pending, Table, download, statusName, when, who } from '../ui';
 import { describe, DiffView, isEmpty } from './DiffView';
 import { outcomeSays, whyKept } from '../guard';
@@ -386,7 +386,7 @@ export function VersionDetail({ version, can }: { version: number; can: (p: stri
 }
 
 export function Compare() {
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(loc().search);
   // Both go into the API path, so only a version number or "draft" is taken.
   const side = (v: string | null) => (v && /^(\d+|draft)$/.test(v) ? v : undefined);
   const [a, setA] = useState(side(params.get('a')) ?? '');
@@ -399,7 +399,7 @@ export function Compare() {
   const from = a || (active ? String(active.version) : '');
   // The picked pair lives in the address, so the view can be shared.
   useEffect(() => {
-    if (from) window.history.replaceState(null, '', `/versions/compare?a=${from}&b=${b}`);
+    if (from) window.history.replaceState(null, '', toURL(`/versions/compare?a=${from}&b=${b}`));
   }, [from, b]);
   const semantic = useQuery({ queryKey: ['diff', from, b], queryFn: () => api<{ diff: Diff; summary: string }>('GET', `/api/diff/${from}/${b}`), enabled: !!from && !!b && !raw });
   const text = useQuery({ queryKey: ['raw', from, b], queryFn: () => api<{ a: string; b: string }>('GET', `/api/diff/${from}/${b}?view=raw`), enabled: !!from && !!b && raw });

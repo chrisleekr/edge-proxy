@@ -5,6 +5,7 @@ cover.out
 web/admin/node_modules/
 autopilot/node_modules/
 web/admin/dist/app/
+web/admin/demo-data/
 .env
 /site/
 .venv/

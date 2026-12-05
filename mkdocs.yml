@@ -67,6 +67,7 @@ nav:
       - Compared with vendors: vendor-comparison.md
   - Get started:
       - get-started.md
+      - Try the demo: try-the-demo.md
       - Admin UI tour:
           - tour/index.md
           - Monitor: tour/monitor.md
@@ -90,6 +91,7 @@ nav:
       - Settings: use/settings.md
       - Bot detection: use/bots.md
       - Autopilot: use/autopilot.md
+      - Ask from an AI assistant (MCP): use/mcp.md
       - Publish and roll back: use/publishing.md
   - Deploy:
       - deploy/index.md

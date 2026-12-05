@@ -31,6 +31,8 @@
     "vite.config.ts",
     "playwright.config.ts",
     "playwright.browser.config.ts",
-    "playwright.docs.config.ts"
+    "playwright.docs.config.ts",
+    "playwright.demo.config.ts",
+    "demo-check"
   ]
 }

@@ -12,4 +12,4 @@ mode=1
 if [ "${1:-}" = update ]; then
   mode=update
 fi
-DOC_SCREENSHOTS="$mode" go test -count=1 -timeout 15m -run '^TestDocScreenshots$' ./internal/admin
+DOC_SCREENSHOTS="$mode" go test -count=1 -timeout 25m -run '^TestDocScreenshots$' ./internal/admin
