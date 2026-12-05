@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -159,6 +161,34 @@ func TestCollectorDownIsCountedAndBounded(t *testing.T) {
 	}
 	if p.ExportErrors() == 0 {
 		t.Fatal("failed export not counted")
+	}
+}
+
+// A collector that refuses a batch with 503 gets it once: the batch is
+// dropped and counted, not resent while later batches wait behind it.
+func TestRefusedBatchIsCountedNotResent(t *testing.T) {
+	var posts atomic.Int64
+	col := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		posts.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer col.Close()
+	p, err := New(Config{Endpoint: col.URL + "/v1/traces", SampleRate: 1, MaxPerSecond: 100, ShutdownTimeout: 5 * time.Second}, "edge-1", slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, span := p.Tracer("test").Start(t.Context(), "GET")
+	span.End()
+	// Longer than the exporter's longest first retry wait (7.5s), so a resend
+	// would reach the collector before shutdown gives up.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_ = p.Shutdown(ctx)
+	if n := posts.Load(); n != 1 {
+		t.Fatalf("collector got %d posts, want 1", n)
+	}
+	if p.ExportErrors() != 1 {
+		t.Fatalf("export errors %d, want 1", p.ExportErrors())
 	}
 }
 
