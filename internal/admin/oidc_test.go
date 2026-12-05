@@ -475,6 +475,21 @@ func TestOIDCLink(t *testing.T) {
 		wantRedirect(t, h.continueWith(fresh, f, "auth0"), "/?signin=not_linked")
 	})
 
+	t.Run("an API token can't unlink its owner's provider", func(t *testing.T) {
+		f := newFakeIdP(t)
+		h := oidcHarness(t, f, nil)
+		h.user("alice", "admin")
+		c := h.browser()
+		_ = h.signInAs(c, "alice")
+		wantRedirect(t, h.linkAs(c, f, "auth0"), "/account?linked=auth0")
+		api := h.client()
+		api.token = c.userToken("config.read")
+		status(t, api.do("DELETE", "/api/auth/oidc/auth0", nil), 403)
+		if h.identityRows() != 1 {
+			t.Fatalf("%d identities, want 1", h.identityRows())
+		}
+	})
+
 	t.Run("changing the password ends sessions started by the provider", func(t *testing.T) {
 		f := newFakeIdP(t)
 		h := oidcHarness(t, f, nil)

@@ -341,6 +341,10 @@ func (s *Server) oidcUnlink(w http.ResponseWriter, r *http.Request, p *principal
 	if err != nil {
 		return err
 	}
+	// A leaked API token must not be able to remove its owner's way to sign in.
+	if p.session == nil {
+		return fail(http.StatusForbidden, "sign in with a password to unlink a provider")
+	}
 	err = s.change(r.Context(), p.actor, func(tx pgx.Tx) (admindb.Event, error) {
 		if !s.cfg.PasswordSignIn {
 			// Without the password form the last linked provider is the only way in.
