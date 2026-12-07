@@ -142,6 +142,7 @@ Turns enforcement off for every edge, without editing rules. Use it in an incide
 
 - `all` forwards every client header. `allowlist` forwards only the named ones. `denylist` drops the named ones.
 - Names the edge manages (`Host`, `X-Edge-*`, `X-Forwarded-*`, `X-Request-Id`, and the deployment's client-IP and viewer headers) are refused. The edge keeps its own hop and framing headers whatever the filter says, and `traceparent` and `tracestate` are always kept, with a warning when listed.
+- While any rule reads a [body field](../reference/expressions.md#request-body), a filter that drops `Content-Type` or `Content-Encoding` is refused, because the upstream would parse a different body than the rules read.
 - An allowlist that leaves out `Authorization`, `Cookie` or `Content-Type` validation warns, because the upstream then loses it.
 - Change it to keep internal or debugging headers from reaching the upstream. A denylist is the safer edit, because a new header a client sends is still forwarded; an allowlist is the stricter one.
 

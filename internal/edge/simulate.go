@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/chrisleekr/edge-proxy/internal/expr"
@@ -34,6 +35,8 @@ type SimRequest struct {
 	IPLists []string
 	// JWTClaims stand in for a verified token's claims.
 	JWTClaims map[string][]string
+	// Body is the request body, read as the edge reads it when a rule reads a body field.
+	Body string
 }
 
 // SimResult is what the edge would decide for a SimRequest.
@@ -92,7 +95,7 @@ func Simulate(c *snapshot.Compiled, req SimRequest) (SimResult, error) {
 	if err != nil {
 		return SimResult{}, fmt.Errorf("ip: %w", err)
 	}
-	r, err := http.NewRequest(req.Method, "http://"+req.Host+req.Target, nil)
+	r, err := http.NewRequest(req.Method, "http://"+req.Host+req.Target, strings.NewReader(req.Body))
 	if err != nil {
 		return SimResult{}, fmt.Errorf("request: %w", err)
 	}
@@ -123,7 +126,10 @@ func Simulate(c *snapshot.Compiled, req SimRequest) (SimResult, error) {
 	}
 	// Rule expiry is judged at the time of the simulation.
 	st := &reqState{client: cl, requestID: "simulated", start: time.Now()}
+	// The body read needs the snapshot, for the body limit and the wanted keys.
+	st.ver = &version{c: c}
 	st.fields = newFields(r, &st.client, p)
+	st.fields.st = st
 	f := &st.fields
 	f.floor = browserFloor(c)
 	if req.VerifiedBot {
@@ -196,6 +202,12 @@ func Simulate(c *snapshot.Compiled, req SimRequest) (SimResult, error) {
 			res.Rejected = reasonNames[reasonRateLimitKey]
 			return res, nil
 		}
+	}
+	// Step 10 refuses a declared length over body_limit once the rules passed, so
+	// a test sees the 413 live traffic gets.
+	if r.ContentLength > set.bodyLimit {
+		res.Rejected = reasonNames[reasonPayloadTooLarge]
+		return res, nil
 	}
 	plan := compileHeaders(c)
 	res.UpstreamHeaders = r.Header.Clone()

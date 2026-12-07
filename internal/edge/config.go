@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -34,6 +35,17 @@ var memoryLimit = func() int64 { return debug.SetMemoryLimit(-1) }
 // Without GOMEMLIMIT the edge can't tell, and keeps the old fixed 10,000.
 func defaultMaxInflight(limit int64) int {
 	return int(min(max(limit/(256<<10), 1), 10_000))
+}
+
+// defaultBodyBudget is the most bytes the edge holds in buffered request bodies at
+// once: without it MAX_INFLIGHT times body_limit is reachable. A quarter of the
+// memory limit leaves the rest for streams and GC headroom. Without GOMEMLIMIT the
+// edge can't tell, and keeps a fixed 256 MiB.
+func defaultBodyBudget(limit int64) int64 {
+	if limit == math.MaxInt64 {
+		return 256 << 20
+	}
+	return limit / 4
 }
 
 // Config is the deployment config, read once from the environment. Admin

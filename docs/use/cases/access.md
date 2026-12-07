@@ -345,6 +345,155 @@ Then:
 - A listed client skips every block, ban and rate-limit rule, but still goes through the backstop, Cross-Origin Resource Sharing (CORS) and header rules.
 - On a route that requires a JSON Web Token (JWT), a listed client needs no token. See [Trusted clients](../policy.md#trusted-clients).
 
+## Block privileged sign-in from outside allowed countries
+
+Sign-in requests that ask for the `admin` or `staff` role are accepted only from a list of countries. The upstream reads the role from a field of the sign-in request's body, not of its path or headers, so the rule reads the [request body](../../reference/expressions.md#request-body). A body the edge forwards with no fields (compressed, another charset, another content type or malformed) is refused too, since the upstream may still read the role from it. A body over the body limit is refused with 413 by the edge itself.
+
+```mermaid
+flowchart TD
+  req["Request"] --> path{"Sign-in path?"}
+  path -->|no| upst["to upstream"]
+  path -->|yes| ctry{"Country listed?"}
+  ctry -->|yes| upst
+  ctry -->|no| body{"Body role is admin or staff,<br/>or the body can't be read?"}
+  body -->|yes| r403["403 forbidden"]
+  body -->|no| upst
+```
+
+**Rule** · Access rule, ID `sign-in-body-limit`
+
+Each body read holds at most the body limit in memory, so the sign-in path gets a small one. This rule doesn't read the body, because a rule that reads it can't also set `body_limit`.
+
+When:
+
+```text
+http.request.uri.path eq "/login"
+```
+
+Then:
+
+```json
+{"settings": {"body_limit": 16384}}
+```
+
+**Rule** · Access rule, ID `role-sign-in-countries`
+
+When:
+
+```text
+http.request.uri.path eq "/login" and not ip.src.country in {"AU" "NZ"} and (http.request.body.json["role"] in {"admin" "staff"} or http.request.body.form["role"] in {"admin" "staff"} or http.request.body.state in {"oversize" "unparsed" "unsupported_encoding" "unsupported_charset"})
+```
+
+Then:
+
+```json
+{"settings": {"block": "block"}}
+```
+
+**Prove it** with this policy test:
+
+```json
+[
+  {
+    "name": "the role in a JSON body from an unlisted country is blocked",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/login",
+      "country": "US",
+      "headers": {"content-type": "application/json"},
+      "body": "{\"email\":\"a@example.com\",\"role\":\"admin\"}"
+    },
+    "expect": {"rejected": "blocked", "config_rules": ["sign-in-body-limit", "role-sign-in-countries"]}
+  },
+  {
+    "name": "the role in a form body is blocked",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/login",
+      "country": "US",
+      "headers": {"content-type": "application/x-www-form-urlencoded"},
+      "body": "email=a%40example.com&role=admin"
+    },
+    "expect": {"rejected": "blocked"}
+  },
+  {
+    "name": "a compressed body is refused, since the edge can't read it",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/login",
+      "country": "US",
+      "headers": {"content-type": "application/json", "content-encoding": "gzip"},
+      "body": "not read"
+    },
+    "expect": {"rejected": "blocked"}
+  },
+  {
+    "name": "a UTF-16 body is refused",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/login",
+      "country": "US",
+      "headers": {"content-type": "application/json; charset=utf-16"},
+      "body": "{}"
+    },
+    "expect": {"rejected": "blocked"}
+  },
+  {
+    "name": "a body of another content type is refused",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/login",
+      "country": "US",
+      "headers": {"content-type": "text/plain"},
+      "body": "role=admin"
+    },
+    "expect": {"rejected": "blocked"}
+  },
+  {
+    "name": "the role from a listed country passes",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/login",
+      "country": "AU",
+      "headers": {"content-type": "application/json"},
+      "body": "{\"role\":\"admin\"}"
+    },
+    "expect": {"rejected": ""}
+  },
+  {
+    "name": "another role from an unlisted country passes",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/login",
+      "country": "US",
+      "headers": {"content-type": "application/json"},
+      "body": "{\"role\":\"member\"}"
+    },
+    "expect": {"rejected": ""}
+  },
+  {
+    "name": "the sign-in page itself, with no body, passes",
+    "request": {"host": "www.example.com", "path": "/login", "country": "US"},
+    "expect": {"rejected": ""}
+  }
+]
+```
+
+**Watch out**
+
+- Without the `http.request.body.state` condition, a client hides the role by compressing the body, or sending it as UTF-16 or another content type: the rule then sees no role and lets the request through. Saving warns on a body rule without that condition.
+- The form condition matters only if the upstream also parses form bodies (Express `express.urlencoded`), but costs nothing when it doesn't.
+- The edge reads the body only on requests that reach the body condition. Conditions run in the order written and stop at the first that fails, so with the path and country first, other routes and listed countries keep streaming.
+- An access rule that reads the body can't also set `body_limit`. Set a sign-in route's lower limit in a separate rule that doesn't read the body.
+- Country matching needs a trusted country viewer header in the deployment (`VIEWER_HEADERS` or a CDN preset).
+
 ## Never block or limit your uptime monitor
 
 Your monitoring service's addresses are always let through on the health check path, even when it sends a tool-like `User-Agent` such as `curl`. Everyone else, and the monitor on any other path, is blocked for tools and limited per IP.

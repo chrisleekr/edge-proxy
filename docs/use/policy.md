@@ -201,6 +201,8 @@ A `request_headers` rule changes the headers the upstream receives when its expr
 
 `copy` and `rename` read the headers as forwarded, after the filter and earlier ops. **When the source header is missing, the target is removed**, so a client can't supply its own value for the target by leaving the source out. Validation warns when a forward filter can drop the source.
 
+While any rule reads a [body field](../reference/expressions.md#request-body), validation refuses a `set`, `append`, `copy` or `rename` whose target is `Content-Type` or `Content-Encoding`, a `remove` or `rename` away from either, and a forward filter (global or a `forward` op) that drops either, because the upstream would parse a different body than the rules read.
+
 A `value` is at most 4096 bytes with no control characters, and can hold placeholders:
 
 | Placeholder | Value |
@@ -286,12 +288,13 @@ A test states the trusted values directly, because trust depends on the deployme
 | `verified_bot` | `true` to put `ip` in the verified crawler ranges |
 | `jwt_claims` | Claim name to one value, standing in for a verified token |
 | `ip_lists` | Names of the [IP lists](ip-lists.md) that hold `ip`, standing in for the lists edges get from admin |
+| `body` | The request body as text, read as the edge reads it when a rule reads a [body field](../reference/expressions.md#request-body). Set `content-type` (and `content-encoding`, if any) in `headers`. A test reads the body with its length known and the edge's body budget never full, so it can't show the `oversize` state a busy edge reports |
 
 `expect` checks only what it lists:
 
 | Field | Passes when |
 |---|---|
-| `rejected` | The check that stops the request matches: `method`, `path`, `blocked`, `auth` or `rate_limit_key`, or `""` for none |
+| `rejected` | The check that stops the request matches: `method`, `path`, `blocked`, `auth`, `rate_limit_key` or `payload_too_large`, or `""` for none |
 | `preflight` | Whether the edge answers the request as a CORS preflight matches |
 | `config_rules` | The IDs of the matching access rules equal this list, in order |
 | `rate_limit_rules` | The IDs of people's rate-limit rules the request is checked against equal this list, in order. [Autopilot rules](publishing.md#autopilot-rules) are left out |
@@ -300,7 +303,7 @@ A test states the trusted values directly, because trust depends on the deployme
 
 **A failing test blocks publish.** The backstop and rate-limit counters depend on the running edges and aren't simulated.
 
-A test stops where the edge would stop the request: an access rule set to block (`rejected: blocked`), a CORS preflight the edge answers (`preflight: true`), required auth with no `jwt_claims` (`rejected: auth`), or a missing rate-limit key under `on_missing_key: reject` (`rejected: rate_limit_key`). Later results are then empty. `upstream_headers` never include client copies of `X-Edge-*` or the deployment's source headers, which the edge strips.
+A test stops where the edge would stop the request: an access rule set to block (`rejected: blocked`), a CORS preflight the edge answers (`preflight: true`), required auth with no `jwt_claims` (`rejected: auth`), a missing rate-limit key under `on_missing_key: reject` (`rejected: rate_limit_key`), or a body longer than `body_limit` (`rejected: payload_too_large`). Later results are then empty. `upstream_headers` never include client copies of `X-Edge-*` or the deployment's source headers, which the edge strips.
 
 ## Validation
 

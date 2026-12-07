@@ -155,6 +155,7 @@ Both binaries write JSON lines to stdout.
 | `tls.client.ja3`, `client.geo.continent_code` | JA3 fingerprint and continent | The deployment has their sources |
 | `client.signals` | The request's [client signals](../reference/expressions.md#client-signals). Computed for every logged request that reached the config phase, whether or not a rule reads them | Any signal showed |
 | `client.ip_lists` | Names of the [IP lists](../use/ip-lists.md) that hold the client IP | The IP is on a list, so absent while no list is on |
+| `edge.body_state`, `edge.body_fields` | The [request body](../reference/expressions.md#request-body) state, and the body fields rules read, such as `http.request.body.json["role"]`. Never a body value | A rule read a body field, which is when the edge reads the body |
 | `edge.config_version`, `edge.cohort` | Config version and cohort: `candidate` when the request's client is in the [canary](../use/publishing.md#canary), otherwise `active` | The request got a config version |
 | `edge.allowlist` | The trusted client allowlist entry the client matched, as written in the policy | The client matched an entry, on lines that are written, so it follows `LOG_SAMPLE_RATE` like any other |
 | `edge.decided_by` | The rule that decided the request: the access rule whose `block` setting refused it, the rule behind a ban for `banned`, the rate-limit rule for `rate_limited`, `rate_limit_key` and `rate_limit_unavailable`, or the [always-allow](../use/policy.md#always-allow) rule that let it through | A rule decided it |
@@ -166,7 +167,7 @@ Both binaries write JSON lines to stdout.
 | `edge.auth` | JWT result: `verified`, `cached`, `missing`, `invalid` or `pass_no_keys` | A token check ran |
 | `edge.auth_sub` | The JWT `sub` claim, at most 256 bytes. No other claim is logged | `edge.auth` is `verified` or `cached` |
 | `network.protocol.version`, `url.scheme` | Viewer HTTP version (`1.0`, `1.1`, `2` or `3`) and scheme (`https` or `http`), from the trusted viewer headers | The deployment has a source for them |
-| `http.request.body.size` | The declared request body length | The length is known, so absent for a chunked body |
+| `http.request.body.size` | The declared request body length, not the [`http.request.body.size` rule field](../reference/expressions.md#fields) | The length is known, so absent for a chunked body |
 | `http.response.body.size` | The bytes the edge wrote as the response body, including the edge's own templates | Not on a WebSocket or other hijacked connection, whose traffic does not pass through the edge's writer |
 | `edge.locale` | The locale the edge detected | The request's locale setting is on and a rule or the upstream request read it |
 | `http.request.header.sec-ch-ua`, `.sec-ch-ua-mobile`, `.sec-ch-ua-platform`, `.sec-fetch-site`, `.sec-fetch-mode`, `.sec-fetch-dest`, `.sec-fetch-user`, `.accept`, `.accept-language`, `.accept-encoding` | The request header, the first value, at most 256 bytes | The request sent it |

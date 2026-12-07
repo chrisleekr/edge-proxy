@@ -177,6 +177,23 @@ func TestMaxInflightDefaultFollowsMemoryLimit(t *testing.T) {
 	}
 }
 
+func TestDefaultBodyBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit int64
+		want  int64
+	}{
+		{"no GOMEMLIMIT gives 256 MiB", math.MaxInt64, 256 << 20},
+		{"a quarter of GOMEMLIMIT", 460 << 20, 115 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := defaultBodyBudget(tc.limit); got != tc.want {
+				t.Fatalf("budget %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // A broken deployment fails at startup with every problem listed, instead of
 // starting half-configured.
 func TestLoadConfigRejects(t *testing.T) {

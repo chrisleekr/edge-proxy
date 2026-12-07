@@ -52,7 +52,7 @@ func New(cfg *Config, log *slog.Logger, tp *tracing.Provider) *Server {
 		cfg: cfg, log: log, m: m, store: st, alog: alog,
 		edge: &Edge{
 			cfg: cfg, id: newIdentity(cfg), store: st, m: m, alog: alog, log: log,
-			pool: newBufferPool(), now: time.Now, strip: sourceHeaders(cfg.Deployment()),
+			bodies: bodyBudget{max: defaultBodyBudget(memoryLimit())}, pool: newBufferPool(), now: time.Now, strip: sourceHeaders(cfg.Deployment()),
 			penalties: ratelimit.NewPenalties(maxPenalties), bans: ratelimit.NewBans(maxBans), tokens: newTokenCache(cfg.TokenCacheSize),
 			tracer: tp.Tracer("github.com/chrisleekr/edge-proxy/internal/edge"),
 		},

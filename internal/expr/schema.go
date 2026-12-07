@@ -44,6 +44,9 @@ const (
 	// SourceEdge fields are computed by the edge from the request and the
 	// snapshot, in every phase.
 	SourceEdge
+	// SourceBody fields are read from the request body, which the edge
+	// buffers on first read.
+	SourceBody
 )
 
 // FieldDef describes one field the language can reference.
@@ -133,6 +136,10 @@ var Fields = []FieldDef{
 	{Name: "http.request.uri.path", Label: "URI Path", Type: TypeString, Source: SourceRequest, Slash: true, ListKind: "URL paths"},
 	{Name: "http.request.uri.query", Label: "URI Query String", Type: TypeString, Source: SourceRequest},
 	{Name: "http.request.uri.args", Label: "URI Query Argument", Type: TypeStringList, Keyed: true, Source: SourceRequest, ListKind: "Query values"},
+	{Name: BodyJSONField, Label: "Body JSON field", Type: TypeStringList, Keyed: true, Source: SourceBody, ListKind: "JSON body values"},
+	{Name: BodyFormField, Label: "Body form field", Type: TypeStringList, Keyed: true, Source: SourceBody, ListKind: "Form body values"},
+	{Name: BodySizeField, Label: "Body size", Type: TypeInt, Source: SourceBody},
+	{Name: BodyStateField, Label: "Body state", Type: TypeString, Source: SourceBody, Exact: true, Case: CaseLower},
 	{Name: "http.host", Label: "Hostname", Type: TypeString, Source: SourceRequest, Case: CaseLower, ListKind: "Hostnames"},
 	{Name: "http.request.method", Label: "Request Method", Type: TypeString, Source: SourceRequest, TokenValue: true, Case: CaseUpper},
 	{Name: "http.request.headers", Label: "Header", Type: TypeStringList, Keyed: true, LowerKey: true, TokenKey: true, Source: SourceRequest, ListKind: "Header values"},
@@ -157,6 +164,20 @@ var Fields = []FieldDef{
 	{Name: "edge.locale", Label: "Locale", Type: TypeString, Source: SourceLocale},
 	{Name: "http.request.jwt.claims", Label: "JWT claim", Type: TypeStringList, Keyed: true, Source: SourceJWT, ListKind: "JWT claim values"},
 }
+
+// Request body fields.
+const (
+	BodyJSONField  = "http.request.body.json"
+	BodyFormField  = "http.request.body.form"
+	BodySizeField  = "http.request.body.size"
+	BodyStateField = "http.request.body.state"
+)
+
+// BodyStates are the values http.request.body.state takes.
+var BodyStates = []string{"ok", "absent", "oversize", "unparsed", "unsupported_encoding", "unsupported_charset"}
+
+// MaxBodyPathDepth bounds the parts of a body field's dotted path.
+const MaxBodyPathDepth = 8
 
 // SignalsField is the edge-computed list of client signals.
 const SignalsField = "client.signals"
@@ -242,7 +263,8 @@ func (f FieldDef) InPhase(p Phase) bool {
 	if p == PhaseConfig {
 		return f.Source != SourceJWT && f.Source != SourceLocale
 	}
-	return true
+	// Header rules run while the proxy already streams the body upstream.
+	return p != PhaseRequestHeaders || f.Source != SourceBody
 }
 
 // OpDef describes one operator.

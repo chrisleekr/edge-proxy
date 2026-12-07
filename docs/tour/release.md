@@ -21,6 +21,7 @@ The request is a form:
 - Method from a list, host, path, client IP, country, AS number and HTTPS.
 - The IP lists it is on.
 - Headers.
+- The body, as text, for rules that read a body field. Set its content type in Headers.
 - The claims of a verified token, if it has one.
 - **Edit the request as JSON** shows it as JSON.
 - A request the simulator cannot run, such as one with a mistyped IP, shows the problem under its field.

@@ -23,6 +23,7 @@ func TestParseRendersCanonicalText(t *testing.T) {
 		{"user agent does not contain", `not http.user_agent contains "bot"`, `not http.user_agent contains "bot"`},
 		{"header key is lowercased", `http.request.headers["X-Api-Key"] eq "k"`, `http.request.headers["x-api-key"] eq "k"`},
 		{"cookie key keeps case", `http.request.cookies["SessionID"] eq "s"`, `http.request.cookies["SessionID"] eq "s"`},
+		{"body JSON dotted path keeps its case", `http.request.body.json["User.Role"] in {"a" "b"}`, `http.request.body.json["User.Role"] in {"a" "b"}`},
 		{"wildcard", `http.host wildcard "*.example.com"`, `http.host wildcard "*.example.com"`},
 		{"strict wildcard", `http.request.uri.path strict wildcard "/Admin/*"`, `http.request.uri.path strict wildcard "/Admin/*"`},
 		{"ip in ranges renders bare", `ip.src in {"10.0.0.0/8" 2001:db8::/32}`, `ip.src in {10.0.0.0/8 2001:db8::/32}`},

@@ -40,6 +40,8 @@ const keyExample: Record<string, string> = {
   'http.request.headers': 'header, such as x-api-key',
   'http.request.cookies': 'cookie, such as session',
   'http.request.uri.args': 'argument, such as page',
+  'http.request.body.json': 'dotted path, such as user.role',
+  'http.request.body.form': 'form field, such as role',
   'http.request.jwt.claims': 'claim, such as sub',
 };
 

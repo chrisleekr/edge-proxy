@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/chrisleekr/edge-proxy/internal/expr"
+	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 )
 
 // Paths that upstreams interpret differently are rejected; everything else
@@ -144,7 +145,9 @@ func TestCheckMethod(t *testing.T) {
 // Every field in the expression schema is extracted from the request, so a
 // field added to the schema without extraction code fails here.
 func TestFieldsCoverTheSchema(t *testing.T) {
-	r := httptest.NewRequest(http.MethodPost, "http://API.Example.com:8443/v1/%61dmin?a=1&a=2&b=%zz&c=3", nil)
+	const jsonBody = `{"role":"admin"}`
+	r := httptest.NewRequest(http.MethodPost, "http://API.Example.com:8443/v1/%61dmin?a=1&a=2&b=%zz&c=3", strings.NewReader(jsonBody))
+	r.Header.Set("Content-Type", "application/json")
 	r.Header.Add("X-Api-Key", "k1")
 	r.Header.Add("X-Api-Key", "k2")
 	r.Header.Add("Cookie", "sid=s1; theme=dark")
@@ -155,6 +158,7 @@ func TestFieldsCoverTheSchema(t *testing.T) {
 	c := client{ip: netip.MustParseAddr("198.51.100.1"), country: "AU", continent: "OC", version: "2.0", asn: 64500, hasASN: true, ssl: true, certVerified: true,
 		ja4: chromeJA4, ja3: chromeJA3}
 	f := newFields(r, &c, "/v1/admin")
+	f.st = &reqState{ver: &version{c: &snapshot.Compiled{Config: &snapshot.Config{Global: testConfig(1).Global}, BodyJSON: []string{"role"}, BodyForm: []string{"role"}}}}
 	bots := expr.NewIPSet([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")})
 	f.bots = &bots
 	ipLists, err := expr.NewIPLists([]string{"aws"}, [][]netip.Prefix{{netip.MustParsePrefix("198.51.100.0/24")}})
@@ -182,6 +186,7 @@ func TestFieldsCoverTheSchema(t *testing.T) {
 		"tls.client.ja4":         chromeJA4,
 		"tls.client.ja3":         chromeJA3,
 		"edge.locale":            "ko",
+		expr.BodyStateField:      "ok",
 	}
 	lists := map[string]struct {
 		key  string
@@ -193,6 +198,9 @@ func TestFieldsCoverTheSchema(t *testing.T) {
 		"http.request.jwt.claims": {"sub", []string{"u1"}},
 		expr.SignalsField:         {"", []string{"ua_tool"}},
 		expr.IPListsField:         {"", []string{"aws"}},
+		expr.BodyJSONField:        {"role", []string{"admin"}},
+		// The body is JSON, so a form key has no value.
+		expr.BodyFormField: {"role", nil},
 	}
 	for _, fd := range expr.Fields {
 		switch fd.Type {
@@ -220,7 +228,11 @@ func TestFieldsCoverTheSchema(t *testing.T) {
 				t.Errorf("%s wrong", fd.Name)
 			}
 		case expr.TypeInt:
-			if n, ok := f.Int(fd.Name); !ok || n != 64500 {
+			want := int64(64500)
+			if fd.Name == expr.BodySizeField {
+				want = int64(len(jsonBody))
+			}
+			if n, ok := f.Int(fd.Name); !ok || n != want {
 				t.Errorf("%s = %d %v", fd.Name, n, ok)
 			}
 		case expr.TypeBool:
@@ -235,6 +247,10 @@ func TestFieldsCoverTheSchema(t *testing.T) {
 	}
 	plain := client{}
 	g := newFields(httptest.NewRequest(http.MethodGet, "http://[2001:db8::1]/", nil), &plain, "/")
+	g.st = f.st
+	if n, ok := g.Int(expr.BodySizeField); !ok || n != 0 || g.String(expr.BodyStateField) != bodyAbsent || g.List(expr.BodyJSONField, "role") != nil || g.List(expr.BodyFormField, "role") != nil {
+		t.Errorf("a request without a body must read as absent: size %d, state %q", n, g.body.state)
+	}
 	if g.host != "2001:db8::1" || g.String("http.request.full_uri") != "http://[2001:db8::1]/" || g.Bool("ssl") || g.Bool("client_cert.verified") || g.Bool("client.verified_bot") || g.List("client.ip_lists", "") != nil {
 		t.Errorf("plain request fields wrong: host %q", g.host)
 	}

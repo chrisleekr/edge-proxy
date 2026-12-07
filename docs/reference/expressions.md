@@ -32,6 +32,10 @@ true
 | `http.request.uri.path`, `http.request.uri.query` | string | The path is normalized; ambiguous encodings such as `%5C`, and `..` segments, are rejected with 400 before any rule runs. `%2F` stays encoded inside its segment, so match `group%2Fproject`; `%2F` hiding a `.` or `..` part (`..%2Fadmin`) is rejected. A path always starts with `/`, so `eq "search"` is rejected: use `eq "/search"`. The query is not decoded: match query values on `http.request.uri.args` |
 | `http.request.full_uri`, `http.request.uri` | string | Not normalized: the path usually keeps the client's percent-encoding, so `/%61dmin` does not match `"/admin"`. `full_uri` is `https://` when `ssl` is true, otherwise `http://`, then `http.host` (an IPv6 address in square brackets), then `http.request.uri`. A rule using them gets a warning; match on `http.request.uri.path` or `http.request.uri.args` |
 | `http.request.uri.args["name"]` | list | Query arguments. Names and values are percent-decoded once, and `+` is a space. The name matches exactly, case included: `args["debug"]` does not match `?DEBUG=1`, which an upstream that ignores name case still reads. Pairs containing `;` or a malformed `%` escape are skipped, and are also dropped from the forwarded query |
+| `http.request.body.json["path"]` | list | Values at a dotted path in a JSON body (`application/json` or a `+json` type, UTF-8). A string is its decoded value; a number is its JSON text as sent; `true`/`false`; `null` gives nothing. An array at the path gives its scalar elements, one level deep; an object gives nothing. Every duplicate key counts, so `{"role":"x","role":"y"}` gives both. A path step names an object key only; a key containing `.` can't be named. At most 8 parts. Not in the `request_headers` phase |
+| `http.request.body.form["path"]` | list | Values of a `application/x-www-form-urlencoded` body field, percent-decoded once with `+` as a space. Bracket names map to the dotted path as the `qs` parser nests them: `user[role]` is `user.role`, and `role[]` or `role[0]` is `role`. Not in the `request_headers` phase |
+| `http.request.body.size` | int | Body bytes received. For an `oversize` body, the declared Content-Length, or more than the limit when none was sent. The access-log attribute of the same name is the declared length. Not in the `request_headers` phase |
+| `http.request.body.state` | string | One of `ok`, `absent`, `oversize`, `unparsed`, `unsupported_encoding`, `unsupported_charset`; see [Request body](#request-body). Not in the `request_headers` phase |
 | `http.host` | string | Lowercase |
 | `http.request.method` | string | Uppercase |
 | `http.request.headers["name"]` | list | Header name lowercase. A header in [`CDN_HEADERS`](../deploy/edge.md#cdn-headers) that the policy trusts (`global.cdn_trusted_headers`, or the deployment's default while it is unset) is the CDN's value, so a condition that excludes traffic on it gets no client-controlled warning; on any other a client can send the header itself. A source header can't be read; use its typed field |
@@ -81,6 +85,40 @@ A modern browser is one whose `User-Agent` claims a version that sends `Sec-Fetc
 - A signal whose source field isn't configured or whose CDN header isn't [trusted](../deploy/edge.md#cdn-headers), or `browser_outdated` without a floor, can never fire, and validation refuses a rule that names it.
 - A config naming any of the four CDN signals needs schema 8 edges: admin waits for them.
 
+## Request body
+
+The body fields (`http.request.body.json`, `.form`, `.size` and `.state`) read the request body. The edge reads it only on a request where a rule actually reaches a body condition. Conditions run in the order written and stop at the first that fails, so put the path and other cheap conditions first: `http.request.uri.path eq "/login" and http.request.body.json["role"] eq "x"` reads no body on other paths, which keep streaming to the upstream as before.
+
+On that first read the edge reads the whole body into memory, at most the request's `body_limit` within `global.defaults.body_read_timeout`, parses it once for every body condition in the policy, and then forwards exactly the bytes it received, framing included (a chunked request stays chunked). A body that takes longer than the timeout is refused with 400, and one past the limit with 413, unless a rule blocks it first.
+
+| State | When | JSON and form values |
+|---|---|---|
+| `ok` | The body was parsed | The values at each path |
+| `absent` | No body, or an empty one | None |
+| `oversize` | Larger than `body_limit` (the edge stops reading at the limit, or reads nothing when `Content-Length` says so), or the edge's budget of buffered bodies (a quarter of `GOMEMLIMIT`, or 256 MiB without it) filled while reading it. The budget is counted as bytes arrive, so a sender that has sent nothing holds one step of 64 KiB | None. A body over `body_limit` is refused with 413 unless a rule blocks it first. When the budget fills mid-read, the bytes read so far and the rest of the body are forwarded unless a rule refuses it |
+| `unparsed` | Malformed JSON or form, a missing or malformed `Content-Type`, a media type other than JSON or form, or a body the client stopped sending | None |
+| `unsupported_encoding` | A `Content-Encoding` other than `identity`, such as `gzip`, `deflate` or `br`. The edge never decompresses | None |
+| `unsupported_charset` | A `charset` other than `utf-8`, such as `utf-16` or `utf8` | None |
+
+Every state but `ok` leaves the JSON and form fields empty, so a condition that needs a value doesn't match those requests, and a negated one does. The edge refuses an over-limit body with 413 itself, so only `unparsed`, `unsupported_encoding` and `unsupported_charset` bodies (and `oversize` ones when the budget fills mid-read) are forwarded with no values. An upstream such as Express `body-parser` inflates `gzip`, `deflate` and `br`, and reads any `utf-*` charset, so a client can hide a value that way. Group the state check with the body condition to refuse those requests too, as in [Block privileged sign-in from outside allowed countries](../use/cases/access.md#block-privileged-sign-in-from-outside-allowed-countries):
+
+```text
+(http.request.body.json["role"] in {"x"} or http.request.body.state in {"oversize" "unparsed" "unsupported_encoding" "unsupported_charset"})
+```
+
+Saving warns on a rule that reads `http.request.body.json` or `http.request.body.form` without a `http.request.body.state` condition.
+
+How the edge reads a body, so a value can't hide in a difference from the upstream's parser:
+
+- **Content types:** JSON for `application/json` and any `+json` type, form for `application/x-www-form-urlencoded`, both UTF-8. Anything else is `unparsed`, not empty. An upstream that parses other types as JSON (`express.json({type: '*/*'})`, or `JSON.parse` of a `text/plain` body) would read a role the edge doesn't see, which is why the state condition includes `unparsed`.
+- **Content-Type** is read with a real media type parser, and the edge decodes only UTF-8: any other `charset` is `unsupported_charset`. A `Content-Type` containing `*` anywhere is `unparsed`, since Go and Node read RFC 2231 extended parameters differently.
+- **JSON:** escapes are decoded in keys and values, every duplicate key counts (`JSON.parse` keeps the last), a number matches only as written, not by numeric value (a client can write the same number several ways, so match a string field instead), and data after the value makes the body `unparsed`. A leading UTF-8 byte order mark is skipped, for form bodies too.
+- **Form:** names and values are percent-decoded once with `+` as a space. A `;`, a malformed `%` escape, or a name or value that decodes to invalid UTF-8 anywhere makes the body `unparsed`, since the upstream receives the bytes unchanged. So does a name used both as a value and as an object (`user=a&user[x]=1`), and so do more than 1000 recorded values in one body. Bracket names nest as `qs` (Express `urlencoded({extended: true})`) nests them: `user[role]` is `user.role`, and `role[]` and `role[0]` are `role`. A name that uses brackets any other way, or has more than 8 name parts (the deepest path a rule can read), makes the body `unparsed`.
+- **Phases:** access rules and rate-limit rules can read the body. Request header rules can't: they run while the edge is already sending the body upstream. An access rule that reads the body can't also set `body_limit`, because the edge works out the request's `body_limit` before it reads the body.
+- **Cost:** a body read on the request path holds the bytes it has received, never more than `body_limit` plus one byte, until the upstream has read them, or until the request ends when it is not forwarded, so a long response does not hold them. The bytes of the values rules read are the exception: they are held until the request ends. While the buffer grows the old and new buffers are briefly both live, so a read can peak at about twice `body_limit`; the budget counts the final capacity only. The budget is counted as bytes arrive, so an idle sender holds at most one step. When it fills mid-read, the rules see `oversize` and the bytes read so far plus the rest are forwarded. The worst case is `body_limit` times the requests in flight on routes that read it, so a low per-route `body_limit` bounds what each request can hold: size `body_limit` with that peak in mind. Access rules run before the local backstop, so a flood of large bodies on such a route is read before the per-IP limit applies. Keep `body_limit` low on those routes with a separate access rule.
+- **Access log:** a request that read its body carries `edge.body_state` and `edge.body_fields` (the body fields rules read, such as `http.request.body.json["role"]`), never a body value.
+- A config that reads a body field needs schema 15 edges: admin waits for them.
+
 ## Operators
 
 | Operator | Types | Text form |
@@ -95,7 +133,7 @@ A modern browser is one whose `User-Agent` claims a version that sends `Sec-Fetc
 
 `not_contains`, `not_starts_with`, `not_ends_with` and `not_in` are written with a leading `not`, for example `not http.host contains "x"`.
 
-On a list field (headers, cookies, query args, claims), a condition matches if **any** value matches. A negated condition means **no** value matches.
+On a list field (headers, cookies, query args, body values, claims), a condition matches if **any** value matches. A negated condition means **no** value matches.
 
 In wildcards, `*` matches any characters and the pattern must match the whole value. `\*` and `\\` are the only escapes, and `**` is rejected as a likely typo. `wildcard` folds case for ASCII letters only; other letters must match exactly.
 

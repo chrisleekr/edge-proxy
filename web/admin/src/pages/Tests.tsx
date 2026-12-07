@@ -9,7 +9,7 @@ import { useVersions } from './Publish';
 
 const testFields: Field[] = [
   ['name', 'What the test checks, shown in results.'],
-  ['request', 'The request to send. Same fields as Simulate above: method, host, path, ip, headers, country, asn, ssl, http_version, ja4, ja3, verified_bot, ip_lists, jwt_claims.'],
+  ['request', 'The request to send. Same fields as Simulate above: method, host, path, ip, headers, country, asn, ssl, http_version, ja4, ja3, verified_bot, ip_lists, jwt_claims, body.'],
   ['expect.rejected', 'The check that stops the request, such as auth or rate_limit_key.'],
   ['expect.preflight', 'true when the edge answers it as a CORS preflight.'],
   ['expect.config_rules, rate_limit_rules', 'Exactly the IDs of the rules that match, in order. [] means none.'],
@@ -129,6 +129,9 @@ function RequestForm({ value, onChange, methods, issues }: { value: JsonObject; 
         </fieldset>
       )}
       <Pairs label="Headers" noun="Header" value={value.headers} onChange={(h) => set('headers', h)} hint="Headers the client sends." example={['user-agent', 'curl/8.7.1']} />
+      <Labeled label="Body" hint={'What the client sends after the headers, such as {"role": "admin"}. Rules that read the body parse it as the edge does, so set content-type in Headers. Leave empty for no body.'} issues={at('body')}>
+        <textarea className="max-w-md font-mono" rows={3} value={typeof value.body === 'string' ? value.body : ''} onChange={(e) => set('body', e.target.value || undefined)} />
+      </Labeled>
       <div className="flex flex-col gap-2">
         <Check label="Has a token that verified" checked={token} onChange={(e) => set('jwt_claims', e.target.checked ? { sub: 'user-123' } : undefined)} />
         {token && (

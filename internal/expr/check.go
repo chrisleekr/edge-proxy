@@ -188,6 +188,25 @@ func (c *checker) key(f FieldDef, key, path string) {
 		c.add(path, "name is not valid UTF-8")
 	case f.TokenKey && !IsToken(key):
 		c.add(path, "%q can never match: header and cookie names contain only letters, digits and !#$%%&'*+-.^_`|~", key)
+	case f.Name == BodyJSONField || f.Name == BodyFormField:
+		parts := strings.Split(key, ".")
+		if slices.Contains(parts, "") {
+			c.add(path, "%q has an empty part; write a dotted path such as user.role", key)
+		} else if len(parts) > MaxBodyPathDepth {
+			c.add(path, "%q has %d parts; at most %d are allowed", key, len(parts), MaxBodyPathDepth)
+		} else if f.Name == BodyFormField {
+			// The edge reads brackets and index groups itself, so these paths can never match.
+			for i, part := range parts {
+				if strings.ContainsAny(part, "[]") {
+					c.add(path, "%q has a bracket; write nested form fields as a dotted path such as user.role", part)
+					break
+				}
+				if i > 0 && strings.Trim(part, "0123456789") == "" {
+					c.add(path, "%q names an array index; form arrays match by their name, such as items", part)
+					break
+				}
+			}
+		}
 	}
 }
 
@@ -244,6 +263,9 @@ func (c *checker) literal(f FieldDef, op OpDef, s string, inList bool) string {
 			return fmt.Sprintf("%q is not an IP list name: use lowercase letters, digits and hyphens", s)
 		}
 		return ""
+	}
+	if f.Name == BodyStateField && !slices.Contains(BodyStates, s) {
+		return fmt.Sprintf("unknown body state %q; use %s", s, strings.Join(BodyStates, ", "))
 	}
 	if f.Name != SignalsField {
 		return ""
@@ -359,6 +381,8 @@ func neverMatches(f FieldDef, op OpDef, s string) string {
 			return fmt.Sprintf("%q can never match: tls.client.ja4 values are JA4 fingerprints such as t13d1516h2_8daaf6152771_02713d6af862", s)
 		case f.Name == "tls.client.ja3" && !ValidJA3(s):
 			return fmt.Sprintf("%q can never match: tls.client.ja3 values are JA3 fingerprints, 32 lowercase hex characters", s)
+		case f.Name == BodySizeField && strings.HasPrefix(s, "-") && strings.Trim(s, "-0") != "":
+			return fmt.Sprintf("%q can never match: a request body is never shorter than 0 bytes", s)
 		}
 	}
 	switch {
