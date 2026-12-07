@@ -648,3 +648,33 @@ func TestBodyBudgetKeepsTheValuesRulesReadWhileTheResponseStaysOpen(t *testing.T
 	}
 	waitHeld(t, h, func(n int64) bool { return n == 0 }, "budget not returned after the response")
 }
+
+// With Expect: 100-continue the transport waits for the upstream, and an upstream
+// that answers at once makes it close the body unread. r.Body still holds the
+// buffer then, so the budget stays charged until the request ends.
+func TestBodyBudgetStaysChargedWhenTheUpstreamAnswersBeforeReadingTheBody(t *testing.T) {
+	h := newHarness(t, nil)
+	h.load(envelope(bodyLimitConfig(`http.request.uri.path eq "/upload" and http.request.body.json["role"] in {"admin"}`)))
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "chunk")
+		w.(http.Flusher).Flush()
+		<-release
+	}
+	payload := `{"role":"other","pad":"` + strings.Repeat("y", 100<<10) + `"}`
+	resp := h.do("POST", "/upload", strings.NewReader(payload), "Content-Type", "application/json", "Expect", "100-continue")
+	defer resp.Body.Close()
+	// The transport closes the unread body once the response arrives; give it time to.
+	time.Sleep(200 * time.Millisecond)
+	if held := h.srv.edge.bodies.held.Load(); held < int64(len(payload)) {
+		t.Fatalf("%d bytes held while the unread body is still referenced, want at least %d", held, len(payload))
+	}
+	unblock()
+	if got := readBody(t, resp); got != "chunk" {
+		t.Fatalf("body %q", got)
+	}
+	waitHeld(t, h, func(n int64) bool { return n == 0 }, "budget not returned after the response")
+}
