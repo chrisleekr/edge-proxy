@@ -540,3 +540,14 @@ func TestLargestDeclaredLengthUnderTheLargestBodyLimitReservesOneStep(t *testing
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// A chunked body that finds the budget full under a body_limit of MaxInt64 reports
+// a size past any limit, not a wrapped negative one, so a size rule still matches.
+func TestChunkedBodyAtTheLargestBodyLimitWithAFullBudgetReportsALargeSize(t *testing.T) {
+	c := bodyConfig(`http.request.uri.path eq "/login" and http.request.body.size gt 1000`)
+	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "no-limit", Expression: mustParse(`http.request.uri.path eq "/login"`), Settings: snapshot.Settings{BodyLimit: new(int64(math.MaxInt64))}})
+	h := newHarness(t, nil)
+	h.srv.edge.bodies.max = 1
+	h.load(envelope(c))
+	edgeError(t, h.do("POST", "/login", io.NopCloser(strings.NewReader(`{"role":"admin"}`)), "Content-Type", "application/json"), 403, "forbidden")
+}

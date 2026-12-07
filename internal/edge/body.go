@@ -401,7 +401,7 @@ func (f *fields) readBody(field, key string) *bodyData {
 			// bytes read so far followed by the rest of the same limited reader.
 			b.state, b.size = bodyOversize, r.ContentLength
 			if r.ContentLength < 0 {
-				b.size = limit + 1
+				b.size = maxLen + 1
 			}
 			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(data), src))
 			return b
