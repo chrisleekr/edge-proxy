@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/chrisleekr/edge-proxy/compare/v1.6.0...v1.7.0) (2026-12-07)
+
+
+### Features
+
+* **edge:** match rules on JSON and form request body fields ([#63](https://github.com/chrisleekr/edge-proxy/issues/63)) ([78302d5](https://github.com/chrisleekr/edge-proxy/commit/78302d5a2c58c934cb6351a9babfe130d14cffa3))
+
 ## [1.6.0](https://github.com/chrisleekr/edge-proxy/compare/v1.5.0...v1.6.0) (2026-12-05)
 
 
