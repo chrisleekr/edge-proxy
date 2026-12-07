@@ -508,3 +508,35 @@ func TestChunkedBodyUnderTheLargestBodyLimitIsReadAndReleased(t *testing.T) {
 		t.Fatalf("%d bytes still held", held)
 	}
 }
+
+// Under a body_limit of MaxInt64 a client may declare the largest Content-Length
+// Go accepts; the read must still reserve a positive step and release it.
+func TestLargestDeclaredLengthUnderTheLargestBodyLimitReservesOneStep(t *testing.T) {
+	c := bodyConfig(jsonOnlyRule)
+	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "no-limit", Expression: mustParse(`http.request.uri.path eq "/login"`), Settings: snapshot.Settings{BodyLimit: new(int64(math.MaxInt64))}})
+	h := newHarness(t, nil)
+	h.load(envelope(c))
+	conn, err := net.Dial("tcp", h.front.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "POST /login HTTP/1.1\r\n"+viewer+"Content-Type: application/json\r\nContent-Length: 9223372036854775807\r\n\r\n{"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); h.srv.edge.bodies.held.Load() <= 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("held %d, want one positive step", h.srv.edge.bodies.held.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if held := h.srv.edge.bodies.held.Load(); held > bodyReserveStep {
+		t.Fatalf("held %d, want at most %d", held, bodyReserveStep)
+	}
+	conn.Close()
+	for deadline := time.Now().Add(3 * time.Second); h.srv.edge.bodies.held.Load() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bytes still held after the client left", h.srv.edge.bodies.held.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

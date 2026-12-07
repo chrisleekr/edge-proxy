@@ -372,11 +372,12 @@ func (f *fields) readBody(field, key string) *bodyData {
 		src := &body{ReadCloser: http.MaxBytesReader(st.sw.ResponseWriter, r.Body, limit), rc: rc, st: st}
 		// Capacity is reserved as bytes arrive, so a sender that has sent nothing
 		// holds one step. The extra byte lets the read see EOF without growing.
-		// body_limit may be MaxInt64, and maxLen+1 below must not wrap negative.
-		maxLen := min(limit, math.MaxInt64-1)
+		maxLen := limit
 		if r.ContentLength > 0 {
 			maxLen = r.ContentLength
 		}
+		// body_limit and Content-Length may both be MaxInt64, and maxLen+1 below must not wrap negative.
+		maxLen = min(maxLen, math.MaxInt64-1)
 		var data []byte
 		var err error
 		var full bool
