@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -550,4 +551,52 @@ func TestChunkedBodyAtTheLargestBodyLimitWithAFullBudgetReportsALargeSize(t *tes
 	h.srv.edge.bodies.max = 1
 	h.load(envelope(c))
 	edgeError(t, h.do("POST", "/login", io.NopCloser(strings.NewReader(`{"role":"admin"}`)), "Content-Type", "application/json"), 403, "forbidden")
+}
+
+// A long response must not keep the request body's budget: the share is returned
+// once the upstream has read the body, not when the response ends.
+func TestBodyBudgetIsReturnedWhileTheResponseStaysOpen(t *testing.T) {
+	const rule = `http.request.uri.path eq "/upload" and http.request.body.json["role"] in {"admin"}`
+	cases := []struct {
+		name   string
+		budget int64
+		pad    int
+	}{
+		{"body fully buffered", 1 << 20, 1 << 10},
+		{"budget filled mid-read", 100 << 10, 200 << 10},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.srv.edge.bodies.max = tc.budget
+			h.load(envelope(bodyConfig(rule)))
+			release := make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			// A failed assertion must not leave the upstream blocked.
+			t.Cleanup(unblock)
+			h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				_, _ = io.WriteString(w, "chunk")
+				w.(http.Flusher).Flush()
+				<-release
+			}
+			payload := `{"role":"other","pad":"` + strings.Repeat("x", tc.pad) + `"}`
+			resp := h.do("POST", "/upload", strings.NewReader(payload), "Content-Type", "application/json")
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 {
+				t.Fatalf("status %d", resp.StatusCode)
+			}
+			for deadline := time.Now().Add(3 * time.Second); h.srv.edge.bodies.held.Load() != 0; {
+				if time.Now().After(deadline) {
+					t.Fatalf("%d bytes still held while the response is open", h.srv.edge.bodies.held.Load())
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			unblock()
+			if got := readBody(t, resp); got != "chunk" {
+				t.Fatalf("body %q", got)
+			}
+		})
+	}
 }

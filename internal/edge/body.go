@@ -403,14 +403,14 @@ func (f *fields) readBody(field, key string) *bodyData {
 			if r.ContentLength < 0 {
 				b.size = maxLen + 1
 			}
-			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(data), src))
+			r.Body = &heldBody{data: bytes.NewReader(data), rest: src, st: st}
 			return b
 		}
 		if errors.Is(err, io.EOF) {
 			err = nil
 		}
 		// Forward exactly the bytes the rules saw; the framing is left as sent.
-		r.Body = io.NopCloser(bytes.NewReader(data))
+		r.Body = &heldBody{data: bytes.NewReader(data), st: st}
 		switch {
 		case st.bodyLarge:
 			b.state, b.size = bodyOversize, limit+1
@@ -424,8 +424,46 @@ func (f *fields) readBody(field, key string) *bodyData {
 	return b
 }
 
-// reserveBody takes n bytes of the budget for this request until finish, and
-// reports false when the budget is full. Simulate has no budget.
+// heldBody replays the buffered bytes to the upstream and returns their budget
+// share once they are consumed, so a long response does not hold it. Read runs
+// on the transport's goroutine, so data is touched only there; Close and finish
+// share only the atomic release.
+type heldBody struct {
+	data *bytes.Reader
+	rest io.Reader // unread remainder when the budget filled mid-read, never reserved
+	st   *reqState
+}
+
+func (h *heldBody) Read(p []byte) (int, error) {
+	if h.data != nil {
+		if n, err := h.data.Read(p); n > 0 || err == nil {
+			return n, nil
+		}
+		h.data = nil
+		h.st.releaseBody()
+	}
+	if h.rest == nil {
+		return 0, io.EOF
+	}
+	return h.rest.Read(p)
+}
+
+func (h *heldBody) Close() error {
+	h.st.releaseBody()
+	return nil
+}
+
+// releaseBody returns the reservation once, from whichever of the transport and
+// finish gets there first.
+func (st *reqState) releaseBody() {
+	if n := st.bodyReserved.Swap(0); n != 0 {
+		st.bodies.held.Add(-n)
+	}
+}
+
+// reserveBody takes n bytes of the budget for this request until the upstream
+// has read the body or the request ends, and reports false when the budget is
+// full. Simulate has no budget.
 func (st *reqState) reserveBody(n int64) bool {
 	if st.bodies == nil {
 		return true
@@ -434,7 +472,7 @@ func (st *reqState) reserveBody(n int64) bool {
 		st.bodies.held.Add(-n)
 		return false
 	}
-	st.bodyReserved += n
+	st.bodyReserved.Add(n)
 	return true
 }
 

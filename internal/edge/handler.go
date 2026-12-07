@@ -234,9 +234,10 @@ type reqState struct {
 	bodySlow  bool // the body read deadline passed
 	bodyBad   bool // the body could not be read, such as broken chunk framing
 	// bodies is the budget the body read reserved from, nil in Simulate, and
-	// bodyReserved is what it holds until finish.
+	// bodyReserved is what it holds until the upstream has read the body or
+	// finish runs; atomic because the transport releases it from its goroutine.
 	bodies       *bodyBudget
-	bodyReserved int64
+	bodyReserved atomic.Int64
 	retry        int // Retry-After seconds
 
 	auth                authResult
@@ -582,9 +583,7 @@ func (e *Edge) recoverPanic(st *reqState) {
 }
 
 func (e *Edge) finish(st *reqState, r *http.Request) {
-	if st.bodyReserved > 0 {
-		st.bodies.held.Add(-st.bodyReserved)
-	}
+	st.releaseBody()
 	elapsed := e.now().Sub(st.start)
 	status := st.sw.status
 	e.m.codes[originOf(st.upstream)][codeSlot(status)].Add(1)
