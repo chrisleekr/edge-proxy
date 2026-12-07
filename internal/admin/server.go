@@ -177,6 +177,15 @@ func (s *Server) Handler() http.Handler {
 	traced := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		span := trace.SpanFromContext(r.Context())
 		span.SetAttributes(attribute.String("client.address", s.peer(r)))
+		// otelhttp records url.query with its values, and the OIDC callback's
+		// code and state are credentials: keep the key names only.
+		if r.URL.RawQuery != "" {
+			q := r.URL.Query()
+			for k := range q {
+				q[k] = []string{"REDACTED"}
+			}
+			span.SetAttributes(attribute.String("url.query", q.Encode()))
+		}
 		h.ServeHTTP(w, r)
 		if _, route, ok := strings.Cut(r.Pattern, " "); ok {
 			span.SetAttributes(attribute.String("http.route", route))

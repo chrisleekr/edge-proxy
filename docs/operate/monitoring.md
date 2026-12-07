@@ -254,12 +254,12 @@ With the same variables set on admin ([Admin settings](../deploy/admin.md#variab
 
 | Span | Kind | Attributes |
 |---|---|---|
-| The method and route, such as `POST /api/publish` | Server | OTel HTTP conventions: `http.request.method`, `http.route`, `http.response.status_code`, `url.scheme`, `url.path`, `server.address` and `server.port` (from `Host`), `network.peer.address`, `network.peer.port`, `network.protocol.version`, `user_agent.original`, request and response body sizes, and `client.address` |
+| The method and route, such as `POST /api/publish` | Server | OTel HTTP conventions: `http.request.method`, `http.route`, `http.response.status_code`, `url.scheme`, `url.path`, `url.query` with every value replaced by `REDACTED`, `server.address` and `server.port` (from `Host`), `network.peer.address`, `network.peer.port`, `network.protocol.version`, `user_agent.original`, request and response body sizes, and `client.address` |
 | The statement's first keyword, such as `INSERT` | Client, child of the request span | `db.system.name` (`postgresql`) and `db.query.text`, the statement with its placeholders; error status when the query fails |
 
 - **What is traced.** Only `/api/` requests, the ones people make. Edge polls and reports, log shipping (`/v1/`) and the UI's files are not, and neither are admin's background jobs.
 - **Client address.** `client.address` is the address audit and login throttling use: the peer, or with `ADMIN_TRUSTED_PROXIES` the rightmost `X-Forwarded-For` entry a trusted proxy didn't add. A client-written `X-Forwarded-For` entry never appears.
-- **What is not recorded.** Query arguments, so no written value, password hash or token appears in a trace; Postgres error messages, which can quote values; the URL query; request bodies; and headers other than `User-Agent` and `Host`.
+- **What is not recorded.** Query arguments, so no written value, password hash or token appears in a trace; Postgres error messages, which can quote values; URL query values; request bodies; and headers other than `User-Agent` and `Host`.
 - **Personal data.** `client.address` and `user_agent.original` identify people; keep trace retention in line with the access log's.
 - **Joining a trace.** Unlike the edge, admin joins the caller's trace only from a peer in `ADMIN_TRUSTED_PROXIES`. Any other caller's trace context starts a new trace that links to it. Sampling is under the same per-replica cap as the edge.
 - **Failure.** A failed export is counted in `admin_trace_export_errors_total` and logged as `opentelemetry error`, at most once a minute.
