@@ -119,7 +119,7 @@ func validConfig() *Config {
 				{Op: "rename", From: "X-Old", To: "X-New"},
 			}},
 			{ID: "orders-allowlist", Expression: mustParse(`starts_with(http.request.uri.path, "/v1/orders")`), Ops: []HeaderOp{
-				{Op: "forward", Mode: "allowlist", Names: []string{"Authorization", "Content-Type", "Accept", "Cookie", "User-Agent", "X-Old"}},
+				{Op: "forward", Mode: "allowlist", Names: []string{"Authorization", "Content-Type", "Content-Encoding", "Accept", "Cookie", "User-Agent", "X-Old"}},
 			}},
 		},
 	}

@@ -1476,6 +1476,9 @@ func (v *validator) headerRules() {
 			}
 		}
 	}
+	if bodyRead {
+		v.framingForward("global.request_headers.forward.mode", v.c.Global.RequestHeaders.Forward)
+	}
 	// Copy and rename read the forwarded headers, after the forward filter.
 	// Which filter applies depends on the request, so any that can drop
 	// the source is worth a warning.
@@ -1496,21 +1499,32 @@ func (v *validator) headerRules() {
 	}
 }
 
-// framing rejects a write to the headers that decide how the upstream parses
-// the body, because body rules read it with the client's values and the
-// upstream could otherwise parse a different body than the rules inspected.
+// framing rejects any way for the upstream to get a Content-Type or
+// Content-Encoding other than the one the body rules read, because it could
+// then parse a different body than the rules inspected.
 func (v *validator) framing(p string, op HeaderOp) {
-	target, field := op.Name, ".name"
-	switch op.Op {
-	case "set", "append":
-	case "copy", "rename":
-		target, field = op.To, ".to"
-	default:
-		return
-	}
+	const why = "while rules read the request body: the upstream would parse a different body than the rules read"
 	for _, h := range []string{"Content-Type", "Content-Encoding"} {
-		if strings.EqualFold(target, h) {
-			v.err(p+field, "can't %s %s while rules read the request body: the upstream would parse a different body than the rules read", op.Op, h)
+		is := func(n string) bool { return strings.EqualFold(n, h) }
+		switch {
+		case (op.Op == "set" || op.Op == "append" || op.Op == "remove") && is(op.Name):
+			v.err(p+".name", "can't %s %s %s", op.Op, h, why)
+		case (op.Op == "copy" || op.Op == "rename") && is(op.To):
+			v.err(p+".to", "can't %s %s %s", op.Op, h, why)
+		case op.Op == "rename" && is(op.From):
+			v.err(p+".from", "can't rename away %s %s", h, why)
+		}
+	}
+	if op.Op == "forward" {
+		v.framingForward(p+".mode", Forward{Mode: op.Mode, Names: op.Names})
+	}
+}
+
+// framingForward rejects a forward filter that drops Content-Type or Content-Encoding.
+func (v *validator) framingForward(p string, f Forward) {
+	for _, h := range []string{"Content-Type", "Content-Encoding"} {
+		if drops(f, h) {
+			v.err(p, "can't drop %s in a forward filter while rules read the request body: the upstream would parse a different body than the rules read", h)
 		}
 	}
 }

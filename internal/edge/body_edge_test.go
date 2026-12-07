@@ -356,23 +356,20 @@ func TestBodyLimitAtReadTimeEqualsTheResolvedLimit(t *testing.T) {
 	}
 }
 
-// Past maxBodyReads distinct fields the extra ones are not listed; the rules still read them.
+// Past maxBodyReads distinct fields the extra ones are not listed in the access
+// line; the rule still reads them, so a match on the ninth field still blocks.
 func TestBodyReadsAreBounded(t *testing.T) {
-	r := httptest.NewRequest("POST", "http://api.example.com/", strings.NewReader(`{"a":"1","i":"9"}`))
-	r.Header.Set("Content-Type", "application/json")
-	f := newFields(r, &client{}, "/")
-	f.st = &reqState{ver: &version{c: &snapshot.Compiled{Config: &snapshot.Config{Global: testConfig(1).Global}, BodyJSON: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}}}}
-	for _, k := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "a"} {
-		f.List("http.request.body.json", k)
+	var terms []string
+	for _, k := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		terms = append(terms, fmt.Sprintf(`http.request.body.json[%q] eq "x"`, k))
 	}
-	if f.nReads != maxBodyReads {
-		t.Fatalf("listed %d reads, want %d", f.nReads, maxBodyReads)
-	}
-	if got := f.List("http.request.body.json", "a"); len(got) != 1 || got[0] != "1" {
-		t.Fatalf("a = %q", got)
-	}
-	if got := f.List("http.request.body.json", "i"); len(got) != 1 || got[0] != "9" {
-		t.Fatalf("i = %q", got)
+	terms = append(terms, `http.request.body.json["i"] eq "9"`)
+	h := newHarness(t, nil)
+	h.load(envelope(bodyConfig(`http.request.uri.path eq "/login" and (` + strings.Join(terms, " or ") + `)`)))
+	edgeError(t, h.do("POST", "/login", strings.NewReader(`{"a":"1","i":"9"}`), "Content-Type", "application/json"), 403, "forbidden")
+	got, _ := h.accessLines(1)[0]["edge.body_fields"].([]any)
+	if len(got) != maxBodyReads || got[len(got)-1] != `http.request.body.json["h"]` {
+		t.Fatalf("listed fields %v, want the first %d", got, maxBodyReads)
 	}
 }
 

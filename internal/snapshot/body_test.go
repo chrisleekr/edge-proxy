@@ -144,16 +144,29 @@ func TestHeaderRulesCannotRewriteBodyFramingWhileBodyIsRead(t *testing.T) {
 	n := len(validConfig().RequestHeaderRules)
 	p := func(field string) string { return fmt.Sprintf("request_header_rules[%d].ops[0].%s", n, field) }
 	const msg = "while rules read the request body: the upstream would parse a different body than the rules read"
+	withGlobal := func(fw Forward) func(c *Config) {
+		return func(c *Config) {
+			addBodyRateRule(c, `http.request.body.size gt 5`)
+			c.Global.RequestHeaders.Forward = fw
+		}
+	}
 	runRejects(t, []rejectCase{
 		{"set Content-Type", withOps(HeaderOp{Op: "set", Name: "Content-Type", Value: "text/plain"}), nil, p("name"), "can't set Content-Type " + msg},
 		{"append content-encoding in lower case", withOps(HeaderOp{Op: "append", Name: "content-encoding", Value: "gzip"}), nil, p("name"), "can't append Content-Encoding " + msg},
 		{"copy into content-type", withOps(HeaderOp{Op: "copy", From: "X-Type", To: "content-type"}), nil, p("to"), "can't copy Content-Type " + msg},
 		{"rename into Content-Encoding", withOps(HeaderOp{Op: "rename", From: "X-Enc", To: "CONTENT-ENCODING"}), nil, p("to"), "can't rename Content-Encoding " + msg},
+		{"remove Content-Type", withOps(HeaderOp{Op: "remove", Name: "content-type"}), nil, p("name"), "can't remove Content-Type " + msg},
+		{"rename away from Content-Encoding", withOps(HeaderOp{Op: "rename", From: "Content-Encoding", To: "X-Enc"}), nil, p("from"), "can't rename away Content-Encoding " + msg},
+		{"rule forward allowlist without content-type", withOps(HeaderOp{Op: "forward", Mode: "allowlist", Names: []string{"Content-Encoding", "X-A"}}), nil, p("mode"), "can't drop Content-Type in a forward filter " + msg},
+		{"global forward allowlist without content-type", withGlobal(Forward{Mode: "allowlist", Names: []string{"Content-Encoding"}}), nil, "global.request_headers.forward.mode", "can't drop Content-Type in a forward filter " + msg},
+		{"global forward denylist naming content-encoding", withGlobal(Forward{Mode: "denylist", Names: []string{"content-encoding"}}), nil, "global.request_headers.forward.mode", "can't drop Content-Encoding in a forward filter " + msg},
 	})
 	for name, ops := range map[string][]HeaderOp{
-		"remove Content-Type":     {{Op: "remove", Name: "Content-Type"}},
-		"copy from Content-Type":  {{Op: "copy", From: "Content-Type", To: "X-Original-Type"}},
-		"set an unrelated header": {{Op: "set", Name: "X-Tenant", Value: "a"}},
+		"remove another header":                       {{Op: "remove", Name: "X-Debug"}},
+		"forward denylist of other headers":           {{Op: "forward", Mode: "denylist", Names: []string{"X-Debug"}}},
+		"forward allowlist with both framing headers": {{Op: "forward", Mode: "allowlist", Names: []string{"content-type", "Content-Encoding"}}},
+		"copy from Content-Type":                      {{Op: "copy", From: "Content-Type", To: "X-Original-Type"}},
+		"set an unrelated header":                     {{Op: "set", Name: "X-Tenant", Value: "a"}},
 	} {
 		t.Run(name+" is accepted", func(t *testing.T) {
 			c := validConfig()
@@ -163,9 +176,23 @@ func TestHeaderRulesCannotRewriteBodyFramingWhileBodyIsRead(t *testing.T) {
 			}
 		})
 	}
-	t.Run("set Content-Type is accepted when no rule reads the body", func(t *testing.T) {
+	for name, ops := range map[string][]HeaderOp{
+		"set Content-Type":               {{Op: "set", Name: "Content-Type", Value: "text/plain"}},
+		"remove Content-Type":            {{Op: "remove", Name: "Content-Type"}},
+		"rename away Content-Encoding":   {{Op: "rename", From: "Content-Encoding", To: "X-Enc"}},
+		"forward allowlist without both": {{Op: "forward", Mode: "allowlist", Names: []string{"X-A"}}},
+	} {
+		t.Run(name+" is accepted when no rule reads the body", func(t *testing.T) {
+			c := validConfig()
+			c.RequestHeaderRules = append(c.RequestHeaderRules, HeaderRule{ID: "frame", Expression: mustParse(`http.host eq "a.com"`), Ops: ops})
+			if _, _, errs := Compile(c, testDeployment); errs != nil {
+				t.Fatal(expr.Issues(errs))
+			}
+		})
+	}
+	t.Run("global forward denylist of content-type is accepted when no rule reads the body", func(t *testing.T) {
 		c := validConfig()
-		c.RequestHeaderRules = append(c.RequestHeaderRules, HeaderRule{ID: "frame", Expression: mustParse(`http.host eq "a.com"`), Ops: []HeaderOp{{Op: "set", Name: "Content-Type", Value: "text/plain"}}})
+		c.Global.RequestHeaders.Forward = Forward{Mode: "denylist", Names: []string{"Content-Type"}}
 		if _, _, errs := Compile(c, testDeployment); errs != nil {
 			t.Fatal(expr.Issues(errs))
 		}
