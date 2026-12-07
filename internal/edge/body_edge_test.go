@@ -561,9 +561,10 @@ func TestBodyBudgetIsReturnedWhileTheResponseStaysOpen(t *testing.T) {
 		name   string
 		budget int64
 		pad    int
+		kept   int64 // bytes of the value the rule read, held until the request ends
 	}{
-		{"body fully buffered", 1 << 20, 1 << 10},
-		{"budget filled mid-read", 100 << 10, 200 << 10},
+		{"body fully buffered", 1 << 20, 1 << 10, int64(len("other"))},
+		{"budget filled mid-read", 100 << 10, 200 << 10, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -587,9 +588,9 @@ func TestBodyBudgetIsReturnedWhileTheResponseStaysOpen(t *testing.T) {
 			if resp.StatusCode != 200 {
 				t.Fatalf("status %d", resp.StatusCode)
 			}
-			for deadline := time.Now().Add(3 * time.Second); h.srv.edge.bodies.held.Load() != 0; {
+			for deadline := time.Now().Add(3 * time.Second); h.srv.edge.bodies.held.Load() != tc.kept; {
 				if time.Now().After(deadline) {
-					t.Fatalf("%d bytes still held while the response is open", h.srv.edge.bodies.held.Load())
+					t.Fatalf("%d bytes held while the response is open, want %d", h.srv.edge.bodies.held.Load(), tc.kept)
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
@@ -599,4 +600,51 @@ func TestBodyBudgetIsReturnedWhileTheResponseStaysOpen(t *testing.T) {
 			}
 		})
 	}
+}
+
+// waitHeld polls until the budget holds what ok accepts, so a transport that
+// releases from its own goroutine is given time.
+func waitHeld(t *testing.T, h *harness, ok func(int64) bool, what string) {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); !ok(h.srv.edge.bodies.held.Load()); {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %d bytes held", what, h.srv.edge.bodies.held.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// bodyLimitConfig is bodyConfig with a body_limit large enough for the bodies
+// these tests send.
+func bodyLimitConfig(rule string) *snapshot.Config {
+	c := bodyConfig(rule)
+	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "big", Expression: mustParse(`http.request.uri.path eq "/upload"`), Settings: snapshot.Settings{BodyLimit: new(int64(16 << 20))}})
+	return c
+}
+
+func TestBodyBudgetKeepsTheValuesRulesReadWhileTheResponseStaysOpen(t *testing.T) {
+	const big = 100 << 10
+	h := newHarness(t, nil)
+	h.load(envelope(bodyLimitConfig(`http.request.uri.path eq "/upload" and http.request.body.json["note"] in {"x"}`)))
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, "chunk")
+		w.(http.Flusher).Flush()
+		<-release
+	}
+	payload := `{"note":"` + strings.Repeat("y", big) + `"}`
+	resp := h.do("POST", "/upload", strings.NewReader(payload), "Content-Type", "application/json")
+	defer resp.Body.Close()
+	// The reservation is at least the body (rounded up by doubling), so a whole
+	// release would leave 0 and no release would leave more than twice the value.
+	waitHeld(t, h, func(n int64) bool { return n == big }, "value bytes not held after the upstream read the body")
+	unblock()
+	if got := readBody(t, resp); got != "chunk" {
+		t.Fatalf("body %q", got)
+	}
+	waitHeld(t, h, func(n int64) bool { return n == 0 }, "budget not returned after the response")
 }

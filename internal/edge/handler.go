@@ -236,8 +236,11 @@ type reqState struct {
 	// bodies is the budget the body read reserved from, nil in Simulate, and
 	// bodyReserved is what it holds until the upstream has read the body or
 	// finish runs; atomic because the transport releases it from its goroutine.
+	// bodyKeep is the bytes of the values rules read, held until finish; written
+	// before the transport can read the body, so it needs no atomic.
 	bodies       *bodyBudget
 	bodyReserved atomic.Int64
+	bodyKeep     int64
 	retry        int // Retry-After seconds
 
 	auth                authResult

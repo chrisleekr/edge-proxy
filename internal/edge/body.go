@@ -419,6 +419,16 @@ func (f *fields) readBody(field, key string) *bodyData {
 		default:
 			b.size = int64(len(data))
 			b.state, b.json, b.form = parseBody(r.Header, data, c.BodyJSON, c.BodyForm)
+			// The recorded values are copies that live until finish, so the early
+			// release must not return their share. Set before the transport can
+			// read r.Body.
+			for _, m := range [2]map[string][]string{b.json, b.form} {
+				for _, vals := range m {
+					for _, v := range vals {
+						st.bodyKeep += int64(len(v))
+					}
+				}
+			}
 		}
 	}
 	return b
@@ -426,8 +436,9 @@ func (f *fields) readBody(field, key string) *bodyData {
 
 // heldBody replays the buffered bytes to the upstream and returns their budget
 // share once they are consumed, so a long response does not hold it. Read runs
-// on the transport's goroutine, so data is touched only there; Close and finish
-// share only the atomic release.
+// on the transport's goroutine, so data is touched only there. Close does not
+// release: the transport may still be reading, and r.Body keeps the buffer
+// referenced until the request ends.
 type heldBody struct {
 	data *bytes.Reader
 	rest io.Reader // unread remainder when the budget filled mid-read, never reserved
@@ -440,7 +451,7 @@ func (h *heldBody) Read(p []byte) (int, error) {
 			return n, nil
 		}
 		h.data = nil
-		h.st.releaseBody()
+		h.st.releaseBodyEarly()
 	}
 	if h.rest == nil {
 		return 0, io.EOF
@@ -448,16 +459,27 @@ func (h *heldBody) Read(p []byte) (int, error) {
 	return h.rest.Read(p)
 }
 
-func (h *heldBody) Close() error {
-	h.st.releaseBody()
-	return nil
-}
+func (h *heldBody) Close() error { return nil }
 
-// releaseBody returns the reservation once, from whichever of the transport and
-// finish gets there first.
+// releaseBody returns the whole reservation when the request ends.
 func (st *reqState) releaseBody() {
 	if n := st.bodyReserved.Swap(0); n != 0 {
 		st.bodies.held.Add(-n)
+	}
+}
+
+// releaseBodyEarly returns the reservation above bodyKeep once the buffered bytes
+// are dropped. It can run after finish, so it only lowers the reservation.
+func (st *reqState) releaseBodyEarly() {
+	for {
+		n := st.bodyReserved.Load()
+		if n <= st.bodyKeep {
+			return
+		}
+		if st.bodyReserved.CompareAndSwap(n, st.bodyKeep) {
+			st.bodies.held.Add(-(n - st.bodyKeep))
+			return
+		}
 	}
 }
 
