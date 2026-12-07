@@ -42,11 +42,19 @@ type fields struct {
 	cookies                   []*http.Cookie
 	cookieVals                []string
 	uri, fullURI, cookie, xff string
-	parsed                    uint8 // bit set of what has been parsed
+	parsed                    uint16 // bit set of what has been parsed
+
+	// st is the request's state, for the lazy body read.
+	st *reqState
+	// body is what the one buffered read found, valid once parsedBody is set.
+	// reads are the body fields rules read, for the access line.
+	body   bodyData
+	reads  [maxBodyReads]bodyRef
+	nReads int
 }
 
 const (
-	parsedArgs uint8 = 1 << iota
+	parsedArgs uint16 = 1 << iota
 	parsedCookies
 	parsedURI
 	parsedFullURI
@@ -54,11 +62,12 @@ const (
 	parsedXFF
 	parsedSignals
 	parsedIPLists
+	parsedBody
 )
 
 // once returns *v, computing it on the first call for bit. Every rule in
 // every phase reads the same fields, so each value is built once.
-func (f *fields) once(bit uint8, v *string, build func(*fields) string) string {
+func (f *fields) once(bit uint16, v *string, build func(*fields) string) string {
 	if f.parsed&bit == 0 {
 		*v = build(f)
 		f.parsed |= bit
@@ -120,6 +129,8 @@ func (f *fields) String(name string) string {
 		return f.c.ja4
 	case "tls.client.ja3":
 		return f.c.ja3
+	case expr.BodyStateField:
+		return f.readBody(name, "").state
 	default: // edge.locale; expr only passes string fields
 		return f.localeValue()
 	}
@@ -180,6 +191,10 @@ func (f *fields) List(name, key string) []string {
 		return signalLists[f.signalBits()]
 	case expr.IPListsField:
 		return f.ipListNames()
+	case expr.BodyJSONField:
+		return f.readBody(name, key).json[key]
+	case expr.BodyFormField:
+		return f.readBody(name, key).form[key]
 	default: // http.request.jwt.claims; expr only passes list fields
 		return f.claims[key]
 	}
@@ -207,7 +222,12 @@ func (f *fields) ipListNames() []string {
 
 func (f *fields) IP(string) netip.Addr { return f.c.ip }
 
-func (f *fields) Int(string) (int64, bool) { return f.c.asn, f.c.hasASN }
+func (f *fields) Int(name string) (int64, bool) {
+	if name == expr.BodySizeField {
+		return f.readBody(name, "").size, true
+	}
+	return f.c.asn, f.c.hasASN
+}
 
 func (f *fields) Bool(name string) bool {
 	switch name {

@@ -64,6 +64,9 @@ type accessRecord struct {
 	rlIdx    [maxRateLimitCalls + maxCountRules]int
 	rlOut    [maxRateLimitCalls + maxCountRules]rlResult
 	nRL      int
+	// bodyState and bodyReads are set when a rule read a body field.
+	bodyState string
+	bodyReads []bodyRef
 	// logged: a log-only rule matched. lifted: an allow lifted a block.
 	// blocked: an access rule's block refused the request.
 	logged, lifted, blocked bool
@@ -178,6 +181,9 @@ func (a *accessLog) write(st *reqState, r *http.Request, elapsed time.Duration, 
 	// Only a verified token's subject: an unverified claim is the client's.
 	if st.auth == authVerified || st.auth == authCached {
 		rec.authSub = st.authSub
+	}
+	if st.fields.parsed&parsedBody != 0 {
+		rec.bodyState, rec.bodyReads = st.fields.body.state, slices.Clone(st.fields.reads[:st.fields.nReads])
 	}
 	rec.reqBytes, rec.respBytes = r.ContentLength, st.sw.bytes
 	if st.sw.hijacked {
@@ -419,6 +425,13 @@ func (a *accessLog) emit(rec accessRecord, attrs []slog.Attr, keys []string) ([]
 	}
 	if rec.reqBytes >= 0 {
 		attrs = append(attrs, slog.Int64("http.request.body.size", rec.reqBytes))
+	}
+	if rec.bodyState != "" {
+		texts := make([]string, len(rec.bodyReads))
+		for i, b := range rec.bodyReads {
+			texts[i] = bodyFieldText(b)
+		}
+		attrs = append(attrs, slog.String("edge.body_state", rec.bodyState), slog.Any("edge.body_fields", texts))
 	}
 	if rec.respBytes >= 0 {
 		attrs = append(attrs, slog.Int64("http.response.body.size", rec.respBytes))

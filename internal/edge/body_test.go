@@ -1,0 +1,376 @@
+package edge
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+type bodyCase struct {
+	name      string
+	ct        string
+	encodings []string
+	body      string
+	paths     []string
+	state     string
+	want      map[string][]string
+}
+
+func bodyHeader(ct string, encodings []string) http.Header {
+	h := http.Header{}
+	if ct != "" {
+		h.Set("Content-Type", ct)
+	}
+	for _, e := range encodings {
+		h.Add("Content-Encoding", e)
+	}
+	return h
+}
+
+var role = []string{"role"}
+
+func bodyCases() []bodyCase {
+	const js = "application/json"
+	const form = "application/x-www-form-urlencoded"
+	m := func(k string, v ...string) map[string][]string { return map[string][]string{k: v} }
+	return []bodyCase{
+		{name: "empty body is absent", ct: js, body: "", paths: role, state: bodyAbsent},
+		// JSON bypasses
+		{name: "json escaped value decodes", ct: js, body: `{"role":"adm\u0069n"}`, paths: role, state: bodyOK, want: m("role", "admin")},
+		{name: "json escaped key is the plain key", ct: js, body: `{"r\u006fle":"admin"}`, paths: role, state: bodyOK, want: m("role", "admin")},
+		{name: "json duplicate keys give both values in order", ct: js, body: `{"role":"x","role":"admin"}`, paths: role, state: bodyOK, want: m("role", "x", "admin")},
+		{name: "json BOM prefix parses", ct: js, body: "\xEF\xBB\xBF" + `{"role":"a"}`, paths: role, state: bodyOK, want: m("role", "a")},
+		{name: "json invalid utf-8 in a string becomes U+FFFD", ct: js, body: "{\"role\":\"a\xffb\"}", paths: role, state: bodyOK, want: m("role", "a�b")},
+		// content encoding
+		{name: "gzip body is unsupported encoding", ct: js, encodings: []string{"gzip"}, body: `{"role":"a"}`, paths: role, state: bodyUnsupportedEncoding},
+		{name: "deflate body is unsupported encoding", ct: js, encodings: []string{"deflate"}, body: `{"role":"a"}`, paths: role, state: bodyUnsupportedEncoding},
+		{name: "br body is unsupported encoding", ct: js, encodings: []string{"br"}, body: `{"role":"a"}`, paths: role, state: bodyUnsupportedEncoding},
+		{name: "gzip listed after identity is unsupported encoding", ct: js, encodings: []string{"gzip, identity"}, body: `{"role":"a"}`, paths: role, state: bodyUnsupportedEncoding},
+		{name: "encoding on a second header line is unsupported", ct: js, encodings: []string{"identity", "gzip"}, body: `{"role":"a"}`, paths: role, state: bodyUnsupportedEncoding},
+		{name: "identity encoding parses", ct: js, encodings: []string{"identity"}, body: `{"role":"a"}`, paths: role, state: bodyOK, want: m("role", "a")},
+		{name: "IDENTITY and empty tokens parse", ct: js, encodings: []string{"IDENTITY, ,"}, body: `{"role":"a"}`, paths: role, state: bodyOK, want: m("role", "a")},
+		// charset
+		{name: "charset utf-8 parses", ct: js + "; charset=utf-8", body: `{"role":"a"}`, paths: role, state: bodyOK, want: m("role", "a")},
+		{name: "charset UTF-8 parses", ct: js + "; charset=UTF-8", body: `{"role":"a"}`, paths: role, state: bodyOK, want: m("role", "a")},
+		{name: "absent charset parses", ct: js, body: `{"role":"a"}`, paths: role, state: bodyOK, want: m("role", "a")},
+		{name: "charset utf-16 is unsupported", ct: js + "; charset=utf-16", body: `{"role":"a"}`, paths: role, state: bodyUnsupportedCharset},
+		{name: "charset utf8 without dash is unsupported", ct: js + "; charset=utf8", body: `{"role":"a"}`, paths: role, state: bodyUnsupportedCharset},
+		{name: "quoted-pair charset utf\\-16 is unsupported", ct: js + `; charset="utf\-16"`, body: `{"role":"a"}`, paths: role, state: bodyUnsupportedCharset},
+		{name: "starred charset continuation overriding utf-7 is unparsed", ct: js + "; charset=utf-7; charset*0=utf-8", body: `{"role":"adm+AGk-n"}`, paths: role, state: bodyUnparsed},
+		{name: "starred charset with encoding prefix is unparsed", ct: js + "; charset=utf-7; charset*=utf-8''utf-8", body: `{"role":"adm+AGk-n"}`, paths: role, state: bodyUnparsed},
+		{name: "form charset utf-16 is unsupported", ct: form + "; charset=utf-16", body: `role=a`, paths: role, state: bodyUnsupportedCharset},
+		// content type
+		{name: "vnd.api+json parses as json", ct: "application/vnd.api+json", body: `{"role":"a"}`, paths: role, state: bodyOK, want: m("role", "a")},
+		{name: "text/plain with json bytes is unparsed", ct: "text/plain", body: `{"role":"a"}`, paths: role, state: bodyUnparsed},
+		{name: "multipart is unparsed", ct: "multipart/form-data; boundary=x", body: `--x`, paths: role, state: bodyUnparsed},
+		{name: "missing content type is unparsed", ct: "", body: `{"role":"a"}`, paths: role, state: bodyUnparsed},
+		{name: "malformed content type is unparsed", ct: "application/json; charset", body: `{"role":"a"}`, paths: role, state: bodyUnparsed},
+		// JSON syntax
+		{name: "malformed json is unparsed with no values", ct: js, body: `{"role":"a",`, paths: role, state: bodyUnparsed},
+		{name: "trailing second json value is unparsed", ct: js, body: `{"role":"a"} {"b":2}`, paths: role, state: bodyUnparsed},
+		{name: "trailing whitespace is fine", ct: js, body: "{\"role\":\"a\"} \n\t", paths: role, state: bodyOK, want: m("role", "a")},
+		{name: "whitespace only body is unparsed", ct: js, body: " ", paths: role, state: bodyUnparsed},
+		// JSON values
+		{name: "json numbers keep their text", ct: js, body: `{"a":1e2,"b":-0,"c":1.50}`, paths: []string{"a", "b", "c"}, state: bodyOK, want: map[string][]string{"a": {"1e2"}, "b": {"-0"}, "c": {"1.50"}}},
+		{name: "json bools give true and false", ct: js, body: `{"a":true,"b":false}`, paths: []string{"a", "b"}, state: bodyOK, want: map[string][]string{"a": {"true"}, "b": {"false"}}},
+		{name: "json null gives nothing", ct: js, body: `{"role":null}`, paths: role, state: bodyOK},
+		{name: "json array gives scalar elements one level", ct: js, body: `{"role":["a",1,true,null,["n"],{"k":"o"},"b"]}`, paths: role, state: bodyOK, want: m("role", "a", "1", "true", "b")},
+		{name: "json nested path", ct: js, body: `{"user":{"x":[1],"role":"a"},"other":{"role":"b"}}`, paths: []string{"user.role"}, state: bodyOK, want: m("user.role", "a")},
+		{name: "json path under duplicate parents sees both", ct: js, body: `{"user":{"role":"a"},"user":{"role":"b"}}`, paths: []string{"user.role"}, state: bodyOK, want: m("user.role", "a", "b")},
+		{name: "json array in the middle of a path gives nothing", ct: js, body: `{"user":[{"role":"a"}]}`, paths: []string{"user.role"}, state: bodyOK},
+		{name: "json object at the path gives nothing", ct: js, body: `{"role":{"x":"a"}}`, paths: role, state: bodyOK},
+		{name: "json scalar under a longer path gives nothing", ct: js, body: `{"user":"a"}`, paths: []string{"user.role"}, state: bodyOK},
+		{name: "json top level array gives nothing", ct: js, body: `[{"role":"a"}]`, paths: role, state: bodyOK},
+		{name: "json top level scalar gives nothing", ct: js, body: `"a"`, paths: role, state: bodyOK},
+		{name: "json no wanted paths is still ok", ct: js, body: `{"role":"a"}`, state: bodyOK},
+		{name: "json unwanted deep nesting is skipped", ct: js, body: `{"x":{"y":[[[{"z":{}}]]]},"role":"a"}`, paths: role, state: bodyOK, want: m("role", "a")},
+		// form
+		{name: "form plain pair", ct: form, body: "role=admin", paths: role, state: bodyOK, want: m("role", "admin")},
+		{name: "form repeated key gives both in order", ct: form, body: "role=x&role=admin", paths: role, state: bodyOK, want: m("role", "x", "admin")},
+		{name: "form empty brackets are an array", ct: form, body: "role[]=admin", paths: role, state: bodyOK, want: m("role", "admin")},
+		{name: "form indexed brackets are an array", ct: form, body: "role[0]=admin", paths: role, state: bodyOK, want: m("role", "admin")},
+		{name: "form escaped brackets are an array", ct: form, body: "role%5B%5D=admin", paths: role, state: bodyOK, want: m("role", "admin")},
+		{name: "form bracket nesting matches a dotted path", ct: form, body: "user[role]=admin&user[role][]=b", paths: []string{"user.role"}, state: bodyOK, want: m("user.role", "admin", "b")},
+		{name: "form literal dotted key does not match a nested path", ct: form, body: "user.role=x", paths: []string{"user.role"}, state: bodyOK},
+		{name: "form plus is a space", ct: form, body: "role=super+admin", paths: role, state: bodyOK, want: m("role", "super admin")},
+		{name: "form key without equals has empty value", ct: form, body: "role&&x=1", paths: role, state: bodyOK, want: m("role", "")},
+		{name: "form semicolon is unparsed", ct: form, body: "role=admin;x", paths: role, state: bodyUnparsed},
+		{name: "form bad escape in value is unparsed", ct: form, body: "role=%zz", paths: role, state: bodyUnparsed},
+		{name: "form bad escape in key is unparsed", ct: form, body: "ro%zle=a", paths: role, state: bodyUnparsed},
+		{name: "form unbalanced bracket is unparsed", ct: form, body: "role[=a&role[x=b&role[a]c=d&role[a[b]=e&[role]=f", paths: role, state: bodyUnparsed},
+		{name: "form group-only key is unparsed", ct: form, body: "[role]=admin", paths: role, state: bodyUnparsed},
+		{name: "form text after an empty group is unparsed", ct: form, body: "role[]x=admin", paths: role, state: bodyUnparsed},
+		{name: "form stray closing bracket is unparsed", ct: form, body: "role[0]]=admin", paths: role, state: bodyUnparsed},
+		{name: "form equals inside a group is unparsed", ct: form, body: "role[x=1]=admin", paths: role, state: bodyUnparsed},
+		{name: "form text after a group is unparsed", ct: form, body: "user[role]x=admin", paths: []string{"user.role"}, state: bodyUnparsed},
+		{name: "form BOM prefix parses", ct: form, body: "\xEF\xBB\xBFrole=admin", paths: role, state: bodyOK, want: m("role", "admin")},
+		{name: "form non numeric bracket group is a name part", ct: form, body: "role[x]=a", paths: []string{"role.x", "role"}, state: bodyOK, want: m("role.x", "a")},
+	}
+}
+
+func TestParseBody(t *testing.T) {
+	for _, tc := range bodyCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			h := bodyHeader(tc.ct, tc.encodings)
+			var jsonPaths, formPaths []string
+			if strings.HasPrefix(tc.ct, "application/x-www-form-urlencoded") {
+				formPaths = tc.paths
+			} else {
+				jsonPaths = tc.paths
+			}
+			state, j, f := parseBody(h, []byte(tc.body), jsonPaths, formPaths)
+			if state != tc.state {
+				t.Fatalf("state = %q, want %q", state, tc.state)
+			}
+			got := j
+			if formPaths != nil {
+				got = f
+			}
+			if len(tc.want) == 0 && len(got) == 0 {
+				return
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("values = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A body that is not ok never carries values, even when part of it parsed.
+func TestParseBodyReturnsNoValuesUnlessOK(t *testing.T) {
+	h := bodyHeader("application/json", nil)
+	state, j, f := parseBody(h, []byte(`{"role":"a"} x`), role, role)
+	if state != bodyUnparsed || j != nil || f != nil {
+		t.Fatalf("got %q %v %v", state, j, f)
+	}
+}
+
+func FuzzParseBody(f *testing.F) {
+	for _, tc := range bodyCases() {
+		f.Add(tc.ct, strings.Join(tc.encodings, ","), []byte(tc.body), strings.Join(tc.paths, ","))
+	}
+	f.Fuzz(func(t *testing.T, ct, ce string, body []byte, paths string) {
+		h := http.Header{"Content-Type": {ct}, "Content-Encoding": {ce}}
+		p := strings.Split(paths, ",")
+		state, j, form := parseBody(h, body, p, p)
+		if state != bodyOK {
+			if j != nil || form != nil {
+				t.Fatalf("values returned with state %q", state)
+			}
+			return
+		}
+		for _, m := range []map[string][]string{j, form} {
+			for k, v := range m {
+				found := false
+				for _, w := range p {
+					found = found || w == k
+				}
+				if !found || len(v) == 0 {
+					t.Fatalf("unexpected key %q with %v", k, v)
+				}
+			}
+		}
+	})
+}
+
+// refNode is a JSON value with object members kept in body order, duplicates included.
+type refNode struct {
+	scalar  *string
+	members []refMember // set for an object
+	elems   []refNode   // set for an array
+}
+
+type refMember struct {
+	key  string
+	node refNode
+}
+
+func refParse(dec *json.Decoder) refNode {
+	tok, _ := dec.Token()
+	switch tok {
+	case json.Delim('{'):
+		n := refNode{members: []refMember{}}
+		for dec.More() {
+			k, _ := dec.Token()
+			n.members = append(n.members, refMember{k.(string), refParse(dec)})
+		}
+		dec.Token()
+		return n
+	case json.Delim('['):
+		n := refNode{elems: []refNode{}}
+		for dec.More() {
+			n.elems = append(n.elems, refParse(dec))
+		}
+		dec.Token()
+		return n
+	}
+	var s string
+	switch t := tok.(type) {
+	case string:
+		s = t
+	case json.Number:
+		s = t.String()
+	case bool:
+		s = strconv.FormatBool(t)
+	default:
+		return refNode{} // null
+	}
+	return refNode{scalar: &s}
+}
+
+// refLookup follows parts through objects only, taking every duplicate key in
+// order; at the end it gives a scalar, or the scalar elements of an array.
+func refLookup(n refNode, parts []string) []string {
+	if len(parts) == 0 {
+		if n.scalar != nil {
+			return []string{*n.scalar}
+		}
+		var out []string
+		for _, e := range n.elems {
+			if e.scalar != nil {
+				out = append(out, *e.scalar)
+			}
+		}
+		return out
+	}
+	var out []string
+	for _, m := range n.members {
+		if m.key == parts[0] {
+			out = append(out, refLookup(m.node, parts[1:])...)
+		}
+	}
+	return out
+}
+
+// refPaths collects dotted paths to keys up to depth 3, skipping keys the dotted
+// syntax cannot express.
+func refPaths(n refNode, prefix string, depth int, seen map[string]bool) {
+	if depth == 3 || len(seen) > 50 {
+		return
+	}
+	for _, m := range n.members {
+		if m.key == "" || strings.Contains(m.key, ".") {
+			continue
+		}
+		seen[prefix+m.key] = true
+		refPaths(m.node, prefix+m.key+".", depth+1, seen)
+	}
+}
+
+func FuzzParseBodyJSONMatchesReference(f *testing.F) {
+	for _, tc := range bodyCases() {
+		f.Add([]byte(tc.body))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		// The reference reads tokens, so it takes the body as the parser sees it.
+		data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+		if !json.Valid(data) {
+			return
+		}
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		root := refParse(dec)
+		seen := map[string]bool{}
+		refPaths(root, "", 0, seen)
+		var paths []string
+		for p := range seen {
+			paths = append(paths, p)
+		}
+		state, got, _ := parseBody(bodyHeader("application/json", nil), data, paths, nil)
+		if state != bodyOK {
+			t.Fatalf("valid json state = %q", state)
+		}
+		for _, p := range paths {
+			want := refLookup(root, strings.Split(p, "."))
+			if len(want) == 0 && len(got[p]) == 0 {
+				continue
+			}
+			if !reflect.DeepEqual(got[p], want) {
+				t.Fatalf("path %q = %v, want %v", p, got[p], want)
+			}
+		}
+	})
+}
+
+// qsNames ports qs's key handling (splitKeyIntoSegments, then parseObject's
+// stripWrappingBrackets and array-index rule) with body-parser's depth of 32.
+// It omits qs's prototype-name guards, which only make qs see fewer keys than
+// the edge does. An all-digit wrapped group is dropped, where qs drops only
+// canonical indexes: the edge dropping more only shows rules more values.
+func qsNames(key string) []string {
+	first := strings.IndexByte(key, '[')
+	parent := key
+	if first >= 0 {
+		parent = key[:first]
+	}
+	var segs []string
+	if parent != "" {
+		segs = append(segs, parent)
+	}
+	open, collected := first, 0
+	for open >= 0 && collected < 32 {
+		level, closeAt := 1, -1
+		for i := open + 1; i < len(key) && closeAt < 0; i++ {
+			switch key[i] {
+			case '[':
+				level++
+			case ']':
+				if level--; level == 0 {
+					closeAt = i
+				}
+			}
+		}
+		if closeAt < 0 {
+			segs = append(segs, "["+key[open:]+"]")
+			open = -1
+			break
+		}
+		segs = append(segs, key[open:closeAt+1])
+		collected++
+		open = -1
+		if next := strings.IndexByte(key[closeAt+1:], '['); next >= 0 {
+			open = closeAt + 1 + next
+		}
+	}
+	if open >= 0 {
+		segs = append(segs, "["+key[open:]+"]")
+	}
+	var names []string
+	for _, root := range segs {
+		if root == "[]" {
+			continue
+		}
+		clean := root
+		if len(root) >= 2 && root[0] == '[' && root[len(root)-1] == ']' {
+			clean = root[1 : len(root)-1]
+		}
+		if clean != root && clean != "" && strings.Trim(clean, "0123456789") == "" {
+			continue
+		}
+		names = append(names, clean)
+	}
+	return names
+}
+
+// Whenever the edge reads a key, it names the same fields qs does, so a value
+// qs would store under a path is never hidden from a rule on that path.
+func FuzzFormKeyPartsMatchesQS(f *testing.F) {
+	for _, k := range []string{"role", "role[]", "role[0]", "user[role]", "user[role][]", "[role]", "role[]x", "role[0]]", "role[x=1]", "user[role]x", "role[", "role[a[b]", "a[b][c][0][d]", "a[007]", "[", "]", "a]", ""} {
+		f.Add(k)
+	}
+	f.Fuzz(func(t *testing.T, key string) {
+		parts, ok := formKeyParts(key)
+		// Past qs's depth it joins the rest into one name; the edge's paths are shorter than that.
+		if !ok || key == "" || strings.Count(key, "[") > 32 {
+			return
+		}
+		if want := qsNames(key); !slices.Equal(parts, want) {
+			t.Fatalf("formKeyParts(%q) = %q, qs names %q", key, parts, want)
+		}
+	})
+}

@@ -16,8 +16,12 @@ It runs one edge with traffic shaped like a public API: 50% `/api/`, 45% pages a
 | edge CPU | Requests per second per vCPU (`docker stats`, 100% = one vCPU) |
 | Valkey calls/req | Valkey operations per request |
 | bytes per key, µs per call | Valkey memory per key and Valkey CPU per call |
+| login p50, login p99 | Latency of the `/login` requests alone, which carry the body with `BODY=1` |
+| edge MiB | The edge's memory at that rate |
 
 `SENSORS=N` adds N log-only rules shaped like the autopilot's sensors, alternating a per-IP 404 count and a per-IP distinct-paths count over `/api/items`, `/pages/home` and `/login`. Two runs, `SENSORS=0` and `SENSORS=10`, give the cost of a sensor.
+
+`BODY=1` sends the `/login` requests (5% of the load) as JSON POSTs of about 200 bytes. With it, `BODY_RULE=1` also publishes an access rule that reads the body on `/login`, so the edge buffers and parses every login body; the load's role never matches, so nothing is blocked. Two runs, `BODY_RULE=0` and `BODY_RULE=1`, give the cost of body matching: compare the `login p50`, `login p99` and `edge MiB` columns and the edge CPU.
 
 Run it on hardware like your production edges, with k6 on a separate machine if you can. On a shared machine the load generator competes with the edge: dropped iterations and p99 spikes at low edge CPU are the load generator, not the edge. k6's own garbage collector adds 10–40 ms to the p99 of even a direct request at its default; `make capacity-max` runs it with `GOGC=800` and `GOMEMLIMIT=8GiB`.
 
@@ -41,6 +45,17 @@ Per sensor:
 - **Edge CPU** rose 1 to 4 points for all ten, under half a point per sensor at every rate. At 5,000 RPS the edge served about 4,600 RPS per vCPU instead of 4,800.
 - **p99** stayed within 1 ms of the run without sensors at every rate but 1,000 RPS, where one 3.76 ms step is the host's load: the 2,000 to 5,000 RPS steps differ by 0.1 to 0.2 ms either way.
 - **Valkey memory** went from 133k keys and 16 MB to 450k keys and 100 MB, 122 to 221 bytes per key on average, because a distinct key holds a 128-byte bitmap of the values it has seen. That is about 63k keys and 17 MB per distinct sensor here, for 100k client IPs. Valkey CPU per call stayed at about 13 µs.
+
+### Cost of body matching
+
+**Measured** with `STEPS="1000 2000" BODY=1` and `BODY_RULE=0`, then `BODY_RULE=1`, on the same kind of shared laptop (10-vCPU Docker VM), so differences under about 0.3 ms are noise:
+
+| Rate | login p50, rule off → on | login p99, rule off → on | Edge CPU, off → on | Edge MiB, off → on |
+|---|---|---|---|---|
+| 1,000 RPS | 0.36 → 0.37 ms | 0.83 → 0.90 ms | 23% → 23% | 47 → 49 |
+| 2,000 RPS | 0.39 → 0.39 ms | 1.13 → 1.36 ms | 44% → 44% | 51 → 54 |
+
+Buffering and parsing a 200-byte login body changed neither the latency of the login requests nor the edge's CPU measurably, and added 2 to 3 MiB of edge memory. In the edge's benchmarks, a request whose body a rule reads takes about 6.3 µs and 100 allocations, against 3.7 µs and 36 for a request no body rule reads.
 
 ## Find one edge's maximum
 

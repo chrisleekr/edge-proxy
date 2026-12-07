@@ -115,6 +115,10 @@ type Compiled struct {
 	// CDN is which headers the CDN signals read are trusted, so the request
 	// path reads no map.
 	CDN CDNTrust
+	// BodyJSON and BodyForm are the distinct keys any rule reads with
+	// http.request.body.json and http.request.body.form, so the edge parses
+	// the body once for all of them.
+	BodyJSON, BodyForm []string
 }
 
 // CDNTrust is which of the headers the CDN signals read the policy trusts.
@@ -153,7 +157,7 @@ const (
 	// so an edge upgraded first still loads versions saved under older
 	// schemas. Raising MinSchema needs admin to upgrade stored versions.
 	MinSchema       = 1
-	SupportedSchema = 14
+	SupportedSchema = 15
 	// MaxInflightSchema is the first schema whose edges read
 	// global.max_inflight. A config of any schema may set it; admin then
 	// publishes it only once every live edge reads that schema.
@@ -204,6 +208,10 @@ const (
 	// variants. A config of any schema may set them; admin then waits for
 	// edges that read this schema.
 	VariantsSchema = 14
+	// BodySchema is the first schema whose edges read the request body
+	// fields. A config of any schema may read them; admin then waits for
+	// edges that read this schema.
+	BodySchema = 15
 	// MaxListValues bounds one value list.
 	MaxListValues = 10_000
 	// MaxListUses bounds the value list values compiled across every rule: each
@@ -334,6 +342,31 @@ var clientControlled = map[string]bool{
 	// A client picks its own ClientHello and request headers, which the
 	// fingerprints and signals are computed from.
 	"tls.client.ja4": true, "tls.client.ja3": true, expr.SignalsField: true,
+	// A client writes its own body.
+	expr.BodyJSONField: true, expr.BodyFormField: true, expr.BodySizeField: true, expr.BodyStateField: true,
+}
+
+// bodyFields are the fields read from the request body.
+var bodyFields = []string{expr.BodyJSONField, expr.BodyFormField, expr.BodySizeField, expr.BodyStateField}
+
+// readsBody reports whether n reads any request body field.
+func readsBody(n expr.Node) bool {
+	found := false
+	walk(n, false, func(r expr.Node, _ bool) { found = found || slices.Contains(bodyFields, r.Field) })
+	return found
+}
+
+// bodyKeys returns the sorted, distinct keys any rule of c reads from field.
+func bodyKeys(c *Config, field string) []string {
+	var out []string
+	readsAny(c, func(r expr.Node) bool {
+		if r.Field == field {
+			out = append(out, r.Key)
+		}
+		return false
+	})
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // botFields came with BotSchema.
@@ -396,6 +429,9 @@ func Compile(c *Config, d Deployment) (*Compiled, []expr.Issue, []expr.Issue) {
 			needs = max(needs, VariantsSchema)
 		}
 	}
+	if readsAny(c, func(r expr.Node) bool { return slices.Contains(bodyFields, r.Field) }) {
+		needs = max(needs, BodySchema)
+	}
 	templates := len(c.Global.Responses)
 	c = upgrade(c)
 	v := &validator{
@@ -412,6 +448,7 @@ func Compile(c *Config, d Deployment) (*Compiled, []expr.Issue, []expr.Issue) {
 		return nil, v.warns, v.errs
 	}
 	ready := func(h string) bool { return v.cdnSignalNeed(h) == "" }
+	v.out.BodyJSON, v.out.BodyForm = bodyKeys(c, expr.BodyJSONField), bodyKeys(c, expr.BodyFormField)
 	v.out.CDN = CDNTrust{BotScore: ready("cf-bot-score"), VerifiedBot: ready("cf-verified-bot"), TLS: ready("cloudfront-viewer-tls"), Country: ready("cf-ipcountry")}
 	return v.out, v.warns, nil
 }
@@ -1051,6 +1088,11 @@ func (v *validator) configRules() {
 		v.ruleID(p, r.ID)
 		v.out.ConfigRules[i] = v.expression(p, r.Expression, expr.PhaseConfig)
 		v.settings(p+".settings", r.Settings)
+		// The edge resolves body_limit by evaluating the rules that set it
+		// before it reads the body, so such a rule can't read the body.
+		if r.Settings.BodyLimit != nil && readsBody(r.Expression) {
+			v.err(p, "can't both read the request body and set body_limit: the edge reads the body up to the body_limit that access rules resolve")
+		}
 		if r.Settings.Allow {
 			switch {
 			case r.Settings.Block != nil:
@@ -1625,6 +1667,14 @@ func (v *validator) expression(p string, n expr.Node, phase expr.Phase) expr.Mat
 			}
 		}
 	})
+	hasValues, hasState := false, false
+	walk(n, false, func(r expr.Node, _ bool) {
+		hasValues = hasValues || r.Field == expr.BodyJSONField || r.Field == expr.BodyFormField
+		hasState = hasState || r.Field == expr.BodyStateField
+	})
+	if hasValues && !hasState {
+		v.warn(p+".expression", `reads the request body without checking http.request.body.state, so a body the edge forwards with no values (unparsed, unsupported_encoding, unsupported_charset, or oversize when the edge's body budget is full) skips this rule; add or http.request.body.state in {"oversize" "unparsed" "unsupported_encoding" "unsupported_charset"} to refuse those too`)
+	}
 	if unsatisfiable(expr.Normalize(n)) {
 		v.warn(p+".expression", "contains conditions that can never all be true")
 	}

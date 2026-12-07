@@ -178,6 +178,8 @@ type Edge struct {
 	pool       *bufferPool
 	rp         *httputil.ReverseProxy
 	tracer     trace.Tracer // nil when tracing is off
+	// bodies bounds the bytes held by buffered request bodies.
+	bodies bodyBudget
 	// active counts handlers that have not finished, so shutdown can wait
 	// for stream spans to end before the last flush.
 	active atomic.Int64
@@ -231,7 +233,11 @@ type reqState struct {
 	bodyLarge bool // the body hit the limit
 	bodySlow  bool // the body read deadline passed
 	bodyBad   bool // the body could not be read, such as broken chunk framing
-	retry     int  // Retry-After seconds
+	// bodies is the budget the body read reserved from, nil in Simulate, and
+	// bodyReserved is what it holds until finish.
+	bodies       *bodyBudget
+	bodyReserved int64
+	retry        int // Retry-After seconds
 
 	auth                authResult
 	authIssuer, authSub string // set when a token verified
@@ -257,7 +263,7 @@ type reqState struct {
 func (e *Edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e.active.Add(1)
 	defer e.active.Add(-1) // deferred first, so it runs after finish
-	st := &reqState{start: e.now()}
+	st := &reqState{start: e.now(), bodies: &e.bodies}
 	st.sw.ResponseWriter = w
 	defer e.finish(st, r)
 	defer e.recoverPanic(st)
@@ -315,6 +321,7 @@ func (e *Edge) serve(st *reqState, r *http.Request) {
 
 	// Step 4: config phase.
 	st.fields = newFields(r, &st.client, p)
+	st.fields.st = st
 	st.fields.bots = &ld.snap.Bots
 	st.fields.lists = e.lists.Load()
 	st.fields.floor = browserFloor(st.ver.c)
@@ -575,6 +582,9 @@ func (e *Edge) recoverPanic(st *reqState) {
 }
 
 func (e *Edge) finish(st *reqState, r *http.Request) {
+	if st.bodyReserved > 0 {
+		st.bodies.held.Add(-st.bodyReserved)
+	}
 	elapsed := e.now().Sub(st.start)
 	status := st.sw.status
 	e.m.codes[originOf(st.upstream)][codeSlot(status)].Add(1)

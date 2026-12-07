@@ -326,3 +326,85 @@ func TestClientSignalsRejectLiteralsThatCanNeverMatch(t *testing.T) {
 		})
 	}
 }
+
+func bodyJSON(key string) Node {
+	return Node{Field: BodyJSONField, Key: key, Operator: "eq", Value: Value{One: "a"}}
+}
+
+// A body field key is a dotted path of at most MaxBodyPathDepth parts.
+func TestCheckBodyKeys(t *testing.T) {
+	env := Env{Phase: PhaseRateLimit}
+	cases := []struct {
+		name string
+		n    Node
+		msg  string
+	}{
+		{"nested JSON path", bodyJSON("user.role"), ""},
+		{"form path at the depth limit", Node{Field: BodyFormField, Key: "a.b.c.d.e.f.g.h", Operator: "eq", Value: Value{One: "a"}}, ""},
+		{"leading dot", bodyJSON(".role"), "has an empty part"},
+		{"trailing dot", bodyJSON("role."), "has an empty part"},
+		{"double dot", bodyJSON("user..role"), "has an empty part"},
+		{"form path one part too deep", Node{Field: BodyFormField, Key: "a.b.c.d.e.f.g.h.i", Operator: "eq", Value: Value{One: "a"}}, "has 9 parts; at most 8"},
+		{"form path with a bracket", Node{Field: BodyFormField, Key: "user[role]", Operator: "eq", Value: Value{One: "a"}}, `"user[role]" has a bracket`},
+		{"form path with a closing bracket in a later part", Node{Field: BodyFormField, Key: "user.role]", Operator: "eq", Value: Value{One: "a"}}, `"role]" has a bracket`},
+		{"form path naming an array index", Node{Field: BodyFormField, Key: "items.0", Operator: "eq", Value: Value{One: "a"}}, `"0" names an array index`},
+		{"form path starting with digits is a name", Node{Field: BodyFormField, Key: "12.role", Operator: "eq", Value: Value{One: "a"}}, ""},
+		{"JSON path with a bracket is a plain key", Node{Field: BodyJSONField, Key: "a[0]", Operator: "eq", Value: Value{One: "a"}}, ""},
+		{"JSON path with a digit part is an object key", bodyJSON("items.0"), ""},
+		{"body size takes no name", Node{Field: BodySizeField, Key: "x", Operator: "gt", Value: Value{One: "1"}}, "doesn't take a name"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			is := Issues(Check(tc.n, env))
+			if tc.msg == "" && is != nil || !strings.Contains(is.Error(), tc.msg) {
+				t.Fatalf("issues %q, want %q", is.Error(), tc.msg)
+			}
+		})
+	}
+}
+
+func TestCheckBodyState(t *testing.T) {
+	env := Env{Phase: PhaseConfig}
+	for _, s := range BodyStates {
+		if is := Check(rule(BodyStateField, "eq", s), env); is != nil {
+			t.Errorf("state %q refused: %v", s, Issues(is))
+		}
+	}
+	is := Issues(Check(listRule(BodyStateField, "in", "ok", "huge"), env))
+	if !strings.Contains(is.Error(), `unknown body state "huge"; use ok, absent`) {
+		t.Fatalf("issues %q", is.Error())
+	}
+}
+
+// Header rules run while the body streams upstream, so they can't read it.
+func TestBodyFieldsByPhase(t *testing.T) {
+	for _, tc := range []struct {
+		phase Phase
+		ok    bool
+	}{{PhaseConfig, true}, {PhaseRateLimit, true}, {PhaseRequestHeaders, false}} {
+		t.Run(string(tc.phase), func(t *testing.T) {
+			is := Check(rule(BodyStateField, "eq", "ok"), Env{Phase: tc.phase})
+			if tc.ok && is != nil || !tc.ok && !strings.Contains(Issues(is).Error(), "not available in the request_headers phase") {
+				t.Fatalf("issues %v", Issues(is))
+			}
+		})
+	}
+}
+
+// Each body condition counts toward the limit like any other.
+func TestBodyConditionsCountTowardLimit(t *testing.T) {
+	body := func(n int) Node {
+		out := make([]Node, n)
+		for i := range out {
+			out[i] = bodyJSON("a")
+		}
+		return and(out...)
+	}
+	env := Env{Phase: PhaseRateLimit}
+	if is := Check(body(MaxConditions), env); is != nil {
+		t.Fatalf("32 body conditions refused: %v", Issues(is))
+	}
+	if is := Issues(Check(body(MaxConditions+1), env)); !strings.Contains(is.Error(), "33 conditions; at most 32") {
+		t.Fatalf("issues %q", is.Error())
+	}
+}

@@ -286,12 +286,13 @@ A test states the trusted values directly, because trust depends on the deployme
 | `verified_bot` | `true` to put `ip` in the verified crawler ranges |
 | `jwt_claims` | Claim name to one value, standing in for a verified token |
 | `ip_lists` | Names of the [IP lists](ip-lists.md) that hold `ip`, standing in for the lists edges get from admin |
+| `body` | The request body as text, read as the edge reads it when a rule reads a [body field](../reference/expressions.md#request-body). Set `content-type` (and `content-encoding`, if any) in `headers` |
 
 `expect` checks only what it lists:
 
 | Field | Passes when |
 |---|---|
-| `rejected` | The check that stops the request matches: `method`, `path`, `blocked`, `auth` or `rate_limit_key`, or `""` for none |
+| `rejected` | The check that stops the request matches: `method`, `path`, `blocked`, `auth`, `rate_limit_key` or `payload_too_large`, or `""` for none |
 | `preflight` | Whether the edge answers the request as a CORS preflight matches |
 | `config_rules` | The IDs of the matching access rules equal this list, in order |
 | `rate_limit_rules` | The IDs of people's rate-limit rules the request is checked against equal this list, in order. [Autopilot rules](publishing.md#autopilot-rules) are left out |
@@ -300,7 +301,7 @@ A test states the trusted values directly, because trust depends on the deployme
 
 **A failing test blocks publish.** The backstop and rate-limit counters depend on the running edges and aren't simulated.
 
-A test stops where the edge would stop the request: an access rule set to block (`rejected: blocked`), a CORS preflight the edge answers (`preflight: true`), required auth with no `jwt_claims` (`rejected: auth`), or a missing rate-limit key under `on_missing_key: reject` (`rejected: rate_limit_key`). Later results are then empty. `upstream_headers` never include client copies of `X-Edge-*` or the deployment's source headers, which the edge strips.
+A test stops where the edge would stop the request: an access rule set to block (`rejected: blocked`), a CORS preflight the edge answers (`preflight: true`), required auth with no `jwt_claims` (`rejected: auth`), a missing rate-limit key under `on_missing_key: reject` (`rejected: rate_limit_key`), or a body longer than `body_limit` (`rejected: payload_too_large`). Later results are then empty. `upstream_headers` never include client copies of `X-Edge-*` or the deployment's source headers, which the edge strips.
 
 ## Validation
 

@@ -60,7 +60,24 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 		e.reject(st, kPayloadTooLarge, reasonPayloadTooLarge)
 		return
 	}
-	if r.ContentLength != 0 {
+	// A failed buffered read consumed part of the body, so it can't be forwarded.
+	switch {
+	case st.bodyLarge:
+		e.reject(st, kPayloadTooLarge, reasonPayloadTooLarge)
+		return
+	case st.bodySlow:
+		e.reject(st, kBadRequest, reasonBodyTimeout)
+		return
+	case st.bodyBad:
+		e.reject(st, kBadRequest, reasonBodyInvalid)
+		return
+	}
+	// A body the rules already buffered is in memory: net/http's background read
+	// would hit a re-armed deadline while the upstream is slow to take the body,
+	// and cancel the request. The limit and deadline were enforced during that read.
+	// An oversize state here means the budget was full and the body is unread.
+	buffered := st.fields.parsed&parsedBody != 0 && st.fields.body.state != bodyOversize
+	if r.ContentLength != 0 && !buffered {
 		// A slow-body client can't hold a connection forever, and the
 		// deadline is cleared at EOF so it never cuts a response stream.
 		rc := http.NewResponseController(st.sw.ResponseWriter)

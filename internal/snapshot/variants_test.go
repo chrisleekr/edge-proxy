@@ -102,8 +102,8 @@ func TestStarterHasDefaultBodiesForEveryKind(t *testing.T) {
 	if errs != nil || len(warns) > 0 {
 		t.Fatalf("errors %v, warnings %v", expr.Issues(errs), warns)
 	}
-	if out.NeedsSchema != VariantsSchema {
-		t.Errorf("starter needs schema %d, want %d", out.NeedsSchema, VariantsSchema)
+	if out.NeedsSchema != SupportedSchema {
+		t.Errorf("starter needs schema %d, want %d", out.NeedsSchema, SupportedSchema)
 	}
 	for kind := range statusOf {
 		if _, ok := pageText[kind]; !ok {

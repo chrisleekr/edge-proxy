@@ -43,6 +43,8 @@ type TestRequest struct {
 	// IPLists puts the IP in these IP lists, by name.
 	IPLists   []string          `json:"ip_lists,omitempty"`
 	JWTClaims map[string]string `json:"jwt_claims,omitempty"`
+	// Body is the request body, read as the edge reads it when a rule reads a body field.
+	Body string `json:"body,omitempty"`
 }
 
 // TestExpect lists what must hold; anything left out isn't checked.
@@ -79,7 +81,7 @@ type SimView struct {
 
 func (r TestRequest) sim() edge.SimRequest {
 	sr := edge.SimRequest{Method: r.Method, Host: r.Host, Target: r.Path, IP: r.IP, Country: r.Country, ASN: r.ASN, SSL: r.SSL,
-		JA4: r.JA4, JA3: r.JA3, HTTPVersion: r.HTTPVersion, VerifiedBot: r.VerifiedBot, IPLists: r.IPLists,
+		JA4: r.JA4, JA3: r.JA3, HTTPVersion: r.HTTPVersion, VerifiedBot: r.VerifiedBot, IPLists: r.IPLists, Body: r.Body,
 		Headers: map[string][]string{}, JWTClaims: map[string][]string{}}
 	if sr.Method == "" {
 		sr.Method = "GET"
