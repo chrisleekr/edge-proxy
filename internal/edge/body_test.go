@@ -119,6 +119,9 @@ func bodyCases() []bodyCase {
 		{name: "form equals inside a group is unparsed", ct: form, body: "role[x=1]=admin", paths: role, state: bodyUnparsed},
 		{name: "form text after a group is unparsed", ct: form, body: "user[role]x=admin", paths: []string{"user.role"}, state: bodyUnparsed},
 		{name: "form BOM prefix parses", ct: form, body: "\xEF\xBB\xBFrole=admin", paths: role, state: bodyOK, want: m("role", "admin")},
+		{name: "form key at the deepest readable path is ok", ct: form, body: "a[b][c][d][e][f][g][h]=1", paths: []string{"a.b.c.d.e.f.g.h"}, state: bodyOK, want: m("a.b.c.d.e.f.g.h", "1")},
+		{name: "form key one part deeper than any rule reads is unparsed", ct: form, body: "a[b][c][d][e][f][g][h][i]=1", paths: []string{"a.b.c.d.e.f.g.h"}, state: bodyUnparsed},
+		{name: "form key of thousands of groups is unparsed", ct: form, body: "a" + strings.Repeat("[x]", 20000) + "=1", paths: role, state: bodyUnparsed},
 		{name: "form non numeric bracket group is a name part", ct: form, body: "role[x]=a", paths: []string{"role.x", "role"}, state: bodyOK, want: m("role.x", "a")},
 	}
 }
@@ -276,6 +279,7 @@ func FuzzParseBodyJSONMatchesReference(f *testing.F) {
 	for _, tc := range bodyCases() {
 		f.Add([]byte(tc.body))
 	}
+	f.Add([]byte(`{"r":[` + strings.TrimSuffix(strings.Repeat(`"",`, maxBodyValues+1), ",") + `]}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		// The reference reads tokens, so it takes the body as the parser sees it.
 		data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
@@ -291,7 +295,17 @@ func FuzzParseBodyJSONMatchesReference(f *testing.F) {
 		for p := range seen {
 			paths = append(paths, p)
 		}
+		total := 0
+		for _, p := range paths {
+			total += len(refLookup(root, strings.Split(p, ".")))
+		}
 		state, got, _ := parseBody(bodyHeader("application/json", nil), data, paths, nil)
+		if total > maxBodyValues {
+			if state != bodyUnparsed || len(got) != 0 {
+				t.Fatalf("%d values over the cap: state %q, values %v", total, state, got)
+			}
+			return
+		}
 		if state != bodyOK {
 			t.Fatalf("valid json state = %q", state)
 		}

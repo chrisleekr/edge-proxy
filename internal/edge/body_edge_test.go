@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -484,4 +485,26 @@ func TestBodyBudgetFillingMidReadForwardsTheWholeBody(t *testing.T) {
 		body := io.NopCloser(strings.NewReader(`{"role":"x","pad":"` + strings.Repeat("x", 2<<20) + `"}`))
 		edgeError(t, h.do("POST", "/upload", body, "Content-Type", "application/json"), 413, "payload_too_large")
 	})
+}
+
+// body_limit only has to be at least 1, so the largest value must not overflow the
+// read's growth arithmetic or leave the shared budget negative.
+func TestChunkedBodyUnderTheLargestBodyLimitIsReadAndReleased(t *testing.T) {
+	c := bodyConfig(jsonOnlyRule)
+	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "no-limit", Expression: mustParse(`http.request.uri.path eq "/login"`), Settings: snapshot.Settings{BodyLimit: new(int64(math.MaxInt64))}})
+	h := newHarness(t, nil)
+	h.load(envelope(c))
+	got := h.recordBody()
+	payload := `{"role":"admin"}`
+	edgeError(t, h.do("POST", "/login", io.NopCloser(strings.NewReader(payload)), "Content-Type", "application/json"), 403, "forbidden")
+	resp := h.do("POST", "/login", io.NopCloser(strings.NewReader(`{"role":"other"}`)), "Content-Type", "application/json")
+	if body := readBody(t, resp); resp.StatusCode != 200 || body != "upstream ok" {
+		t.Fatalf("status %d body %q", resp.StatusCode, body)
+	}
+	if up := <-got; string(up.data) != `{"role":"other"}` {
+		t.Fatalf("upstream body %q", up.data)
+	}
+	if held := h.srv.edge.bodies.held.Load(); held != 0 {
+		t.Fatalf("%d bytes still held", held)
+	}
 }

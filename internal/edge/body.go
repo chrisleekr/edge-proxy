@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -302,6 +303,11 @@ func formKeyParts(key string) (parts []string, ok bool) {
 		}
 		if strings.Trim(inner, "0123456789") != "" {
 			parts = append(parts, inner)
+			// Rules read at most this many parts, and the conflict tracking stores
+			// every prefix of a key, which is quadratic in the depth.
+			if len(parts) > expr.MaxBodyPathDepth {
+				return nil, false
+			}
 		}
 		rest = after
 	}
@@ -366,7 +372,8 @@ func (f *fields) readBody(field, key string) *bodyData {
 		src := &body{ReadCloser: http.MaxBytesReader(st.sw.ResponseWriter, r.Body, limit), rc: rc, st: st}
 		// Capacity is reserved as bytes arrive, so a sender that has sent nothing
 		// holds one step. The extra byte lets the read see EOF without growing.
-		maxLen := limit
+		// body_limit may be MaxInt64, and maxLen+1 below must not wrap negative.
+		maxLen := min(limit, math.MaxInt64-1)
 		if r.ContentLength > 0 {
 			maxLen = r.ContentLength
 		}
