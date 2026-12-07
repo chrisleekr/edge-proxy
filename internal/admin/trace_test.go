@@ -90,6 +90,33 @@ func TestPublishIsTraced(t *testing.T) {
 	}
 }
 
+// The OIDC callback's code and state are credentials, so a span keeps the
+// query's key names and never its values.
+func TestQueryValuesAreNotTraced(t *testing.T) {
+	col := testenv.OTelCollector(t)
+	h := tracedHarness(t, col.Endpoint)
+	tp, traceID := newTraceparent(t)
+	const code, state = "oidc-code-secret-91c2", "oidc-state-secret-5d7e"
+	h.client().do("GET", "/api/auth/oidc/idp/callback?code="+code+"&state="+state, nil, "Traceparent", tp).Body.Close()
+	h.flush()
+
+	spans := col.Spans(t, traceID, 1)
+	var server testenv.Span
+	for _, s := range spans {
+		if s.Kind == 2 {
+			server = s
+		}
+		for k, v := range s.Attrs {
+			if strings.Contains(v, code) || strings.Contains(v, state) {
+				t.Fatalf("span %s records a query value in %s", s.Name, k)
+			}
+		}
+	}
+	if got := server.Attrs["url.query"]; got != "code=REDACTED&state=REDACTED" {
+		t.Fatalf("url.query %q, want only the key names", got)
+	}
+}
+
 // Edge polls, reports and log shipping arrive every few seconds and the UI
 // is static files: none of them is traced.
 func TestMachineTrafficIsNotTraced(t *testing.T) {
