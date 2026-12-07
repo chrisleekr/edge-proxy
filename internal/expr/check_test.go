@@ -352,6 +352,10 @@ func TestCheckBodyKeys(t *testing.T) {
 		{"JSON path with a bracket is a plain key", Node{Field: BodyJSONField, Key: "a[0]", Operator: "eq", Value: Value{One: "a"}}, ""},
 		{"JSON path with a digit part is an object key", bodyJSON("items.0"), ""},
 		{"body size takes no name", Node{Field: BodySizeField, Key: "x", Operator: "gt", Value: Value{One: "1"}}, "doesn't take a name"},
+		{"body size eq a negative length", Node{Field: BodySizeField, Operator: "eq", Value: Value{One: "-1"}}, "can never match"},
+		{"body size ne a negative length", Node{Field: BodySizeField, Operator: "ne", Value: Value{One: "-1"}}, "can never match"},
+		{"body size in a list with a negative length", Node{Field: BodySizeField, Operator: "in", Value: Value{IsList: true, List: []string{"0", "-5"}}}, "can never match"},
+		{"body size gt a negative length", Node{Field: BodySizeField, Operator: "gt", Value: Value{One: "-1"}}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -381,6 +381,8 @@ func neverMatches(f FieldDef, op OpDef, s string) string {
 			return fmt.Sprintf("%q can never match: tls.client.ja4 values are JA4 fingerprints such as t13d1516h2_8daaf6152771_02713d6af862", s)
 		case f.Name == "tls.client.ja3" && !ValidJA3(s):
 			return fmt.Sprintf("%q can never match: tls.client.ja3 values are JA3 fingerprints, 32 lowercase hex characters", s)
+		case f.Name == BodySizeField && strings.HasPrefix(s, "-") && strings.Trim(s, "-0") != "":
+			return fmt.Sprintf("%q can never match: a request body is never shorter than 0 bytes", s)
 		}
 	}
 	switch {

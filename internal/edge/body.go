@@ -3,6 +3,7 @@ package edge
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chrisleekr/edge-proxy/internal/expr"
 	"github.com/chrisleekr/edge-proxy/internal/snapshot"
@@ -96,6 +98,8 @@ type jsonWalk struct {
 	paths []string
 	parts [][]string
 	out   map[string][]string
+	n     int  // values recorded
+	over  bool // more than maxBodyValues
 }
 
 // parseJSONBody collects values the way JSON.parse would expose them, except that
@@ -114,7 +118,7 @@ func parseJSONBody(data []byte, paths []string) (map[string][]string, bool) {
 		all[i] = i
 	}
 	w.value(all, 0)
-	return w.out, true
+	return w.out, !w.over
 }
 
 // object walks the members of an object whose opening brace is consumed. Every
@@ -202,6 +206,10 @@ func (w *jsonWalk) record(cands []int, d int, tok json.Token) {
 	}
 	for _, i := range cands {
 		if len(w.parts[i]) == d {
+			if w.n++; w.n > maxBodyValues {
+				w.over = true
+				return
+			}
 			if w.out == nil {
 				w.out = map[string][]string{}
 			}
@@ -220,28 +228,50 @@ func parseFormBody(data []byte, paths []string) (map[string][]string, bool) {
 	}
 	parts := splitPaths(paths)
 	var out map[string][]string
+	n := 0
+	// A name seen whole (a=1) and as the parent of another (a[x]=1) is merged by
+	// qs into one object, which this reader does not model.
+	wholes, parents := map[string]bool{}, map[string]bool{}
 	for pair := range strings.SplitSeq(s, "&") {
 		// qs cuts a pair at the first "]=" before the first "=", but any "=" inside
 		// brackets leaves an unterminated "[" in this key, which is refused below.
 		rawKey, rawVal, _ := strings.Cut(pair, "=")
 		key, err := url.QueryUnescape(rawKey)
-		if err != nil {
+		if err != nil || !utf8.ValidString(key) {
 			return nil, false
 		}
 		val, err := url.QueryUnescape(rawVal)
-		if err != nil {
+		if err != nil || !utf8.ValidString(val) {
 			return nil, false
 		}
 		keyParts, ok := formKeyParts(key)
 		if !ok {
 			return nil, false
 		}
+		// "\x00" can appear in a key, so two names may share a join; that only
+		// reports a conflict that is not there, never hides one.
+		for i := 1; i < len(keyParts); i++ {
+			parent := strings.Join(keyParts[:i], "\x00")
+			if wholes[parent] {
+				return nil, false
+			}
+			parents[parent] = true
+		}
+		name := strings.Join(keyParts, "\x00")
+		if parents[name] {
+			return nil, false
+		}
+		wholes[name] = true
 		for i, p := range parts {
 			if slices.Equal(p, keyParts) {
+				if n++; n > maxBodyValues {
+					return nil, false
+				}
 				if out == nil {
 					out = map[string][]string{}
 				}
-				out[paths[i]] = append(out[paths[i]], val)
+				// The value may alias s, which would keep the whole body alive.
+				out[paths[i]] = append(out[paths[i]], strings.Clone(val))
 			}
 		}
 	}
@@ -285,6 +315,14 @@ type bodyBudget struct {
 	max  int64
 }
 
+// maxBodyValues bounds the values recorded from one body: an array of empty
+// strings costs 3 wire bytes per 16-byte string header.
+const maxBodyValues = 1000
+
+// bodyReserveStep is the budget a read reserves at a time, so a sender that has
+// not sent anything holds one step.
+const bodyReserveStep = 64 << 10
+
 // maxBodyReads bounds the body fields one access line lists.
 const maxBodyReads = 8
 
@@ -321,38 +359,47 @@ func (f *fields) readBody(field, key string) *bodyData {
 	case r.ContentLength > limit:
 		b.state, b.size = bodyOversize, r.ContentLength
 	default:
-		// Reserve what this read can hold, so the unread body of a request that
-		// finds the budget full is streamed as usual and the rules see oversize.
-		if st.bodies != nil {
-			reserve := r.ContentLength
-			if reserve < 0 {
-				reserve = limit
-			}
-			if st.bodies.held.Add(reserve) > st.bodies.max {
-				st.bodies.held.Add(-reserve)
-				b.state, b.size = bodyOversize, r.ContentLength
-				if r.ContentLength < 0 {
-					b.size = limit + 1
-				}
-				return b
-			}
-			st.bodyReserved = reserve
-		}
 		// As proxy does: a slow body can't hold the connection, and the
 		// deadline is cleared at EOF.
 		rc := http.NewResponseController(st.sw.ResponseWriter)
 		_ = rc.SetReadDeadline(st.start.Add(time.Duration(c.Config.Global.Defaults.BodyReadTimeout)))
 		src := &body{ReadCloser: http.MaxBytesReader(st.sw.ResponseWriter, r.Body, limit), rc: rc, st: st}
+		// Capacity is reserved as bytes arrive, so a sender that has sent nothing
+		// holds one step. The extra byte lets the read see EOF without growing.
+		maxLen := limit
+		if r.ContentLength > 0 {
+			maxLen = r.ContentLength
+		}
 		var data []byte
 		var err error
-		if cl := r.ContentLength; cl > 0 {
-			// Sized up front so the read never copies the body to grow; MinRead
-			// extra stops ReadFrom reallocating at EOF.
-			buf := bytes.NewBuffer(make([]byte, 0, int(cl)+bytes.MinRead))
-			_, err = buf.ReadFrom(src)
-			data = buf.Bytes()
-		} else {
-			data, err = io.ReadAll(src)
+		var full bool
+		for err == nil {
+			if len(data) == cap(data) {
+				// Doubling keeps the copying linear; what is held stays within twice what arrived.
+				n := min(max(int64(len(data)), bodyReserveStep), maxLen+1-int64(cap(data)))
+				if full = !st.reserveBody(n); full {
+					break
+				}
+				grown := make([]byte, len(data), cap(data)+int(n))
+				copy(grown, data)
+				data = grown
+			}
+			var n int
+			n, err = src.Read(data[len(data):cap(data)])
+			data = data[:len(data)+n]
+		}
+		if full {
+			// Budget ran out: the rules see oversize, and the upstream gets the
+			// bytes read so far followed by the rest of the same limited reader.
+			b.state, b.size = bodyOversize, r.ContentLength
+			if r.ContentLength < 0 {
+				b.size = limit + 1
+			}
+			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(data), src))
+			return b
+		}
+		if errors.Is(err, io.EOF) {
+			err = nil
 		}
 		// Forward exactly the bytes the rules saw; the framing is left as sent.
 		r.Body = io.NopCloser(bytes.NewReader(data))
@@ -367,6 +414,20 @@ func (f *fields) readBody(field, key string) *bodyData {
 		}
 	}
 	return b
+}
+
+// reserveBody takes n bytes of the budget for this request until finish, and
+// reports false when the budget is full. Simulate has no budget.
+func (st *reqState) reserveBody(n int64) bool {
+	if st.bodies == nil {
+		return true
+	}
+	if st.bodies.held.Add(n) > st.bodies.max {
+		st.bodies.held.Add(-n)
+		return false
+	}
+	st.bodyReserved += n
+	return true
 }
 
 // bodyLimitFor is the request's final body_limit, worked out without waiting for

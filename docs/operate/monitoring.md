@@ -167,7 +167,7 @@ Both binaries write JSON lines to stdout.
 | `edge.auth` | JWT result: `verified`, `cached`, `missing`, `invalid` or `pass_no_keys` | A token check ran |
 | `edge.auth_sub` | The JWT `sub` claim, at most 256 bytes. No other claim is logged | `edge.auth` is `verified` or `cached` |
 | `network.protocol.version`, `url.scheme` | Viewer HTTP version (`1.0`, `1.1`, `2` or `3`) and scheme (`https` or `http`), from the trusted viewer headers | The deployment has a source for them |
-| `http.request.body.size` | The declared request body length, not the `http.request.body.size` rule field (the bytes the edge read) | The length is known, so absent for a chunked body |
+| `http.request.body.size` | The declared request body length, not the [`http.request.body.size` rule field](../reference/expressions.md#fields) | The length is known, so absent for a chunked body |
 | `http.response.body.size` | The bytes the edge wrote as the response body, including the edge's own templates | Not on a WebSocket or other hijacked connection, whose traffic does not pass through the edge's writer |
 | `edge.locale` | The locale the edge detected | The request's locale setting is on and a rule or the upstream request read it |
 | `http.request.header.sec-ch-ua`, `.sec-ch-ua-mobile`, `.sec-ch-ua-platform`, `.sec-fetch-site`, `.sec-fetch-mode`, `.sec-fetch-dest`, `.sec-fetch-user`, `.accept`, `.accept-language`, `.accept-encoding` | The request header, the first value, at most 256 bytes | The request sent it |

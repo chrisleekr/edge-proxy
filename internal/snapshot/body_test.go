@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -76,7 +77,7 @@ func TestBodyValuesWithoutStateWarn(t *testing.T) {
 				t.Fatal(expr.Issues(errs))
 			}
 			got := slices.ContainsFunc(warns, func(w expr.Issue) bool {
-				return w.Path == "rate_limit_rules[4].expression" && strings.Contains(w.Msg, "without checking http.request.body.state")
+				return w.Path == "rate_limit_rules[4].expression" && strings.Contains(w.Msg, "without checking http.request.body.state") && strings.Contains(w.Msg, "group the state check with the body condition")
 			})
 			if got != tc.warn {
 				t.Fatalf("warnings %v, want state warning = %v", warns, tc.warn)
@@ -114,4 +115,59 @@ func TestCompiledCollectsBodyKeys(t *testing.T) {
 	if want := []string{"b"}; !slices.Equal(got.BodyForm, want) {
 		t.Errorf("BodyForm = %v, want %v", got.BodyForm, want)
 	}
+}
+
+// A stored list on a body field needs edges that read the body, even before
+// a rule uses it.
+func TestBodyValueListNeedsSchema15(t *testing.T) {
+	c := validConfig()
+	c.Schema = 9
+	withValueList(c, "roles", expr.ValueList{Field: expr.BodyJSONField, Values: []string{"admin"}})
+	got, _, errs := Compile(c, testDeployment)
+	if errs != nil {
+		t.Fatal(expr.Issues(errs))
+	}
+	if got.NeedsSchema != BodySchema {
+		t.Fatalf("needs schema %d, want %d", got.NeedsSchema, BodySchema)
+	}
+}
+
+// Body rules read the client's Content-Type and Content-Encoding, so a header
+// rule may not rewrite them for the upstream.
+func TestHeaderRulesCannotRewriteBodyFramingWhileBodyIsRead(t *testing.T) {
+	withOps := func(ops ...HeaderOp) func(c *Config) {
+		return func(c *Config) {
+			addBodyRateRule(c, `http.request.body.size gt 5`)
+			c.RequestHeaderRules = append(c.RequestHeaderRules, HeaderRule{ID: "frame", Expression: mustParse(`http.host eq "a.com"`), Ops: ops})
+		}
+	}
+	n := len(validConfig().RequestHeaderRules)
+	p := func(field string) string { return fmt.Sprintf("request_header_rules[%d].ops[0].%s", n, field) }
+	const msg = "while rules read the request body: the upstream would parse a different body than the rules read"
+	runRejects(t, []rejectCase{
+		{"set Content-Type", withOps(HeaderOp{Op: "set", Name: "Content-Type", Value: "text/plain"}), nil, p("name"), "can't set Content-Type " + msg},
+		{"append content-encoding in lower case", withOps(HeaderOp{Op: "append", Name: "content-encoding", Value: "gzip"}), nil, p("name"), "can't append Content-Encoding " + msg},
+		{"copy into content-type", withOps(HeaderOp{Op: "copy", From: "X-Type", To: "content-type"}), nil, p("to"), "can't copy Content-Type " + msg},
+		{"rename into Content-Encoding", withOps(HeaderOp{Op: "rename", From: "X-Enc", To: "CONTENT-ENCODING"}), nil, p("to"), "can't rename Content-Encoding " + msg},
+	})
+	for name, ops := range map[string][]HeaderOp{
+		"remove Content-Type":     {{Op: "remove", Name: "Content-Type"}},
+		"copy from Content-Type":  {{Op: "copy", From: "Content-Type", To: "X-Original-Type"}},
+		"set an unrelated header": {{Op: "set", Name: "X-Tenant", Value: "a"}},
+	} {
+		t.Run(name+" is accepted", func(t *testing.T) {
+			c := validConfig()
+			withOps(ops...)(c)
+			if _, _, errs := Compile(c, testDeployment); errs != nil {
+				t.Fatal(expr.Issues(errs))
+			}
+		})
+	}
+	t.Run("set Content-Type is accepted when no rule reads the body", func(t *testing.T) {
+		c := validConfig()
+		c.RequestHeaderRules = append(c.RequestHeaderRules, HeaderRule{ID: "frame", Expression: mustParse(`http.host eq "a.com"`), Ops: []HeaderOp{{Op: "set", Name: "Content-Type", Value: "text/plain"}}})
+		if _, _, errs := Compile(c, testDeployment); errs != nil {
+			t.Fatal(expr.Issues(errs))
+		}
+	})
 }

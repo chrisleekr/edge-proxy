@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -357,10 +358,10 @@ func TestBodyLimitAtReadTimeEqualsTheResolvedLimit(t *testing.T) {
 
 // Past maxBodyReads distinct fields the extra ones are not listed; the rules still read them.
 func TestBodyReadsAreBounded(t *testing.T) {
-	r := httptest.NewRequest("POST", "http://api.example.com/", strings.NewReader(`{"a":"1"}`))
+	r := httptest.NewRequest("POST", "http://api.example.com/", strings.NewReader(`{"a":"1","i":"9"}`))
 	r.Header.Set("Content-Type", "application/json")
 	f := newFields(r, &client{}, "/")
-	f.st = &reqState{ver: &version{c: &snapshot.Compiled{Config: &snapshot.Config{Global: testConfig(1).Global}, BodyJSON: []string{"a"}}}}
+	f.st = &reqState{ver: &version{c: &snapshot.Compiled{Config: &snapshot.Config{Global: testConfig(1).Global}, BodyJSON: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}}}}
 	for _, k := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "a"} {
 		f.List("http.request.body.json", k)
 	}
@@ -369,6 +370,9 @@ func TestBodyReadsAreBounded(t *testing.T) {
 	}
 	if got := f.List("http.request.body.json", "a"); len(got) != 1 || got[0] != "1" {
 		t.Fatalf("a = %q", got)
+	}
+	if got := f.List("http.request.body.json", "i"); len(got) != 1 || got[0] != "9" {
+		t.Fatalf("i = %q", got)
 	}
 }
 
@@ -413,4 +417,74 @@ func BenchmarkServeBodyRule(b *testing.B) {
 			b.Fatalf("status %d", w.Code)
 		}
 	}
+}
+
+// The budget is counted as bytes arrive: a sender that promised a large body and
+// then sent nothing holds one step, so it cannot make other reads oversize.
+func TestIdleBodySenderHoldsOnlyOneStepOfBudget(t *testing.T) {
+	const rule = `http.request.uri.path eq "/upload" and http.request.body.json["role"] in {"admin"}`
+	h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "1"})
+	h.srv.edge.bodies.max = 1 << 20
+	h.load(envelope(bodyConfig(rule)))
+	conn, err := net.Dial("tcp", h.front.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if _, err := io.WriteString(conn, "POST /upload HTTP/1.1\r\n"+viewer+"Content-Type: application/json\r\nContent-Length: 1048576\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); h.srv.edge.bodies.held.Load() == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the idle request never reached its body read")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if held := h.srv.edge.bodies.held.Load(); held > bodyReserveStep {
+		t.Fatalf("an idle sender holds %d bytes, want at most %d", held, bodyReserveStep)
+	}
+	resp := h.do("POST", "/upload", strings.NewReader(`{"role":"other"}`), "Content-Type", "application/json")
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if state := h.accessLines(1)[0]["edge.body_state"]; state != "ok" {
+		t.Fatalf("second request body state %v, want ok", state)
+	}
+}
+
+// When the budget fills mid-read the rules see oversize and the upstream still
+// gets every byte, as sent.
+func TestBodyBudgetFillingMidReadForwardsTheWholeBody(t *testing.T) {
+	const rule = `http.request.uri.path eq "/upload" and http.request.body.json["role"] in {"admin"}`
+	newH := func() *harness {
+		h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "1"})
+		h.srv.edge.bodies.max = 100 << 10
+		h.load(envelope(bodyConfig(rule)))
+		return h
+	}
+	t.Run("the upstream receives the exact body and rules see oversize", func(t *testing.T) {
+		h := newH()
+		got := h.recordBody()
+		payload := `{"role":"admin","pad":"` + strings.Repeat("x", 200<<10) + `"}`
+		resp := h.do("POST", "/upload", strings.NewReader(payload), "Content-Type", "application/json")
+		if body := readBody(t, resp); resp.StatusCode != 200 || body != "upstream ok" {
+			t.Fatalf("status %d body %q", resp.StatusCode, body)
+		}
+		if up := <-got; string(up.data) != payload {
+			t.Fatalf("upstream got %d bytes, want the %d sent", len(up.data), len(payload))
+		}
+		if state := h.accessLines(1)[0]["edge.body_state"]; state != "oversize" {
+			t.Fatalf("body state %v, want oversize", state)
+		}
+		if held := h.srv.edge.bodies.held.Load(); held != 0 {
+			t.Fatalf("%d bytes still held", held)
+		}
+	})
+	t.Run("a chunked body over body_limit is still refused with 413", func(t *testing.T) {
+		h := newH()
+		h.recordBody()
+		body := io.NopCloser(strings.NewReader(`{"role":"x","pad":"` + strings.Repeat("x", 2<<20) + `"}`))
+		edgeError(t, h.do("POST", "/upload", body, "Content-Type", "application/json"), 413, "payload_too_large")
+	})
 }

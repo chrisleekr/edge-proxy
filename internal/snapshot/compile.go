@@ -432,6 +432,13 @@ func Compile(c *Config, d Deployment) (*Compiled, []expr.Issue, []expr.Issue) {
 	if readsAny(c, func(r expr.Node) bool { return slices.Contains(bodyFields, r.Field) }) {
 		needs = max(needs, BodySchema)
 	}
+	// A list on a body field is stored for edges that read the body even
+	// when no rule uses it yet.
+	for _, g := range c.Global.Lists {
+		if slices.Contains(bodyFields, g.Field) {
+			needs = max(needs, BodySchema)
+		}
+	}
 	templates := len(c.Global.Responses)
 	c = upgrade(c)
 	v := &validator{
@@ -1452,6 +1459,7 @@ func (v *validator) headerRules() {
 	v.ruleCount("request_header_rules", len(rs))
 	v.out.HeaderRules = make([]expr.Matcher, len(rs))
 	v.out.HeaderValues = make([][]Template, len(rs))
+	bodyRead := readsAny(v.c, func(r expr.Node) bool { return slices.Contains(bodyFields, r.Field) })
 	for i, r := range rs {
 		p := fmt.Sprintf("request_header_rules[%d]", i)
 		v.ruleID(p, r.ID)
@@ -1461,7 +1469,11 @@ func (v *validator) headerRules() {
 		}
 		v.out.HeaderValues[i] = make([]Template, len(r.Ops))
 		for k, op := range r.Ops {
-			v.out.HeaderValues[i][k] = v.op(fmt.Sprintf("%s.ops[%d]", p, k), op)
+			opPath := fmt.Sprintf("%s.ops[%d]", p, k)
+			v.out.HeaderValues[i][k] = v.op(opPath, op)
+			if bodyRead {
+				v.framing(opPath, op)
+			}
 		}
 	}
 	// Copy and rename read the forwarded headers, after the forward filter.
@@ -1480,6 +1492,25 @@ func (v *validator) headerRules() {
 			if (op.Op == "copy" || op.Op == "rename") && slices.ContainsFunc(filters, func(f Forward) bool { return drops(f, op.From) }) {
 				v.warn(fmt.Sprintf("request_header_rules[%d].ops[%d].from", i, k), "%s can be dropped by a forward filter first; the copy then removes %s", http.CanonicalHeaderKey(op.From), http.CanonicalHeaderKey(op.To))
 			}
+		}
+	}
+}
+
+// framing rejects a write to the headers that decide how the upstream parses
+// the body, because body rules read it with the client's values and the
+// upstream could otherwise parse a different body than the rules inspected.
+func (v *validator) framing(p string, op HeaderOp) {
+	target, field := op.Name, ".name"
+	switch op.Op {
+	case "set", "append":
+	case "copy", "rename":
+		target, field = op.To, ".to"
+	default:
+		return
+	}
+	for _, h := range []string{"Content-Type", "Content-Encoding"} {
+		if strings.EqualFold(target, h) {
+			v.err(p+field, "can't %s %s while rules read the request body: the upstream would parse a different body than the rules read", op.Op, h)
 		}
 	}
 }
@@ -1673,7 +1704,7 @@ func (v *validator) expression(p string, n expr.Node, phase expr.Phase) expr.Mat
 		hasState = hasState || r.Field == expr.BodyStateField
 	})
 	if hasValues && !hasState {
-		v.warn(p+".expression", `reads the request body without checking http.request.body.state, so a body the edge forwards with no values (unparsed, unsupported_encoding, unsupported_charset, or oversize when the edge's body budget is full) skips this rule; add or http.request.body.state in {"oversize" "unparsed" "unsupported_encoding" "unsupported_charset"} to refuse those too`)
+		v.warn(p+".expression", `reads the request body without checking http.request.body.state; a body the edge forwards with no values (unparsed, unsupported_encoding, unsupported_charset, or oversize when the edge's body budget is full) leaves the body fields empty, so a condition that needs a value doesn't match and a negated one does; group the state check with the body condition, as in (<body condition> or http.request.body.state in {"oversize" "unparsed" "unsupported_encoding" "unsupported_charset"}), to refuse those too`)
 	}
 	if unsatisfiable(expr.Normalize(n)) {
 		v.warn(p+".expression", "contains conditions that can never all be true")

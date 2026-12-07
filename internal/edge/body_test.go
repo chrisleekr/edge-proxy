@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -102,6 +103,15 @@ func bodyCases() []bodyCase {
 		{name: "form semicolon is unparsed", ct: form, body: "role=admin;x", paths: role, state: bodyUnparsed},
 		{name: "form bad escape in value is unparsed", ct: form, body: "role=%zz", paths: role, state: bodyUnparsed},
 		{name: "form bad escape in key is unparsed", ct: form, body: "ro%zle=a", paths: role, state: bodyUnparsed},
+		{name: "form percent-escaped invalid utf-8 in a value is unparsed", ct: form, body: "role=%FF", paths: role, state: bodyUnparsed},
+		{name: "form percent-escaped invalid utf-8 in a key is unparsed", ct: form, body: "ro%FFle=a", paths: role, state: bodyUnparsed},
+		{name: "form raw invalid utf-8 in a value is unparsed", ct: form, body: "role=a\xffb", paths: role, state: bodyUnparsed},
+		{name: "form scalar then object under one name is unparsed", ct: form, body: "user=admin&user[x]=1", paths: []string{"user.x"}, state: bodyUnparsed},
+		{name: "form object then scalar under one name is unparsed", ct: form, body: "user[x]=1&user=admin", paths: []string{"user.x"}, state: bodyUnparsed},
+		{name: "form scalar under a deeper object name is unparsed", ct: form, body: "a[b]=1&a[b][c]=2", paths: []string{"a.b.c"}, state: bodyUnparsed},
+		{name: "form empty-bracket array then scalar of one name is ok", ct: form, body: "a[]=1&a=2", paths: []string{"a"}, state: bodyOK, want: m("a", "1", "2")},
+		{name: "form repeated scalar is ok", ct: form, body: "a=1&a=2", paths: []string{"a"}, state: bodyOK, want: m("a", "1", "2")},
+		{name: "form sibling object keys are ok", ct: form, body: "user[x]=1&user[y]=2&users=3", paths: []string{"user.x"}, state: bodyOK, want: m("user.x", "1")},
 		{name: "form unbalanced bracket is unparsed", ct: form, body: "role[=a&role[x=b&role[a]c=d&role[a[b]=e&[role]=f", paths: role, state: bodyUnparsed},
 		{name: "form group-only key is unparsed", ct: form, body: "[role]=admin", paths: role, state: bodyUnparsed},
 		{name: "form text after an empty group is unparsed", ct: form, body: "role[]x=admin", paths: role, state: bodyUnparsed},
@@ -373,4 +383,49 @@ func FuzzFormKeyPartsMatchesQS(f *testing.F) {
 			t.Fatalf("formKeyParts(%q) = %q, qs names %q", key, parts, want)
 		}
 	})
+}
+
+// More recorded values than maxBodyValues make the body unparsed, never a
+// truncated list reported as ok, so a rule cannot be fed a harmless prefix.
+func TestParseBodyCapsRecordedValues(t *testing.T) {
+	jsonBody := func(n int) string { return `{"r":[` + strings.TrimSuffix(strings.Repeat(`"",`, n), ",") + `]}` }
+	formBody := func(n int) string { return strings.TrimSuffix(strings.Repeat("r=&", n), "&") }
+	cases := []struct {
+		name, ct, body string
+		state          string
+	}{
+		{"json at the cap", "application/json", jsonBody(maxBodyValues), bodyOK},
+		{"json over the cap", "application/json", jsonBody(maxBodyValues + 1), bodyUnparsed},
+		{"form at the cap", "application/x-www-form-urlencoded", formBody(maxBodyValues), bodyOK},
+		{"form over the cap", "application/x-www-form-urlencoded", formBody(maxBodyValues + 1), bodyUnparsed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state, j, f := parseBody(bodyHeader(tc.ct, nil), []byte(tc.body), []string{"r"}, []string{"r"})
+			if state != tc.state {
+				t.Fatalf("state %q, want %q", state, tc.state)
+			}
+			if state == bodyOK && len(j["r"])+len(f["r"]) != maxBodyValues {
+				t.Fatalf("recorded %d values", len(j["r"])+len(f["r"]))
+			}
+		})
+	}
+}
+
+// A recorded form value must not pin the whole copy of the body.
+func TestParseFormValueDoesNotPinTheBody(t *testing.T) {
+	// Measured as growth over a baseline, so heap other tests left live doesn't count.
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	vals, ok := parseFormBody([]byte("role=x&pad="+strings.Repeat("y", 8<<20)), []string{"role"})
+	if !ok {
+		t.Fatal("not parsed")
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if grew := int64(after.HeapAlloc) - int64(before.HeapAlloc); grew > 4<<20 {
+		t.Fatalf("heap grew %d bytes with only a one byte value kept", grew)
+	}
+	runtime.KeepAlive(vals)
 }
