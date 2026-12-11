@@ -622,7 +622,7 @@ responses:
 - `SetURL(upstream)`
 - `Out.Host = In.Host`
 - **Forwarding headers, set explicitly. Don't call `SetXForwarded()`.**
-  - In go1.27.4 `reverseproxy.go`, `SetXForwarded` takes the client IP from `In.RemoteAddr`, which here is the LB. It also sets `X-Forwarded-Proto` from `In.TLS`, which here is always `http` because TLS ends at the CDN/LB.
+  - In go1.27.5 `reverseproxy.go`, `SetXForwarded` takes the client IP from `In.RemoteAddr`, which here is the LB. It also sets `X-Forwarded-Proto` from `In.TLS`, which here is always `http` because TLS ends at the CDN/LB.
   - The edge sets instead:
     - `X-Forwarded-For` = the trusted client IP ([§10](#10-client-identity-and-viewer-metadata))
     - `X-Forwarded-Proto` = the viewer `ssl` field (`https`/`http`), or `http` if no viewer source is configured
@@ -641,7 +641,7 @@ responses:
 - **The edge never retries upstream requests.** A request may not be safe to repeat, and retries multiply load during an incident. (Go's `Transport` itself may retry a request that failed on a reused idle connection before any response; that's the stdlib's own behavior and stays.)
 
 **Streaming:**
-- **SSE:** ReverseProxy flushes immediately for `text/event-stream` and `ContentLength == -1` (go1.27.4 `reverseproxy.go`).
+- **SSE:** ReverseProxy flushes immediately for `text/event-stream` and `ContentLength == -1` (go1.27.5 `reverseproxy.go`).
 - **WebSocket:** handled through the stdlib's upgrade path. Hijacking clears connection deadlines (`server.go` `hijackLocked`).
 - Rate limiting and JWT apply at connect only.
 - **Stats:** a stream's latency is its time to response headers. Its lifetime would fill the top histogram bucket, which the guard's `p99_latency` reads. A WebSocket is counted and logged as 101; the access log's `duration_ms` is the stream's lifetime.
