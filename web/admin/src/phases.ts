@@ -100,10 +100,6 @@ export function ruleLink(cfg: Config | undefined, id: string) {
 export const ordered = (key: (typeof phases)[number]['key'], rules: Rule[]) =>
   key === 'rate_limit_rules' ? rules : [...rules.filter((r) => !r.hosts?.length), ...rules.filter((r) => r.hosts?.length)];
 
-// canBeRuleHost is a traffic host a hosts entry can hold: not the catch-all,
-// and not IPv6, the one form routes record that hosts refuse.
-export const canBeRuleHost = (h: string) => h !== '*' && !h.includes(':');
-
 export const hostsOf = (c: Config) => [...new Set(phases.flatMap((p) => rulesOf(c, p.key).flatMap((r) => r.hosts ?? [])))].sort();
 
 // withRule puts rule in place of the rule at index, or adds it, in the order

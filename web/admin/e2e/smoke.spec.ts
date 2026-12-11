@@ -1571,9 +1571,9 @@ test('a host seen in traffic is listed under Rules without being typed', async (
     r.fulfill({
       json: {
         routes: [
-          { id: 1, method: 'GET', host: 'seen.example.com', template: '/', requests: 5 },
-          { id: 2, method: '*', host: '*', template: '*', requests: 9 },
-          { id: 3, method: 'GET', host: '2001:db8::1', template: '/', requests: 7 },
+          { id: 1, method: 'GET', host: 'seen.example.com', rule_host: true, template: '/', requests: 5 },
+          { id: 2, method: '*', host: '*', rule_host: false, template: '*', requests: 9 },
+          { id: 3, method: 'GET', host: '2001:db8::1', rule_host: false, template: '/', requests: 7 },
         ],
         suggestions: [],
       },

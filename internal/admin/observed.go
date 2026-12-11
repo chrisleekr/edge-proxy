@@ -23,6 +23,7 @@ import (
 
 	"github.com/chrisleekr/edge-proxy/internal/admindb"
 	"github.com/chrisleekr/edge-proxy/internal/edge"
+	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 )
 
 // Observed routes are built from the edges' access log lines, which a log
@@ -755,10 +756,13 @@ func minTime(a, b time.Time) time.Time {
 
 // routeStats are one route's totals over a time range.
 type routeStats struct {
-	ID        int64     `json:"id"`
-	Host      string    `json:"host"`
-	Method    string    `json:"method"`
-	Template  string    `json:"template"`
+	ID       int64  `json:"id"`
+	Host     string `json:"host"`
+	Method   string `json:"method"`
+	Template string `json:"template"`
+	// RuleHost is set when a rule's hosts list can hold Host, so the UI
+	// offers a host view only for hosts a rule can name.
+	RuleHost  bool      `json:"rule_host"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
 	Requests  int64     `json:"requests"`
@@ -791,6 +795,7 @@ func scanRouteStats(row pgx.CollectableRow) (routeStats, error) {
 	err := row.Scan(&r.ID, &r.Host, &r.Method, &r.Template, &r.FirstSeen, &r.LastSeen, &r.ErrorsOnly, &r.Requests, &r.Versioned, &r.Estimated,
 		&r.Status, &r.LatencyMS, &r.Actions, &r.ConfigRules, &r.RateLimitRules, &r.QueryShapes, &r.LoggedRules)
 	r.P50MS, r.P95MS = quantileMS(r.LatencyMS, 0.5), quantileMS(r.LatencyMS, 0.95)
+	r.RuleHost = snapshot.HostProblem(r.Host) == ""
 	return r, err
 }
 

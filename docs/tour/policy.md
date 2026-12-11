@@ -23,7 +23,7 @@ The pages under **Policy** in the menu: the rules and the shared parts they use.
 
 ![Rules for one host](../assets/screenshots/rules-host.png)
 
-Under **Rules**, the menu lists **All hosts**, then the hosts some rule names, from the draft so a host you just added shows before you save, then under **Seen in traffic** the 20 busiest hosts of the last 25 hours that have no rules yet, for roles that can read stats. [Find](index.md#find) lists every seen host. IPv6 hosts are left out of both, since `hosts` can't hold one; a rule for one matches `http.host` in its condition. Each host is its own page, `/rules?host=api.example.com`.
+Under **Rules**, the menu lists **All hosts**, then the hosts some rule names, from the draft so a host you just added shows before you save, then under **Seen in traffic** the 20 busiest hosts of the last 25 hours that have no rules yet, for roles that can read stats. [Find](index.md#find) lists every seen host. Hosts that `hosts` can't hold, such as IPv6 addresses, are left out of both; a rule for one matches `http.host` in its condition. Each host is its own page, `/rules?host=api.example.com`.
 
 - **All hosts** shows only the rules that apply to every host. Under each phase, a line links to every host that has rules in it, with how many.
 - **Other host**, on **All hosts** for roles that can edit, opens a host the menu doesn't list, such as one with no traffic yet. Nothing changes until you save a rule with that host.

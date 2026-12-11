@@ -343,7 +343,7 @@ Every matching rule counts, so a rule for one host adds to the shared rules and 
 - **What it can name.** A rule for every host that is not site-wide. A site-wide rule, a rule with `hosts` and an autopilot rule are refused.
 - **A log rule can't replace a blocking one.** The save is refused: a log rule is checked after blocking rules, so the host would lose the limit.
 - **A request the host rule can't check keeps the shared limit.** If the host rule's key part is missing and `on_missing_key` is `skip`, or a `distinct` rule's value is absent, the shared rule still limits that request.
-- **Replacing rules are checked first.** Among the matching rules, the ones that replace others take the 5 slots first, so other matching rules that replace nothing can't push them out. Five replacing rules can still fill the cap.
+- **Replacing rules are checked first.** Among the matching rules, the ones that replace others take the 5 slots first, so other matching rules that replace nothing can't push them out. Five replacing rules can still fill the cap, and the rules they replace then meet the same full cap and are skipped too.
 - **Several hosts share one counter.** A rule listing several hosts counts them in one bucket per key, unless its `key` includes `host`. Add `host` next to `ip` to count each host apart.
 - **Renaming or deleting a replaced rule.** The rule editor updates `replaces` in the other rules. In JSON you must change it yourself, since the save is refused while a name is missing.
 

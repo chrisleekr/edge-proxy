@@ -143,6 +143,10 @@ func TestRouteConditionMatchesAHostThatCannotBeAHostsEntry(t *testing.T) {
 	h, pub := published(t)
 	status(t, h.shipper().post(access("GET", "2001:db8::1", "/health")), http.StatusAccepted)
 	r := find(h.routes(pub), "GET", "2001:db8::1", "/health")
+	// The sidebar offers a host view only for hosts a rule can name.
+	if r.RuleHost {
+		t.Fatal("an IPv6 route is marked as a host a rule can name")
+	}
 	got := decode[struct {
 		Text string `json:"text"`
 		Host string `json:"host"`

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { api, useCan } from './api';
 import { useOptionalDraft } from './draft';
-import { canBeRuleHost, hostsOf, phases, rulesOf } from './phases';
+import { hostsOf, phases, rulesOf } from './phases';
 import { allowed, nav } from './nav';
 import { navigate } from './router';
 import { Modal } from './ui';
@@ -28,7 +28,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
   // The Routes page's default range, so the list is often already loaded.
   const routes = useQuery({
     queryKey: ['routes', 25],
-    queryFn: () => api<{ routes: { id: number; method: string; host: string; template: string }[] }>('GET', '/api/observed-routes?hours=25'),
+    queryFn: () => api<{ routes: { id: number; method: string; host: string; rule_host: boolean; template: string }[] }>('GET', '/api/observed-routes?hours=25'),
     enabled: can('stats.read'),
   });
   const autopilot = useQuery({ ...autopilotQuery, enabled: can('autopilot.read') });
@@ -52,8 +52,8 @@ export function Palette({ onClose }: { onClose: () => void }) {
       ? [
           ...ruleHosts.map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
           // Hosts seen in traffic, past the few the menu lists.
-          ...[...new Set((routes.data?.routes ?? []).map((r) => r.host))]
-            .filter((h) => canBeRuleHost(h) && !ruleHosts.includes(h))
+          ...[...new Set((routes.data?.routes ?? []).filter((r) => r.rule_host).map((r) => r.host))]
+            .filter((h) => !ruleHosts.includes(h))
             .map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
         ]
       : []),

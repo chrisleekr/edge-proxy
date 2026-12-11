@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, Fragment, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from 'react';
 import { api, type Me, meQuery, Problem, providersQuery, type Saved } from './api';
 import { DraftProvider, useDraft, useOptionalDraft } from './draft';
-import { canBeRuleHost, hostsOf, phases, rulesOf } from './phases';
+import { hostsOf, phases, rulesOf } from './phases';
 import { Audit } from './pages/Audit';
 import { Autopilot, AutopilotCase } from './pages/Autopilot';
 import { Dashboard } from './pages/Dashboard';
@@ -347,13 +347,13 @@ function useRuleHosts(path: string, can: (p: string) => boolean) {
   // The Palette's query, so the cache is shared.
   const routes = useQuery({
     queryKey: ['routes', 25],
-    queryFn: () => api<{ routes: { host: string; requests: number }[] }>('GET', '/api/observed-routes?hours=25'),
+    queryFn: () => api<{ routes: { host: string; rule_host: boolean; requests: number }[] }>('GET', '/api/observed-routes?hours=25'),
     enabled: can('stats.read'),
   });
   const here = sectionOf(path) === '/rules' ? (search.get('host') ?? '') : undefined;
   const named = d ? hostsOf(d.config) : [];
   const totals = new Map<string, number>();
-  for (const r of routes.data?.routes ?? []) if (canBeRuleHost(r.host)) totals.set(r.host, (totals.get(r.host) ?? 0) + r.requests);
+  for (const r of routes.data?.routes ?? []) if (r.rule_host) totals.set(r.host, (totals.get(r.host) ?? 0) + r.requests);
   const seen = [...totals]
     .sort((a, b) => b[1] - a[1])
     .map(([h]) => h)
