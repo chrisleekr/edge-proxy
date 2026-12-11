@@ -15,8 +15,8 @@ import (
 )
 
 // GrafanaImage is pinned by digest, from
-// https://hub.docker.com/r/grafana/grafana/tags (13.3.2 manifest list).
-const GrafanaImage = "grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101"
+// https://hub.docker.com/r/grafana/grafana/tags (13.3.3 manifest list).
+const GrafanaImage = "grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64"
 
 // GrafanaAdminPassword is the admin user's password, for tests that seed
 // annotations and dashboards the Viewer token can't write.

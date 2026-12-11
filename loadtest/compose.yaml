@@ -138,7 +138,7 @@ services:
       retries: 30
 
   valkey:
-    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
+    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     # Rate-limit state has TTLs and needs no persistence.
     command: [valkey-server, --save, "", --appendonly, "no"]
     healthcheck:
@@ -249,7 +249,7 @@ services:
   # Three-shard Valkey cluster, fixed IPs because nodes
   # announce addresses, not names.
   valkey-c1: &cluster-node
-    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
+    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     profiles: [cluster]
     command: [valkey-server, --cluster-enabled, "yes", --cluster-require-full-coverage, "no", --save, "", --appendonly, "no"]
     networks: { default: { ipv4_address: 10.77.0.21 } }
@@ -260,7 +260,7 @@ services:
     <<: *cluster-node
     networks: { default: { ipv4_address: 10.77.0.23 } }
   valkey-cluster-init:
-    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
+    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     profiles: [cluster]
     depends_on: [valkey-c1, valkey-c2, valkey-c3]
     command: [sh, -c, "sleep 2 && valkey-cli --cluster create 10.77.0.21:6379 10.77.0.22:6379 10.77.0.23:6379 --cluster-replicas 0 --cluster-yes"]
