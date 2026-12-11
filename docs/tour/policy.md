@@ -23,7 +23,7 @@ The pages under **Policy** in the menu: the rules and the shared parts they use.
 
 ![Rules for one host](../assets/screenshots/rules-host.png)
 
-Under **Rules**, the menu lists **All hosts**, then the hosts some rule names, from the draft so a host you just added shows before you save, then under **Seen in traffic** the 20 busiest hosts of the last 25 hours that have no rules yet, for roles that can read stats. [Find](index.md#find) lists every seen host. Each host is its own page, `/rules?host=api.example.com`.
+Under **Rules**, the menu lists **All hosts**, then the hosts some rule names, from the draft so a host you just added shows before you save, then under **Seen in traffic** the 20 busiest hosts of the last 25 hours that have no rules yet, for roles that can read stats. [Find](index.md#find) lists every seen host. IPv6 hosts are left out of both, since `hosts` can't hold one; a rule for one matches `http.host` in its condition. Each host is its own page, `/rules?host=api.example.com`.
 
 - **All hosts** shows only the rules that apply to every host. Under each phase, a line links to every host that has rules in it, with how many.
 - **Other host**, on **All hosts** for roles that can edit, opens a host the menu doesn't list, such as one with no traffic yet. Nothing changes until you save a rule with that host.
@@ -63,7 +63,7 @@ A rule's editor has a **Traffic** card: the same counts over the time range as o
 The **Applies to** card sets which hosts the rule is for:
 
 - **Hosts** is one host per line, such as `api.example.com`. Empty means every host. A rule opened from a host's page starts with that host.
-- **Replaces**, on a rate limit rule, lists rules for every host that stand down wherever this rule matches. See [Replacing a shared rule for one host](../use/rate-limiting.md#replacing-a-shared-rule-for-one-host).
+- **Replaces**, on a rate limit rule, lists rules for every host that stand down where this rule matches and is checked. See [Replacing a shared rule for one host](../use/rate-limiting.md#replacing-a-shared-rule-for-one-host).
 - A mistake, such as an uppercase host or a rule that doesn't exist, shows under its line.
 - Renaming a replaced rule updates `replaces` in the rules that name it, and deleting it removes the name.
 - **Apply to draft** puts a rule for every host above the host rules in the access and header phases.

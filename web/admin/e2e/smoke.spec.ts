@@ -1573,6 +1573,7 @@ test('a host seen in traffic is listed under Rules without being typed', async (
         routes: [
           { id: 1, method: 'GET', host: 'seen.example.com', template: '/', requests: 5 },
           { id: 2, method: '*', host: '*', template: '*', requests: 9 },
+          { id: 3, method: 'GET', host: '2001:db8::1', template: '/', requests: 7 },
         ],
         suggestions: [],
       },
@@ -1583,6 +1584,8 @@ test('a host seen in traffic is listed under Rules without being typed', async (
     const hostList = page.getByRole('navigation', { name: 'Main' }).getByRole('list', { name: 'Rules by host' });
     await expect(hostList).toContainText('Seen in traffic');
     await expect(hostList.getByRole('link', { name: '*', exact: true })).toHaveCount(0);
+    // An IPv6 host can't be a hosts entry, so it gets no host view.
+    await expect(hostList.getByRole('link', { name: '2001:db8::1' })).toHaveCount(0);
     await hostList.getByRole('link', { name: 'seen.example.com' }).click();
     await expect(page).toHaveURL(/\/rules\?host=seen\.example\.com$/);
     await expect(hostList.getByRole('link', { name: 'seen.example.com' })).toHaveAttribute('aria-current', 'page');

@@ -177,14 +177,43 @@ func classify(n expr.Node, phase expr.Phase, lists map[string]expr.ValueList, k 
 	return out
 }
 
-// matchRules classifies every rule of one phase for the route.
-func matchRules(phase expr.Phase, lists map[string]expr.ValueList, k routeKey, ids []string, exprs []expr.Node) []ruleMatch {
+// flowRule is what route flow needs of a rule: its expression, its hosts,
+// and for rate limits the indexes of the rules replacing it.
+type flowRule struct {
+	id         string
+	hosts      []string
+	expr       expr.Node
+	replacedBy []int
+}
+
+// matchRules classifies every rule of one phase for the route. Hosts are
+// checked apart from the expression, as the edge does, so a long host list
+// never meets the expression text limit.
+func matchRules(phase expr.Phase, lists map[string]expr.ValueList, k routeKey, rules []flowRule) []ruleMatch {
+	cls := make([]int, len(rules))
+	deps := make([]map[string]bool, len(rules))
+	for i, r := range rules {
+		cls[i], deps[i] = -1, map[string]bool{}
+		if len(r.hosts) == 0 || slices.Contains(r.hosts, k.host) {
+			cls[i] = classify(expr.Normalize(r.expr), phase, lists, k, deps[i])
+		}
+	}
 	out := []ruleMatch{}
-	for i, n := range exprs {
-		deps := map[string]bool{}
-		m := ruleMatch{ID: ids[i], Match: [...]string{matchNever, matchDepends, matchAlways}[classify(expr.Normalize(n), phase, lists, k, deps)+1]}
+	for i, r := range rules {
+		c := cls[i]
+		// The edge skips a replaced rule only when a replacing rule is
+		// checked, and a missing key part or the slot cap can prevent that,
+		// so a replacer that may match leaves this rule depending on it.
+		for _, j := range r.replacedBy {
+			if c != -1 && cls[j] != -1 {
+				c = 0
+				deps[i]["rule "+rules[j].id] = true
+				maps.Copy(deps[i], deps[j])
+			}
+		}
+		m := ruleMatch{ID: r.id, Match: [...]string{matchNever, matchDepends, matchAlways}[c+1]}
 		if m.Match == matchDepends {
-			m.DependsOn = slices.Sorted(maps.Keys(deps))
+			m.DependsOn = slices.Sorted(maps.Keys(deps[i]))
 		}
 		out = append(out, m)
 	}
@@ -276,23 +305,27 @@ func (s *Server) routeFlow(w http.ResponseWriter, r *http.Request, _ *principal)
 			}
 		}
 	}
-	var ids []string
-	var exprs []expr.Node
+	var rules []flowRule
 	for _, x := range cfg.ConfigRules {
-		ids, exprs = append(ids, x.ID), append(exprs, snapshot.Scoped(x.Expression, x.Hosts))
+		rules = append(rules, flowRule{id: x.ID, hosts: x.Hosts, expr: x.Expression})
 	}
-	out.Rules["config"] = matchRules(expr.PhaseConfig, cfg.Global.Lists, k, ids, exprs)
-	ids = nil
+	out.Rules["config"] = matchRules(expr.PhaseConfig, cfg.Global.Lists, k, rules)
+	rules = nil
 	for _, x := range cfg.RateLimitRules {
-		ids = append(ids, x.ID)
+		f := flowRule{id: x.ID, hosts: x.Hosts, expr: x.Expression}
+		for j, o := range cfg.RateLimitRules {
+			if slices.Contains(o.Replaces, x.ID) {
+				f.replacedBy = append(f.replacedBy, j)
+			}
+		}
+		rules = append(rules, f)
 	}
-	exprs = snapshot.ScopedRateLimit(cfg.RateLimitRules)
-	out.Rules["rate_limit"] = matchRules(expr.PhaseRateLimit, cfg.Global.Lists, k, ids, exprs)
-	ids, exprs = nil, nil
+	out.Rules["rate_limit"] = matchRules(expr.PhaseRateLimit, cfg.Global.Lists, k, rules)
+	rules = nil
 	for _, x := range cfg.RequestHeaderRules {
-		ids, exprs = append(ids, x.ID), append(exprs, snapshot.Scoped(x.Expression, x.Hosts))
+		rules = append(rules, flowRule{id: x.ID, hosts: x.Hosts, expr: x.Expression})
 	}
-	out.Rules["request_headers"] = matchRules(expr.PhaseRequestHeaders, cfg.Global.Lists, k, ids, exprs)
+	out.Rules["request_headers"] = matchRules(expr.PhaseRequestHeaders, cfg.Global.Lists, k, rules)
 	return writeJSON(w, http.StatusOK, out)
 }
 

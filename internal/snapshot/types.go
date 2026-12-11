@@ -218,8 +218,8 @@ type RateLimitRule struct {
 	ID string `json:"id"`
 	// Hosts limits the rule to these hosts; empty means every host. Added in schema 16.
 	Hosts []string `json:"hosts,omitempty"`
-	// Replaces names all-host rules that stand down wherever this rule
-	// matches, since matching rate-limit rules all count. Added in schema 16.
+	// Replaces names all-host rules that stand down where this rule matches
+	// and is checked, since matching rate-limit rules all count. Added in schema 16.
 	Replaces     []string  `json:"replaces,omitempty"`
 	Expression   expr.Node `json:"expression"`
 	Algorithm    string    `json:"algorithm"`

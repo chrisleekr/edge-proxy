@@ -414,7 +414,7 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
                 values={rest.replaces}
                 at={at}
                 placeholder="login-per-ip"
-                hint="Rules for every host that stand down wherever this rule matches."
+                hint="Rules for every host that stand down where this rule matches and is checked."
                 onChange={(x) => setRest(setField(rest, 'replaces', x.length ? x : undefined))}
               />
             )}

@@ -2094,10 +2094,6 @@ func HostProblem(h string) string {
 	return ""
 }
 
-func hostIn(hosts []string) expr.Node {
-	return expr.Node{Field: "http.host", Operator: "in", Value: expr.Value{List: hosts, IsList: true}}
-}
-
 // hostScoped runs m only for requests to one of hosts. The host check is a
 // set lookup, not an expression, so it never counts toward the expression's
 // size limits and a long list of hosts can't fail to compile. The edge's
@@ -2121,37 +2117,6 @@ func hostScoped(m expr.Matcher, hosts []string) expr.Matcher {
 // expression true, counting requests. Count rules take no Valkey slot.
 func siteWide(r RateLimitRule) bool {
 	return len(r.Hosts) == 0 && expr.Normalize(r.Expression).IsTrue() && len(r.CountStatuses) == 0
-}
-
-// Scoped is a rule's expression with its host scope, as an expression.
-// Route flow classifies it per route; Compile builds the same logic as
-// closures, and a test checks they agree.
-func Scoped(n expr.Node, hosts []string) expr.Node {
-	if len(hosts) == 0 {
-		return n
-	}
-	return expr.Node{Combinator: "and", Rules: []expr.Node{hostIn(hosts), n}}
-}
-
-// ScopedRateLimit is each rate-limit rule's Scoped expression, less what
-// the rules replacing it match. It shows where a replaced rule may stand
-// down: at run time the edge skips it only where a replacing rule is
-// checked, which a missing key or a full slot cap can prevent.
-func ScopedRateLimit(rs []RateLimitRule) []expr.Node {
-	out := make([]expr.Node, len(rs))
-	for i, r := range rs {
-		out[i] = Scoped(r.Expression, r.Hosts)
-		var reps []expr.Node
-		for _, o := range rs {
-			if slices.Contains(o.Replaces, r.ID) {
-				reps = append(reps, Scoped(o.Expression, o.Hosts))
-			}
-		}
-		if len(reps) > 0 {
-			out[i] = expr.Node{Combinator: "and", Rules: []expr.Node{out[i], {Combinator: "or", Not: true, Rules: reps}}}
-		}
-	}
-	return out
 }
 
 // hostsLast refuses an all-host rule after a host rule. Later rules win in

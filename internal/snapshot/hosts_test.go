@@ -224,18 +224,6 @@ func req(host, method, path string) fakeReq {
 	return fakeReq{str: map[string]string{"http.host": host, "http.request.method": method, "http.request.uri.path": path}}
 }
 
-var hostRequests = func() []fakeReq {
-	var out []fakeReq
-	for _, h := range []string{apiHost, "www.example.com", "a.example.com", "b.example.com", ""} {
-		for _, m := range []string{"GET", "POST"} {
-			for _, p := range []string{"/v1/login", "/v1/orders/1", "/", "/v1/public/x"} {
-				out = append(out, req(h, m, p))
-			}
-		}
-	}
-	return out
-}()
-
 func TestHostRuleMatchesOnlyItsHosts(t *testing.T) {
 	c := validConfig()
 	addHostRules(c)
@@ -287,63 +275,6 @@ func TestReplacedRuleMatcherIsItsOwnScopeAndNeverStandsDown(t *testing.T) {
 	}
 }
 
-// Route flow classifies the Scoped expressions while the edge runs the
-// compiled closures, so they must match the same requests.
-func TestScopedExpressionsAgreeWithCompiledMatchers(t *testing.T) {
-	c := validConfig()
-	addHostRules(c)
-	// A second host rule replacing the same rule, a host rule listing two
-	// hosts, and a replaced rule that is not the login rule.
-	hostLimit(RateLimitRule{Hosts: []string{"a.example.com", "b.example.com"}, Replaces: []string{"login-per-ip", "api-key"}, Expression: mustParse(`http.request.method eq "GET"`)})(c)
-	c.ConfigRules = append(c.ConfigRules, ConfigRule{ID: "two", Hosts: []string{"a.example.com", "b.example.com"}, Expression: mustParse(`starts_with(http.request.uri.path, "/v1/")`), Settings: Settings{CORSPolicy: new("app")}})
-	out, _, errs := Compile(c, testDeployment)
-	if errs != nil {
-		t.Fatal(expr.Issues(errs))
-	}
-	env := func(p expr.Phase) expr.Env {
-		return expr.Env{Phase: p, ViewerAvailable: func(string) bool { return true }}
-	}
-	check := func(kind string, i int, m expr.Matcher, n expr.Node, p expr.Phase) {
-		want, is := expr.Compile(n, env(p))
-		if is != nil {
-			t.Fatalf("%s %d: scoped expression doesn't compile: %v", kind, i, expr.Issues(is))
-		}
-		for _, r := range hostRequests {
-			if got, w := m(r), want(r); got != w {
-				t.Errorf("%s %d on %v: compiled %v, expression %v", kind, i, r.str, got, w)
-			}
-		}
-	}
-	for i, r := range c.ConfigRules {
-		check("config rule", i, out.ConfigRules[i], Scoped(r.Expression, r.Hosts), expr.PhaseConfig)
-	}
-	for i, r := range c.RequestHeaderRules {
-		check("header rule", i, out.HeaderRules[i], Scoped(r.Expression, r.Hosts), expr.PhaseRequestHeaders)
-	}
-	for i, r := range c.RateLimitRules {
-		check("rate-limit rule", i, out.RateLimitRules[i], Scoped(r.Expression, r.Hosts), expr.PhaseRateLimit)
-	}
-	// ScopedRateLimit narrows a replaced rule to where it may stand down: it
-	// matches nothing the compiled rule does not, and equals it when no rule
-	// replaces the rule.
-	for i, n := range ScopedRateLimit(c.RateLimitRules) {
-		want, is := expr.Compile(n, env(expr.PhaseRateLimit))
-		if is != nil {
-			t.Fatalf("rate-limit rule %d: ScopedRateLimit doesn't compile: %v", i, expr.Issues(is))
-		}
-		replaced := slices.ContainsFunc(c.RateLimitRules, func(o RateLimitRule) bool { return slices.Contains(o.Replaces, c.RateLimitRules[i].ID) })
-		for _, r := range hostRequests {
-			got, scoped := out.RateLimitRules[i](r), want(r)
-			if scoped && !got || !replaced && got != scoped {
-				t.Errorf("rate-limit rule %d on %v: compiled %v, ScopedRateLimit %v, replaced %v", i, r.str, got, scoped, replaced)
-			}
-		}
-	}
-	if !strings.Contains(expr.Render(Scoped(c.ConfigRules[0].Expression, nil)), "starts_with") {
-		t.Fatal("a rule without hosts keeps its own expression")
-	}
-}
-
 // A bad expression on either side of a replacement is reported at that rule
 // and does not panic while the replacement is built.
 func TestInvalidExpressionOnAReplacementIsReportedAtItsRule(t *testing.T) {
@@ -377,7 +308,7 @@ func TestHundredLongHostsCompileAndMatchOnlyThoseHosts(t *testing.T) {
 	for i := range 100 {
 		hosts = append(hosts, fmt.Sprintf("tenant-%03d.%s.example.com", i, strings.Repeat("a", 40)))
 	}
-	if n := len(expr.Render(hostIn(hosts))); n <= expr.MaxTextLen {
+	if n := len(expr.Render(expr.Node{Field: "http.host", Operator: "in", Value: expr.Value{List: hosts, IsList: true}})); n <= expr.MaxTextLen {
 		t.Fatalf("hosts render to %d characters, want over %d", n, expr.MaxTextLen)
 	}
 	c := validConfig()

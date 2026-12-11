@@ -65,8 +65,10 @@ func TestRebaseKeepsHostRulesLast(t *testing.T) {
 	}
 }
 
-// A host rule is never on another host's route, and the shared rule it
-// replaces stands down on its host's route only.
+// A host rule is never on another host's route. A shared rule it replaces
+// depends on it on its host's route, since the edge can still check the
+// shared rule there when the host rule's key is missing, and applies as
+// usual on other hosts.
 func TestRouteFlowScopesHostRules(t *testing.T) {
 	h, pub := published(t)
 	status(t, h.shipper().post(access("GET", "api.example.com", "/users/7"), access("GET", "www.example.com", "/users/7")), http.StatusAccepted)
@@ -75,16 +77,18 @@ func TestRouteFlowScopesHostRules(t *testing.T) {
 	www := find(l, "GET", "www.example.com", "/users/{id}").ID
 	c := testConfig()
 	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "api-body", Hosts: []string{"api.example.com"}, Expression: mustParse(`true`), Settings: snapshot.Settings{BodyLimit: new(int64(512))}})
-	own := hostLimit("login-api", "api.example.com", "login")
+	users := c.RateLimitRules[0]
+	users.ID, users.Expression = "users", mustParse(`starts_with(http.request.uri.path, "/users/")`)
+	own := hostLimit("login-api", "api.example.com", "login", "users")
 	own.Expression = mustParse(`http.request.method eq "GET"`)
-	c.RateLimitRules = append(c.RateLimitRules, own)
+	c.RateLimitRules = append(c.RateLimitRules, users, own)
 	status(t, pub.save(pub.revision(), c, adminTest), 200)
-	want := func(route int64, rule string, phase, match string) {
+	want := func(route int64, rule string, phase, match string, dependsOn ...string) {
 		t.Helper()
 		f := decode[flowView](t, pub.do("GET", fmt.Sprintf("/api/observed-routes/%d/flow?version=draft", route), nil))
 		i := slices.IndexFunc(f.Rules[phase], func(m ruleMatch) bool { return m.ID == rule })
-		if i < 0 || f.Rules[phase][i].Match != match {
-			t.Fatalf("route %d %s = %+v, want %s", route, rule, f.Rules[phase], match)
+		if i < 0 || f.Rules[phase][i].Match != match || !slices.Equal(f.Rules[phase][i].DependsOn, dependsOn) {
+			t.Fatalf("route %d %s = %+v, want %s %v", route, rule, f.Rules[phase], match, dependsOn)
 		}
 	}
 	want(api, "api-body", "config", matchAlways)
@@ -93,6 +97,30 @@ func TestRouteFlowScopesHostRules(t *testing.T) {
 	want(www, "login-api", "rate_limit", matchNever)
 	want(api, "login", "rate_limit", matchNever)
 	want(www, "login", "rate_limit", matchNever)
+	want(api, "users", "rate_limit", matchDepends, "rule login-api")
+	want(www, "users", "rate_limit", matchAlways)
+}
+
+// Hosts are checked apart from the expression, so a list longer than the
+// expression text limit still gives each route its host's answer.
+func TestRouteFlowScopesALongHostList(t *testing.T) {
+	h, pub := published(t)
+	hosts := []string{"api.example.com"}
+	for i := range 99 {
+		hosts = append(hosts, fmt.Sprintf("tenant-%03d.%s.example.com", i, strings.Repeat("a", 40)))
+	}
+	status(t, h.shipper().post(access("GET", "api.example.com", "/users/7"), access("GET", "www.example.com", "/users/7")), http.StatusAccepted)
+	l := h.routes(pub)
+	c := testConfig()
+	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "tenants", Hosts: hosts, Expression: mustParse(`true`), Settings: snapshot.Settings{BodyLimit: new(int64(512))}})
+	status(t, pub.save(pub.revision(), c, adminTest), 200)
+	for host, match := range map[string]string{"api.example.com": matchAlways, "www.example.com": matchNever} {
+		f := decode[flowView](t, pub.do("GET", fmt.Sprintf("/api/observed-routes/%d/flow?version=draft", find(l, "GET", host, "/users/{id}").ID), nil))
+		i := slices.IndexFunc(f.Rules["config"], func(m ruleMatch) bool { return m.ID == "tenants" })
+		if i < 0 || f.Rules["config"][i].Match != match {
+			t.Errorf("%s: %+v, want %s", host, f.Rules["config"], match)
+		}
+	}
 }
 
 // The condition for a new rule leaves the host to the rule's hosts field.

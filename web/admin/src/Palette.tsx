@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { api, useCan } from './api';
 import { useOptionalDraft } from './draft';
-import { hostsOf, phases, rulesOf } from './phases';
+import { canBeRuleHost, hostsOf, phases, rulesOf } from './phases';
 import { allowed, nav } from './nav';
 import { navigate } from './router';
 import { Modal } from './ui';
@@ -53,7 +53,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
           ...ruleHosts.map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
           // Hosts seen in traffic, past the few the menu lists.
           ...[...new Set((routes.data?.routes ?? []).map((r) => r.host))]
-            .filter((h) => h !== '*' && !ruleHosts.includes(h))
+            .filter((h) => canBeRuleHost(h) && !ruleHosts.includes(h))
             .map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
         ]
       : []),

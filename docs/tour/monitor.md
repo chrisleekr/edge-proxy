@@ -292,7 +292,7 @@ Open a route for its figures:
 **What happens to this traffic** takes a request like the route's, with each placeholder filled in, and walks it through the edge's steps in the order the edge runs them, using the same simulation as **Tests and simulate**.
 
 - Above it, pick the policy to walk: **Live policy**, **Canary** (only while a canary runs), or **Saved draft**, which shows what a change will do to this route before you publish it.
-- Each rule in a step is marked **Always**, **Never** (hidden until you ask), or **Depends on** what decides it, such as `Header x-beta` or the client's country.
+- Each rule in a step is marked **Always**, **Never** (hidden until you ask), or **Depends on** what decides it, such as `Header x-beta` or the client's country. A shared rate limit that a host rule replaces depends on that rule on the host's routes, since it still limits a request the host rule doesn't check.
 - Lines starting **Logged:** say what the logs show happened.
 - In the **Access rules** and **Rate limits** steps, each log-only rule also shows how many requests it logged instead of blocked or limited.
 - The **Block** step names the access rule whose block setting applies to the sample. When it answers 403, the flow ends there.
@@ -302,7 +302,7 @@ Open a route for its figures:
 
 Actions on a route:
 
-- **Add rule for this route** opens a new access, rate limit or header rule whose **Hosts** is the route's host and whose condition matches its method and path. A path with a placeholder becomes a `wildcard` condition, and its `*` also matches deeper paths, so narrow it if the rule should match this route only.
+- **Add rule for this route** opens a new access, rate limit or header rule whose **Hosts** is the route's host and whose condition matches its method and path. For an IPv6 host, which can't be a **Hosts** entry, **Hosts** stays empty and the condition matches `http.host` too. A path with a placeholder becomes a `wildcard` condition, and its `*` also matches deeper paths, so narrow it if the rule should match this route only.
 - **Investigate**, with `autopilot.manage`, asks the [autopilot](../use/autopilot.md#reading-a-case) about the route and opens the case.
 - **Delete** deletes one route and its history.
 - Deleting and grouping routes need the publisher or admin role, and each is recorded in the audit log.
