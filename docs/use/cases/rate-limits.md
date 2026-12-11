@@ -150,7 +150,7 @@ Then:
 
 **Watch out**
 
-- `replaces` takes the shared rule out only where the host rule matches. A shared rule that also covered other paths would still limit them on this host.
+- `replaces` takes the shared rule out only where the host rule matches and is checked. A shared rule that also covered other paths would still limit them on this host, and it still limits a request the host rule doesn't check.
 - Both rules key on `ip`, so each client IP has a separate counter under each rule.
 - A rule with `replaces` needs `hosts` and can't have `expires_at`. See [Rules for one host](../policy.md#rules-for-one-host).
 - Edit the `hosts` and `replaces` lists under **Applies to** in the rule editor.

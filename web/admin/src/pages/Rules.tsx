@@ -312,7 +312,7 @@ export function Rules() {
         // rule, because it changes only the requests that rule matches.
         const override = (x: Rule) =>
           (key === 'rate_limit_rules'
-            ? group.filter((h) => h.replaces?.includes(x.id)).map((h) => `replaced by ${h.id} where it matches`)
+            ? group.filter((h) => h.replaces?.includes(x.id)).map((h) => `replaced by ${h.id} where it matches and is checked`)
             : key === 'config_rules'
               ? group.flatMap((h) => {
                   const keys = Object.keys(x.settings ?? {}).filter((k) => h.settings && k in h.settings);

@@ -1688,7 +1688,7 @@ test('a host rule that replaces a shared rate limit marks it, and renaming or de
   await expect(page.getByRole('alert').filter({ hasText: "so it can't replace one" })).toHaveCount(0);
   await applyRule();
   await expect(page).toHaveURL(/\/rules\?host=api\.example\.com$/);
-  await expect(phaseList('Rate limit rules for every host')).toContainText('replaced by api-login where it matches');
+  await expect(phaseList('Rate limit rules for every host')).toContainText('replaced by api-login where it matches and is checked');
 
   // Renaming the shared rule rewrites the reference, and the check accepts the draft.
   await phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login', exact: true }).click();
@@ -1696,7 +1696,7 @@ test('a host rule that replaces a shared rate limit marks it, and renaming or de
   await applyRule();
   await hostLink().click();
   await expect(phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login-2', exact: true })).toBeVisible();
-  await expect(phaseList('Rate limit rules for every host')).toContainText('replaced by api-login where it matches');
+  await expect(phaseList('Rate limit rules for every host')).toContainText('replaced by api-login where it matches and is checked');
 
   // Deleting it strips the reference instead of leaving one the save would refuse.
   await phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login-2', exact: true }).click();

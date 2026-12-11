@@ -28,7 +28,7 @@ Under **Rules**, the menu lists **All hosts**, then the hosts some rule names, f
 - **All hosts** shows only the rules that apply to every host. Under each phase, a line links to every host that has rules in it, with how many.
 - **Other host**, on **All hosts** for roles that can edit, opens a host the menu doesn't list, such as one with no traffic yet. Nothing changes until you save a rule with that host.
 - A host's page shows each phase in two parts. First the rules for every host, muted, under the note that their counts cover every host, then **For** the host, the host's own rules, which you can reorder.
-- A muted rate limit rule reads **replaced by** the host rule that lists it in `replaces`, **where it matches**: it still counts the requests that rule doesn't match. A muted access rule names each setting, such as `block`, that a host rule **also sets**, and that rule, which wins only on the requests it matches.
+- A muted rate limit rule reads **replaced by** the host rule that lists it in `replaces`, **where it matches and is checked**: it still counts the requests that rule doesn't match or doesn't check. A muted access rule names each setting, such as `block`, that a host rule **also sets**, and that rule, which wins only on the requests it matches.
 - A rule on several hosts reads **also on** the others in each host's page.
 - **Add access rule** and the other add buttons on a host's page start the new rule with that host.
 - Dragging reorders only the rules shown in that part. In the access and header phases the host's rules always stay after the rules for every host.
