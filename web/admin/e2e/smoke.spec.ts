@@ -1679,8 +1679,10 @@ test('a host rule that replaces a shared rate limit marks it, and renaming or de
   await page.getByLabel('Rule ID').fill('api-login');
   await page.getByRole('button', { name: '+ Add a replaced rule' }).click();
   await page.getByLabel('Replaced rule 1', { exact: true }).fill('shared-login');
-  // A new rule only logs, so replacing a blocking rule with it is warned about.
-  await expect(page.getByRole('status').filter({ hasText: 'which blocks, with a rule that only logs' })).toBeVisible();
+  // A new rule only logs, and a rule that only logs can't replace one that blocks.
+  await expect(page.getByRole('alert').filter({ hasText: "so it can't replace one" }).first()).toBeVisible();
+  await page.getByLabel('Over the limit').selectOption('block');
+  await expect(page.getByRole('alert').filter({ hasText: "so it can't replace one" })).toHaveCount(0);
   await applyRule();
   await expect(page).toHaveURL(/\/rules\?host=api\.example\.com$/);
   await expect(phaseList('Rate limit rules for every host')).toContainText('replaced by api-login where it matches');

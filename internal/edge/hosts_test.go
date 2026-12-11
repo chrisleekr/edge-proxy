@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/chrisleekr/edge-proxy/internal/snapshot"
@@ -89,5 +90,102 @@ func TestHostRateLimitRuleReplacesTheSharedRuleOnItsLogin(t *testing.T) {
 	}
 	if s := h.ruleStats(0); s.limited.Load() != 2 {
 		t.Fatalf("shared rule limited %d requests, want the 2 from GET and the other host", s.limited.Load())
+	}
+}
+
+// A replaced rule stands down only where a replacing rule was checked. A
+// client chooses what its request carries, so a replacing rule that can't be
+// checked for this request must leave the replaced rule limiting.
+func TestReplacedRuleLimitsWhenTheReplacingRuleIsNotChecked(t *testing.T) {
+	cases := []struct {
+		name string
+		// configure turns the host rule into the shape under test.
+		configure func(r *snapshot.RateLimitRule)
+		patch     func(r map[string]any)
+		target    string
+	}{
+		{"key part missing with on_missing_key skip", func(r *snapshot.RateLimitRule) {
+			r.Key, r.OnMissingKey = []string{"ip", "header:X-Tenant"}, "skip"
+		}, nil, "/login"},
+		{"distinct rule on a request without the counted value", func(r *snapshot.RateLimitRule) {
+			r.OnMissingKey = "skip"
+		}, func(r map[string]any) { r["algorithm"], r["distinct_of"] = "distinct", "query:id" },
+			"/login"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := valkeyHarness(t, nil)
+			c := testConfig(1)
+			shared, own := uniq("login"), uniq("api-login")
+			c.RateLimitRules = []snapshot.RateLimitRule{
+				rlRule(shared, `starts_with(http.request.uri.path, "/login")`, "sliding_window", 2, "ip"),
+				rlRule(own, `starts_with(http.request.uri.path, "/login")`, "sliding_window", 5, "ip"),
+			}
+			c.RateLimitRules[1].Hosts, c.RateLimitRules[1].Replaces = []string{"api.example.com"}, []string{shared}
+			tc.configure(&c.RateLimitRules[1])
+			h.loadJSON(envelope(c), func(env map[string]any) {
+				if tc.patch != nil {
+					tc.patch(ruleJSON(activeJSON(env), "rate_limit_rules", 1))
+				}
+			})
+			if got := h.statuses(3, "GET", tc.target); !eqInts(got, 200, 200, 429) {
+				t.Fatalf("request the replacing rule can't check: %v, want the shared limit of 2", got)
+			}
+		})
+	}
+	t.Run("key part present keeps the replacement", func(t *testing.T) {
+		h := valkeyHarness(t, nil)
+		c := testConfig(1)
+		shared, own := uniq("login"), uniq("api-login")
+		c.RateLimitRules = []snapshot.RateLimitRule{
+			rlRule(shared, `starts_with(http.request.uri.path, "/login")`, "sliding_window", 2, "ip"),
+			rlRule(own, `starts_with(http.request.uri.path, "/login")`, "sliding_window", 5, "ip", "header:X-Tenant"),
+		}
+		c.RateLimitRules[1].Hosts, c.RateLimitRules[1].Replaces, c.RateLimitRules[1].OnMissingKey = []string{"api.example.com"}, []string{shared}, "skip"
+		h.load(envelope(c))
+		if got := h.statuses(6, "GET", "/login", "X-Tenant", "acme"); !eqInts(got, 200, 200, 200, 200, 200, 429) {
+			t.Fatalf("with the key part: %v, want the host limit of 5", got)
+		}
+	})
+}
+
+// Clients choose which rules match, so five matching rules stored before the
+// replacing rule must not push it past the slot cap: it is checked first, and
+// the replaced rule stands down.
+func TestReplacingRuleIsCheckedBeforeOtherMatchingRules(t *testing.T) {
+	h := valkeyHarness(t, nil)
+	c := testConfig(1)
+	shared, own := uniq("login"), uniq("api-login")
+	c.RateLimitRules = []snapshot.RateLimitRule{rlRule(shared, `starts_with(http.request.uri.path, "/login")`, "sliding_window", 2, "ip")}
+	for i := range 5 {
+		c.RateLimitRules = append(c.RateLimitRules, rlRule(uniq("filler"+strconv.Itoa(i)), `starts_with(http.request.uri.path, "/login")`, "sliding_window", 1000, "ip"))
+	}
+	host := rlRule(own, `starts_with(http.request.uri.path, "/login")`, "sliding_window", 5, "ip")
+	host.Hosts, host.Replaces = []string{"api.example.com"}, []string{shared}
+	c.RateLimitRules = append(c.RateLimitRules, host)
+	h.load(envelope(c))
+	if got := h.statuses(6, "GET", "/login"); !eqInts(got, 200, 200, 200, 200, 200, 429) {
+		t.Fatalf("host with five rules stored before its own: %v, want the host limit of 5", got)
+	}
+}
+
+// Two host rules replacing the same shared rule each make it stand down on
+// their own host, and the shared rule keeps limiting every other host.
+func TestTwoHostRulesReplacingTheSameRuleEachMakeItStandDown(t *testing.T) {
+	h := valkeyHarness(t, nil)
+	c := testConfig(1)
+	shared := uniq("login")
+	c.RateLimitRules = []snapshot.RateLimitRule{
+		rlRule(shared, `starts_with(http.request.uri.path, "/login")`, "sliding_window", 2, "ip"),
+		rlRule(uniq("a-login"), `starts_with(http.request.uri.path, "/login")`, "sliding_window", 4, "ip"),
+		rlRule(uniq("b-login"), `starts_with(http.request.uri.path, "/login")`, "sliding_window", 4, "ip"),
+	}
+	c.RateLimitRules[1].Hosts, c.RateLimitRules[1].Replaces = []string{"a.example.com"}, []string{shared}
+	c.RateLimitRules[2].Hosts, c.RateLimitRules[2].Replaces = []string{"b.example.com"}, []string{shared}
+	h.load(envelope(c))
+	for host, want := range map[string][]int{"a.example.com": {200, 200, 200, 200, 429}, "b.example.com": {200, 200, 200, 200, 429}, "c.example.com": {200, 200, 429}} {
+		if got := h.statuses(len(want), "GET", "/login", "Host", host); !eqInts(got, want...) {
+			t.Errorf("%s: %v, want %v", host, got, want)
+		}
 	}
 }

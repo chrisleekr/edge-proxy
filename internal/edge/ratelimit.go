@@ -137,11 +137,15 @@ const maxMatchedRateLimit = 5
 
 // planChecks picks the rules step 8 checks, with their keys: every
 // site-wide rule, then other matching rules in order, blocking rules before
-// shadow ones, up to the cap. Count rules have a cap of their own. Clients
-// can choose which rules match, so a rule that can't block never takes a
-// slot from one that can: shadow rules come last, and a rule skipped for a
-// missing key takes no slot. An expired rule takes none either. reject is
-// set when a rule with on_missing_key: reject lacks a key part.
+// shadow ones, up to the cap. Count rules have a cap of their own. A rule
+// that replaces others comes first in its group, so a client can't push it
+// past the cap, and a replaced rule stands down only when a replacing rule
+// was checked: a replacing rule skipped for a missing key or capped leaves
+// the replaced rule limiting. Clients can choose which rules match, so a
+// rule that can't block never takes a slot from one that can: shadow rules
+// come last, and a rule skipped for a missing key takes no slot. An expired
+// rule takes none either. reject is set when a rule with on_missing_key:
+// reject lacks a key part.
 func (st *reqState) planChecks(v *version, out []rlCheck) (checks []rlCheck, capped, reject bool) {
 	checks = out
 	now := st.start.UnixMilli()
@@ -160,6 +164,9 @@ func (st *reqState) planChecks(v *version, out []rlCheck) (checks []rlCheck, cap
 	var n, nCount int
 	for _, i := range v.order {
 		if !v.c.RateLimitRules[i](&st.fields) || v.expired(i, now) {
+			continue
+		}
+		if replacedBy(v.rules[i].ReplacedBy, checks) {
 			continue
 		}
 		slots, limit := &n, maxMatchedRateLimit
@@ -186,15 +193,36 @@ func (st *reqState) planChecks(v *version, out []rlCheck) (checks []rlCheck, cap
 	return checks, capped, false
 }
 
+// replacedBy reports whether a check of one of the rules at idx is planned.
+func replacedBy(idx []int, checks []rlCheck) bool {
+	for _, i := range idx {
+		for k := range checks {
+			if checks[k].idx == i {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // rlOrder is the order planChecks evaluates the non-site-wide rules in:
-// blocking rules first, then shadow ones, each in rule order.
+// blocking rules first, then shadow ones. Within each, rules that replace
+// others come first, then the rest, each in rule order.
 func rlOrder(rules []ratelimit.Rule, siteWide []int) []int {
+	replacing := make([]bool, len(rules))
+	for _, r := range rules {
+		for _, j := range r.ReplacedBy {
+			replacing[j] = true
+		}
+	}
 	order := make([]int, 0, len(rules))
 	for _, shadow := range [2]bool{false, true} {
-		for i := range rules {
-			// SiteWide comes from the normalized expression; the raw one may wrap true.
-			if rules[i].Shadow == shadow && !slices.Contains(siteWide, i) {
-				order = append(order, i)
+		for _, rep := range [2]bool{true, false} {
+			for i := range rules {
+				// SiteWide comes from the normalized expression; the raw one may wrap true.
+				if rules[i].Shadow == shadow && replacing[i] == rep && !slices.Contains(siteWide, i) {
+					order = append(order, i)
+				}
 			}
 		}
 	}

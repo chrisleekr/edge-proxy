@@ -1103,7 +1103,7 @@ func (v *validator) configRules() {
 		v.ruleHostsOK(p, r.Hosts, r.Expression)
 		v.out.ConfigRules[i] = v.expression(p, r.Expression, expr.PhaseConfig)
 		if len(r.Hosts) > 0 {
-			v.out.ConfigRules[i] = hostScoped(v.out.ConfigRules[i], r.Hosts, expr.PhaseConfig)
+			v.out.ConfigRules[i] = hostScoped(v.out.ConfigRules[i], r.Hosts)
 		}
 		v.settings(p+".settings", r.Settings)
 		// The edge resolves body_limit by evaluating the rules that set it
@@ -1378,7 +1378,7 @@ func (v *validator) rateLimitRules() {
 		v.ruleHostsOK(p, r.Hosts, r.Expression)
 		v.out.RateLimitRules[i] = v.expression(p, r.Expression, expr.PhaseRateLimit)
 		if len(r.Hosts) > 0 {
-			v.out.RateLimitRules[i] = hostScoped(v.out.RateLimitRules[i], r.Hosts, expr.PhaseRateLimit)
+			v.out.RateLimitRules[i] = hostScoped(v.out.RateLimitRules[i], r.Hosts)
 		}
 		v.spoofableExclusion(p, r.Expression)
 		if !slices.Contains(Algorithms, r.Algorithm) {
@@ -1412,20 +1412,6 @@ func (v *validator) rateLimitRules() {
 		}
 		if !slices.Contains(FailModes, r.FailMode) {
 			v.err(p+".fail_mode", "must be %s", orList(FailModes))
-		}
-	}
-	// A replaced rule stands down wherever a rule replacing it matches.
-	// Replacing rules are host rules and can't be replaced themselves, so
-	// reps holds only unwrapped matchers.
-	for i, r := range rs {
-		var reps []expr.Matcher
-		for j, o := range rs {
-			if slices.Contains(o.Replaces, r.ID) {
-				reps = append(reps, v.out.RateLimitRules[j])
-			}
-		}
-		if len(reps) > 0 {
-			v.out.RateLimitRules[i] = unlessAny(v.out.RateLimitRules[i], reps)
 		}
 	}
 }
@@ -1499,7 +1485,7 @@ func (v *validator) headerRules() {
 		v.ruleHostsOK(p, r.Hosts, r.Expression)
 		v.out.HeaderRules[i] = v.expression(p, r.Expression, expr.PhaseRequestHeaders)
 		if len(r.Hosts) > 0 {
-			v.out.HeaderRules[i] = hostScoped(v.out.HeaderRules[i], r.Hosts, expr.PhaseRequestHeaders)
+			v.out.HeaderRules[i] = hostScoped(v.out.HeaderRules[i], r.Hosts)
 		}
 		if len(r.Ops) < 1 || len(r.Ops) > MaxListLen {
 			v.err(p+".ops", "needs 1 to %d operations", MaxListLen)
@@ -2088,10 +2074,10 @@ func usesHosts(c *Config) bool {
 		slices.ContainsFunc(c.RequestHeaderRules, func(r HeaderRule) bool { return len(r.Hosts) > 0 })
 }
 
-// hostProblem checks a hosts entry against the form the edge matches: Host
+// HostProblem checks a hosts entry against the form the edge matches: Host
 // lowercased, without port, brackets or trailing dot. IPv6 literals are not
 // supported.
-func hostProblem(h string) string {
+func HostProblem(h string) string {
 	switch {
 	case h == "" || len(h) > 253:
 		return "must be a host name of 1 to 253 characters"
@@ -2112,38 +2098,22 @@ func hostIn(hosts []string) expr.Node {
 	return expr.Node{Field: "http.host", Operator: "in", Value: expr.Value{List: hosts, IsList: true}}
 }
 
-// hostScoped runs m only for requests to one of hosts. The host check is
-// compiled apart from the rule's expression so it never counts toward the
-// expression's size limits.
-func hostScoped(m expr.Matcher, hosts []string, phase expr.Phase) expr.Matcher {
-	h, _ := expr.Compile(hostIn(hosts), expr.Env{Phase: phase})
-	// Invalid hosts are already reported by hostProblem.
-	if m == nil || h == nil {
-		return nil
-	}
-	return func(r expr.Request) bool { return h(r) && m(r) }
-}
-
-// unlessAny matches what m matches and no rule replacing it matches.
-func unlessAny(m expr.Matcher, reps []expr.Matcher) expr.Matcher {
-	for _, x := range reps {
-		if x == nil {
-			return nil
-		}
-	}
+// hostScoped runs m only for requests to one of hosts. The host check is a
+// set lookup, not an expression, so it never counts toward the expression's
+// size limits and a long list of hosts can't fail to compile. The edge's
+// http.host is lowercased without port, and HostProblem keeps entries in
+// that form.
+func hostScoped(m expr.Matcher, hosts []string) expr.Matcher {
 	if m == nil {
 		return nil
 	}
+	set := make(map[string]struct{}, len(hosts))
+	for _, h := range hosts {
+		set[h] = struct{}{}
+	}
 	return func(r expr.Request) bool {
-		if !m(r) {
-			return false
-		}
-		for _, x := range reps {
-			if x(r) {
-				return false
-			}
-		}
-		return true
+		_, ok := set[r.String("http.host")]
+		return ok && m(r)
 	}
 }
 
@@ -2164,7 +2134,9 @@ func Scoped(n expr.Node, hosts []string) expr.Node {
 }
 
 // ScopedRateLimit is each rate-limit rule's Scoped expression, less what
-// the rules replacing it match.
+// the rules replacing it match. It shows where a replaced rule may stand
+// down: at run time the edge skips it only where a replacing rule is
+// checked, which a missing key or a full slot cap can prevent.
 func ScopedRateLimit(rs []RateLimitRule) []expr.Node {
 	out := make([]expr.Node, len(rs))
 	for i, r := range rs {
@@ -2206,7 +2178,7 @@ func ruleHosts[R any](rs []R, hosts func(R) []string) [][]string {
 // ruleHostsOK checks a rule's hosts, and refuses a top-level http.host
 // condition naming none of them, since the rule could then never match.
 func (v *validator) ruleHostsOK(p string, hosts []string, n expr.Node) {
-	v.list(p+".hosts", hosts, caseSensitive, hostProblem)
+	v.list(p+".hosts", hosts, caseSensitive, HostProblem)
 	if len(hosts) == 0 {
 		return
 	}
@@ -2254,7 +2226,7 @@ func (v *validator) replaces(rs []RateLimitRule) {
 			case siteWide(t):
 				return "names a rule matching all requests, the per-IP ceiling every host keeps"
 			case t.Action == "block" && r.Action == "log":
-				v.warn(p, "replaces %s, which blocks, with a rule that only logs; matching requests to these hosts are no longer limited", id)
+				return "names a rule that blocks; a rule that only logs is checked after blocking rules, so it can't replace one"
 			}
 			return ""
 		})

@@ -93,6 +93,7 @@ func TestCompileRejectsHosts(t *testing.T) {
 			c.RateLimitRules[5].ID, c.RateLimitRules[5].Hosts, c.RateLimitRules[5].Replaces = "other", []string{"b.example.com"}, []string{"host-login"}
 		}, nil, "rate_limit_rules[5].replaces[0]", "names a host rule"},
 		{"replaces the site-wide rule", hostLimit(RateLimitRule{Hosts: []string{apiHost}, Replaces: []string{"site-per-ip"}}), nil, "rate_limit_rules[4].replaces[0]", "per-IP ceiling"},
+		{"a log rule replaces a blocking rule", hostLimit(RateLimitRule{Hosts: []string{apiHost}, Replaces: []string{"login-per-ip"}, Action: "log"}), nil, "rate_limit_rules[4].replaces[0]", "only logs is checked after blocking rules"},
 		{"the same replaced rule twice", hostLimit(RateLimitRule{Hosts: []string{apiHost}, Replaces: []string{"login-per-ip", "login-per-ip"}}), nil, "rate_limit_rules[4].replaces[1]", "duplicate"},
 	})
 }
@@ -143,23 +144,6 @@ func TestHostRuleWithInvalidExpressionReportsOnlyTheExpression(t *testing.T) {
 	_, _, errs := Compile(c, testDeployment)
 	if !hasIssueAt(errs, "config_rules[3].expression", "") || hasIssueAt(errs, "config_rules[3].hosts", "") {
 		t.Fatalf("want an expression error and no host error; got %v", expr.Issues(errs))
-	}
-}
-
-func TestReplacingABlockingRuleWithALogRuleWarns(t *testing.T) {
-	c := validConfig()
-	hostLimit(RateLimitRule{Hosts: []string{apiHost}, Replaces: []string{"login-per-ip"}, Action: "log"})(c)
-	out, warns, errs := Compile(c, testDeployment)
-	if errs != nil || out == nil {
-		t.Fatal(expr.Issues(errs))
-	}
-	if !hasIssueAt(warns, "rate_limit_rules[4].replaces", "which blocks, with a rule that only logs") {
-		t.Fatalf("no warning; got %v", expr.Issues(warns))
-	}
-	c = validConfig()
-	hostLimit(RateLimitRule{Hosts: []string{apiHost}, Replaces: []string{"login-per-ip"}})(c)
-	if _, warns, _ := Compile(c, testDeployment); warns != nil {
-		t.Fatalf("replacing a block with a block warned: %v", expr.Issues(warns))
 	}
 }
 
@@ -270,7 +254,7 @@ func TestHostRuleMatchesOnlyItsHosts(t *testing.T) {
 	}
 }
 
-func TestReplacedRuleStandsDownOnlyWhereTheReplacingRuleMatches(t *testing.T) {
+func TestReplacedRuleMatcherIsItsOwnScopeAndNeverStandsDown(t *testing.T) {
 	c := validConfig()
 	addHostRules(c)
 	c.RateLimitRules[1].Expression = mustParse(`starts_with(http.request.uri.path, "/v1/login")`)
@@ -278,12 +262,14 @@ func TestReplacedRuleStandsDownOnlyWhereTheReplacingRuleMatches(t *testing.T) {
 	if errs != nil {
 		t.Fatal(expr.Issues(errs))
 	}
+	// Standing down is the edge's decision, made only where a replacing rule
+	// is checked, so the compiled matcher of the replaced rule ignores it.
 	cases := []struct {
 		name                   string
 		r                      fakeReq
 		sharedLogin, hostLogin bool
 	}{
-		{"POST login on the host", req(apiHost, "POST", "/v1/login"), false, true},
+		{"POST login on the host", req(apiHost, "POST", "/v1/login"), true, true},
 		{"GET login on the host", req(apiHost, "GET", "/v1/login"), true, false},
 		{"POST login on another host", req("www.example.com", "POST", "/v1/login"), true, false},
 		{"POST login with no Host", req("", "POST", "/v1/login"), true, false},
@@ -298,23 +284,6 @@ func TestReplacedRuleStandsDownOnlyWhereTheReplacingRuleMatches(t *testing.T) {
 				t.Errorf("host login rule: %v, want %v", got, tc.hostLogin)
 			}
 		})
-	}
-}
-
-func TestTwoHostRulesReplacingTheSameRuleEachMakeItStandDown(t *testing.T) {
-	c := validConfig()
-	hostLimit(RateLimitRule{Hosts: []string{"a.example.com"}, Replaces: []string{"login-per-ip"}})(c)
-	c.RateLimitRules = append(c.RateLimitRules, c.RateLimitRules[4])
-	c.RateLimitRules[5].ID, c.RateLimitRules[5].Hosts = "host-login-b", []string{"b.example.com"}
-	out, _, errs := Compile(c, testDeployment)
-	if errs != nil {
-		t.Fatal(expr.Issues(errs))
-	}
-	login := func(h string) fakeReq { return req(h, "POST", "/v1/login") }
-	for h, want := range map[string]bool{"a.example.com": false, "b.example.com": false, "c.example.com": true} {
-		if got := out.RateLimitRules[1](login(h)); got != want {
-			t.Errorf("shared login rule on %s: %v, want %v", h, got, want)
-		}
 	}
 }
 
@@ -351,8 +320,24 @@ func TestScopedExpressionsAgreeWithCompiledMatchers(t *testing.T) {
 	for i, r := range c.RequestHeaderRules {
 		check("header rule", i, out.HeaderRules[i], Scoped(r.Expression, r.Hosts), expr.PhaseRequestHeaders)
 	}
+	for i, r := range c.RateLimitRules {
+		check("rate-limit rule", i, out.RateLimitRules[i], Scoped(r.Expression, r.Hosts), expr.PhaseRateLimit)
+	}
+	// ScopedRateLimit narrows a replaced rule to where it may stand down: it
+	// matches nothing the compiled rule does not, and equals it when no rule
+	// replaces the rule.
 	for i, n := range ScopedRateLimit(c.RateLimitRules) {
-		check("rate-limit rule", i, out.RateLimitRules[i], n, expr.PhaseRateLimit)
+		want, is := expr.Compile(n, env(expr.PhaseRateLimit))
+		if is != nil {
+			t.Fatalf("rate-limit rule %d: ScopedRateLimit doesn't compile: %v", i, expr.Issues(is))
+		}
+		replaced := slices.ContainsFunc(c.RateLimitRules, func(o RateLimitRule) bool { return slices.Contains(o.Replaces, c.RateLimitRules[i].ID) })
+		for _, r := range hostRequests {
+			got, scoped := out.RateLimitRules[i](r), want(r)
+			if scoped && !got || !replaced && got != scoped {
+				t.Errorf("rate-limit rule %d on %v: compiled %v, ScopedRateLimit %v, replaced %v", i, r.str, got, scoped, replaced)
+			}
+		}
 	}
 	if !strings.Contains(expr.Render(Scoped(c.ConfigRules[0].Expression, nil)), "starts_with") {
 		t.Fatal("a rule without hosts keeps its own expression")
@@ -381,5 +366,37 @@ func TestInvalidExpressionOnAReplacementIsReportedAtItsRule(t *testing.T) {
 				t.Fatalf("want an error at %s; got %v", tc.path, expr.Issues(errs))
 			}
 		})
+	}
+}
+
+// 100 long hosts render to more than the expression text limit, but a host
+// list is a set lookup, so every rule kind still compiles and matches
+// exactly those hosts.
+func TestHundredLongHostsCompileAndMatchOnlyThoseHosts(t *testing.T) {
+	var hosts []string
+	for i := range 100 {
+		hosts = append(hosts, fmt.Sprintf("tenant-%03d.%s.example.com", i, strings.Repeat("a", 40)))
+	}
+	if n := len(expr.Render(hostIn(hosts))); n <= expr.MaxTextLen {
+		t.Fatalf("hosts render to %d characters, want over %d", n, expr.MaxTextLen)
+	}
+	c := validConfig()
+	c.ConfigRules = append(c.ConfigRules, ConfigRule{ID: "long-cors", Hosts: hosts, Expression: expr.True(), Settings: Settings{CORSPolicy: new("public")}})
+	c.RequestHeaderRules = append(c.RequestHeaderRules, HeaderRule{ID: "long-tenant", Hosts: hosts, Expression: expr.True(), Ops: []HeaderOp{{Op: "remove", Name: "X-Debug"}}})
+	hostLimit(RateLimitRule{Hosts: hosts, Expression: expr.True()})(c)
+	out, _, errs := Compile(c, testDeployment)
+	if errs != nil {
+		t.Fatal(expr.Issues(errs))
+	}
+	for host, want := range map[string]bool{hosts[0]: true, hosts[99]: true, "tenant-100." + strings.Repeat("a", 40) + ".example.com": false, "www.example.com": false, "": false} {
+		r := req(host, "GET", "/")
+		for kind, m := range map[string]expr.Matcher{"access": out.ConfigRules[3], "header": out.HeaderRules[3], "rate-limit": out.RateLimitRules[4]} {
+			if m == nil {
+				t.Fatalf("%s rule compiled to a nil matcher", kind)
+			}
+			if got := m(r); got != want {
+				t.Errorf("%s rule on host %q: %v, want %v", kind, host, got, want)
+			}
+		}
 	}
 }

@@ -335,13 +335,15 @@ Limits per request:
 
 ## Replacing a shared rule for one host
 
-Every matching rule counts, so a rule for one host adds to the shared rules and can't loosen them. To give a host a higher limit, list the shared rule in `replaces`. The shared rule then stands down on requests the host rule matches, and the host rule limits them instead.
+Every matching rule counts, so a rule for one host adds to the shared rules and can't loosen them. To give a host a higher limit, list the shared rule in `replaces`. The shared rule then stands down on requests the host rule matches and checks, and the host rule limits them instead.
 
 - **Only where the host rule matches.** A shared `login` rule replaced by a host rule for `POST /login` still limits `GET /login` on that host, and every request on other hosts.
 - **Needs `hosts`.** A rule replaces others only on its own hosts.
 - **Can't have `expires_at`.** An expired rule is skipped, so the host would have neither limit.
 - **What it can name.** A rule for every host that is not site-wide. A site-wide rule, a rule with `hosts` and an autopilot rule are refused.
-- **A log rule replacing a blocking one warns.** The host's matching requests are no longer limited.
+- **A log rule can't replace a blocking one.** The save is refused: a log rule is checked after blocking rules, so the host would lose the limit.
+- **A request the host rule can't check keeps the shared limit.** If the host rule's key part is missing and `on_missing_key` is `skip`, or a `distinct` rule's value is absent, the shared rule still limits that request.
+- **Replacing rules are checked first.** Among the matching rules, the ones that replace others take the 5 slots first, so other matching rules that replace nothing can't push them out. Five replacing rules can still fill the cap.
 - **Several hosts share one counter.** A rule listing several hosts counts them in one bucket per key, unless its `key` includes `host`. Add `host` next to `ip` to count each host apart.
 - **Renaming or deleting a replaced rule.** The rule editor updates `replaces` in the other rules. In JSON you must change it yourself, since the save is refused while a name is missing.
 

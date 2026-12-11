@@ -689,6 +689,20 @@ func TestImportRefusesReservedConfigRule(t *testing.T) {
 	}
 }
 
+// A person's host rule may not replace an autopilot rule, on import as on a
+// save, and the file's own overlay rules before it keep the error path's index.
+func TestImportRefusesReplacingAnAutopilotRule(t *testing.T) {
+	h, pub := published(t)
+	h.overlayPublish("Autopilot: block a scraper", overlayRule(t, "ap-search", "/search", h.now().Add(time.Hour)))
+	c := testConfig()
+	c.RateLimitRules = append(c.RateLimitRules, hostLimit("login-api", "api.example.com", "ap-search"))
+	resp := pub.do("POST", "/api/import", map[string]any{"config": c, "tests": []ConfigTest{adminTest}, "message": "Promote from staging"})
+	p := decode[problem](t, resp)
+	if resp.StatusCode != 422 || len(p.Errors) != 1 || p.Errors[0].Path != "config.rate_limit_rules[1].replaces[0]" {
+		t.Fatalf("%d %+v", resp.StatusCode, p)
+	}
+}
+
 // A version saved before "ap-" was reserved may hold a person's header
 // rule with that prefix. Reverting to it publishes without that rule.
 func TestRevertDropsPreUpgradeReservedRule(t *testing.T) {

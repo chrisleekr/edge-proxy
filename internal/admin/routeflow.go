@@ -298,7 +298,8 @@ func (s *Server) routeFlow(w http.ResponseWriter, r *http.Request, _ *principal)
 
 // routeCondition returns an expression that matches the route, for a new
 // rule to start from. A placeholder segment becomes "*" in a wildcard, which
-// also matches deeper paths; the editor shows the condition to adjust.
+// also matches deeper paths; the editor shows the condition to adjust. A host
+// that can't be a hosts entry is matched in the expression instead.
 func (s *Server) routeCondition(w http.ResponseWriter, r *http.Request, _ *principal) error {
 	id, err := routeID(r)
 	if err != nil {
@@ -323,8 +324,15 @@ func (s *Server) routeCondition(w http.ResponseWriter, r *http.Request, _ *princ
 		{Field: "http.request.method", Operator: "eq", Value: expr.Value{One: k.method}},
 		path,
 	}}
+	host := k.host
+	if host != "" && snapshot.HostProblem(host) != "" {
+		// A hosts entry can't hold this host (an IPv6 literal, say), so the
+		// condition keeps the route scoped by matching the host itself.
+		n.Rules = append([]expr.Node{{Field: "http.host", Operator: "eq", Value: expr.Value{One: host}}}, n.Rules...)
+		host = ""
+	}
 	if issues := expr.Check(n, expr.Env{Phase: expr.PhaseConfig, AllowRegex: s.cfg.Deployment.AllowRegex}); issues != nil {
 		return &problem{Status: http.StatusUnprocessableEntity, Title: "No condition can match this route", Errors: issues}
 	}
-	return writeJSON(w, http.StatusOK, map[string]any{"expression": n, "text": expr.Render(n), "host": k.host})
+	return writeJSON(w, http.StatusOK, map[string]any{"expression": n, "text": expr.Render(n), "host": host})
 }

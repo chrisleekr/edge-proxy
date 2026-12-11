@@ -73,6 +73,7 @@ func TestStep2Rejections(t *testing.T) {
 		{"lowercase method", "post", "/", []string{"X-Origin-Secret", "s3cret"}, reasonMethod},
 		{"port that is not a number", "GET", "/", []string{"X-Origin-Secret", "s3cret", "Host", "api.example.com:evil"}, reasonHost},
 		{"brackets around a hostname", "GET", "/", []string{"X-Origin-Secret", "s3cret", "Host", "[api.example.com]"}, reasonHost},
+		{"a trailing dot", "GET", "/", []string{"X-Origin-Secret", "s3cret", "Host", "api.example.com."}, reasonHost},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

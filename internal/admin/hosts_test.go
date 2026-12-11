@@ -51,7 +51,7 @@ func TestRebaseKeepsHostRulesLast(t *testing.T) {
 		t.Fatalf("order %v, conflicts %v", ids, conflicts)
 	}
 	hr := func(id, host string) snapshot.HeaderRule {
-		r := snapshot.HeaderRule{ID: id, Expression: mustParse(`true`)}
+		r := snapshot.HeaderRule{ID: id, Expression: mustParse(`true`), Ops: []snapshot.HeaderOp{{Op: "remove", Name: "X-Debug"}}}
 		if host != "" {
 			r.Hosts = []string{host}
 		}
@@ -105,6 +105,21 @@ func TestRouteConditionReturnsTheHostSeparately(t *testing.T) {
 		Host string `json:"host"`
 	}](t, pub.do("GET", fmt.Sprintf("/api/observed-routes/%d/condition", r.ID), nil))
 	if got.Host != "api.example.com" || strings.Contains(got.Text, "http.host") {
+		t.Fatalf("condition %+v", got)
+	}
+}
+
+// A host a rule's hosts field refuses, an IPv6 literal, is matched in the
+// condition instead, so the new rule stays scoped to the route's host.
+func TestRouteConditionMatchesAHostThatCannotBeAHostsEntry(t *testing.T) {
+	h, pub := published(t)
+	status(t, h.shipper().post(access("GET", "2001:db8::1", "/health")), http.StatusAccepted)
+	r := find(h.routes(pub), "GET", "2001:db8::1", "/health")
+	got := decode[struct {
+		Text string `json:"text"`
+		Host string `json:"host"`
+	}](t, pub.do("GET", fmt.Sprintf("/api/observed-routes/%d/condition", r.ID), nil))
+	if got.Host != "" || !strings.Contains(got.Text, `http.host eq "2001:db8::1"`) {
 		t.Fatalf("condition %+v", got)
 	}
 }

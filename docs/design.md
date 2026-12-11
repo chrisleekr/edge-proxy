@@ -164,7 +164,7 @@ Policy is a set of **rules**: *when incoming requests match **expression**, then
 | Phase (UI name) | Runs at | Action | When several rules match |
 |---|---|---|---|
 | `config` (Access rules) | Step 4 | Set request settings (below) | **All apply in order; a later rule overwrites the same setting.** Rules with `hosts` come after every rule for all hosts, so they override them for their hosts ([§3.7](#37-rules-for-one-host)). |
-| `rate_limit` (Rate limit rules) | Step 8 | Count and possibly block ([§4](#4-rate-limiting)) | Site-wide rules (expression `true`, at most 2) are always evaluated. Other matching rules are evaluated in order, up to 5 per request. A rule with `hosts` is never site-wide and can replace rules for all hosts ([§3.7](#37-rules-for-one-host)). Blocked if any `block` rule says no |
+| `rate_limit` (Rate limit rules) | Step 8 | Count and possibly block ([§4](#4-rate-limiting)) | Site-wide rules (expression `true`, at most 2) are always evaluated. Other matching rules are evaluated in order (rules that replace others first), up to 5 per request. A rule with `hosts` is never site-wide and can replace rules for all hosts ([§3.7](#37-rules-for-one-host)). Blocked if any `block` rule says no |
 | `request_headers` (Request header rules) | Step 9 | Header operations ([§7](#7-request-header-rules)) | All apply in order. Rules with `hosts` come after every rule for all hosts |
 
 **Config-phase settings** (each is left unset or set per rule):
@@ -213,7 +213,7 @@ Every field, its type and its source are listed in the [Expressions reference](r
 - Matching uses a copy of the path that has been percent-decoded once, except `%2F`, with path parameters (`;x`) dropped from each segment, `//` collapsed and `.` removed.
 - The forwarded path keeps every escape the client sent. Only bytes a path can't carry raw (RFC 3986 §3.3), such as `|`, are percent-encoded, because Go's client can't send them; every server decodes them to the same path. Without this, Go would re-encode the decoded path whenever such a byte is present, turning `%2F` into `/`.
 - **`%2F` passes through.** Apps such as GitLab need it (`group%2Fproject` IDs, file paths), so the edge doesn't reject it. Rules see it inside its segment, as the gateway behind the edge routes it when it leaves escaped slashes unchanged (Envoy's `path_with_escaped_slashes_action: KEEP_UNCHANGED`, the default). So `wildcard "/api/v4/projects/*/members"` matches `/api/v4/projects/group%2Fproject/members`, Decoding it to `/` would give rules a different path than the gateway routes on. Residual risk: an app or gateway that decodes `%2F` (nginx `location` matching) serves `/admin%2Fx` as `/admin/x`, which a rule on `/admin/` doesn't see, just as the gateway's own path routes don't. The encoded slash is detected in `URL.RawPath`, the path as sent: Go re-encodes `URL.EscapedPath` when the raw path contains a character such as `{` or `|`, which would hide it.
-- The host is lowercased, without port, brackets or a trailing dot (`api.example.com.` is the same DNS name), for rules, the access log and, with an HTTPS upstream, the TLS server name.
+- The host is lowercased, without port or brackets, for rules, the access log and, with an HTTPS upstream, the TLS server name. A Host with a trailing dot is refused at step 2; the access log of that refusal shows it without the dot.
 - This stops `/%61dmin`, `//admin` or `/admin;jsessionid=1` (Tomcat and Spring route it to `/admin`) from bypassing a rule on `/admin`.
 - **Ambiguous encodings are rejected with 400** at step 2. Upstreams disagree on how to treat these, so neither interpretation is safe to match on:
   - encoded backslash `%5C`
@@ -297,17 +297,18 @@ Every rule has an optional `hosts` list. Empty means every host. A rule with `ho
 - **Hosts form.** Lowercase, no port, punycode for international names (`xn--`), IPv4 literals allowed, no IPv6, no wildcard, no trailing dot, distinct, at most 100.
 - **A rule that can't match is refused.** A top-level `http.host eq` or `in` condition that names none of the rule's hosts is a validation error.
 - **Order in the access and header phases.** A later rule wins, so a rule with `hosts` must come after every rule for all hosts. Compile refuses any other order, and the admin editor places a new rule accordingly.
-- **Order in the rate-limit phase is the stored order.** It only decides which matching rules fill the 5 slots, so forcing host rules last would make them the first dropped at the cap.
+- **Order in the rate-limit phase is the stored order,** except that a rule that replaces others goes before the rest of its group. Order only decides which matching rules fill the 5 slots, so forcing host rules last would make them the first dropped at the cap.
 - **Unknown Host.** A request to a host no rule names gets only the rules for all hosts.
-- **Host is client-chosen.** This is safe because the edge forwards the same Host it matched, so the load balancer or gateway routes on the host the rule saw. The edge refuses with 400 a Host it could read differently from the load balancer (a non-numeric port, or brackets around anything but an IPv6 address). If the CDN rewrites Host, `hosts` must hold the rewritten value.
+- **Host is client-chosen.** This is safe because the edge forwards the same Host it matched, so the load balancer or gateway routes on the host the rule saw. The edge refuses with 400 a Host it could read differently from the load balancer (a trailing dot, a non-numeric port, or brackets around anything but an IPv6 address), since not every load balancer strips a trailing dot or reads a malformed port the same way. If the CDN rewrites Host, `hosts` must hold the rewritten value.
 
 **`replaces`** (rate-limit rules only) names rules for every host that stand down where this rule matches. Matching rate-limit rules all count, so without it a host could never get a looser limit than the shared rule allows.
-- **Where it applies.** A replaced rule stands down only on requests the replacing rule matches, not on the whole host. A shared login rule replaced by a host rule for `POST /login` still limits `GET /login` on that host. Two host rules replacing the same rule each make it stand down where they match.
+- **Where it applies.** A replaced rule stands down only on requests where a replacing rule matches and is checked, not on the whole host. A shared login rule replaced by a host rule for `POST /login` still limits `GET /login` on that host. Two host rules replacing the same rule each make it stand down where they are checked.
+- **Only when the replacing rule is checked.** A replacing rule can match and still not be checked: its key part is missing with `on_missing_key: skip`, or a `distinct` rule's counted value is absent. Clients choose both, so the replaced rule keeps limiting such a request. A slot cap can't cause it either: the edge checks a replacing rule before the other rules of its group (blocking before log), so matching rules that replace nothing can't push it out.
 - **Needs `hosts`.** A rule replaces others only on its own hosts.
 - **No `expires_at`.** The edge skips an expired rule, so the host would lose both limits.
 - **What it may name.** Only a rule for every host that is not site-wide. Never a site-wide rule (the per-IP ceiling and the IP partner other rules rely on), a rule with `hosts`, or an autopilot rule. Overlay rules expire and are renewed, so a reference would dangle, and a person's rule would turn off the model's block.
-- **Warning.** A rule that only logs replacing a rule that blocks warns, since matching requests to those hosts are no longer limited.
-- **Cost.** The compiled replaced rule holds a list of matchers built at compile time, so the request path allocates nothing more.
+- **A log rule can't replace a blocking one.** Validation refuses it: a log rule is checked after blocking rules, so it could never be checked before its target, and the hosts would lose the limit.
+- **Cost.** Each compiled rule holds the indexes of the rules replacing it, and planChecks scans the at most a dozen checks planned so far, so the request path allocates nothing more.
 
 ## 4. Rate limiting
 
@@ -330,14 +331,14 @@ rate_limit_rules:
     count_statuses: ["404"]       # optional: count upstream responses, in each edge's memory
     expires_at: 2026-11-01T00:00:00Z  # optional: the rule stops running at this time
     hosts: [api.example.com]      # optional: only these hosts, empty means every host
-    replaces: [login-per-ip]      # optional, needs hosts: rules for every host that stand down where this rule matches
+    replaces: [login-all-hosts]   # optional, needs hosts, refused with expires_at: rules for every host that stand down where this rule matches and is checked
 ```
 
 **Evaluation:**
 - **Site-wide rules** (expression `true`, no `hosts`) are always evaluated, wherever they sit in the list. At most 2 are allowed (a validation error beyond that). They give the site-wide per-IP ceiling, and the cap can never skip them. A rule with `hosts` whose expression is `true` is not site-wide: the edge skips the matcher of a site-wide rule, so it would run on every host.
 - **Other matching rules** are evaluated in order, up to 5 per request. Rules beyond 5 are skipped and `edge_ratelimit_rules_capped_total` is incremented.
   - **Only rules that can block use the cap first.** Blocking rules take slots before shadow (`action: log`) rules, and a rule skipped for a missing key (`on_missing_key: skip`) takes no slot. Clients choose which rules match through the fields they send, so otherwise five matching shadow or skipped rules could push a blocking rule such as a login limit out of evaluation.
-- **Rules with `hosts` keep their stored order.** Order only decides which matching rules fill the 5 slots, so forcing host rules last would make them the first dropped at the cap.
+- **Rules with `hosts` keep their stored order,** except that a rule replacing others goes first in its group. Order only decides which matching rules fill the 5 slots, so forcing host rules last would make them the first dropped at the cap.
 - So a request costs at most 7 commands, all in one pipelined batch.
 - **Rules are independent counters, not atomic with each other.** A request blocked by one rule still consumes quota in the others it matched. Checking before consuming would need a second round trip, which P2 rules out.
 - **A penalty applies only to `action: block` rules.** Shadow rules record that the penalty *would* start, but never block.

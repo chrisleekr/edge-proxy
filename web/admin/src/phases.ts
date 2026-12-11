@@ -44,8 +44,8 @@ export const phases: {
     info: 'Each rule keeps one counter per key in Valkey, shared by every edge, so a limit of 100 means 100 across the fleet. A request is checked against every site-wide rule and up to 5 others, blocking rules first, in one Valkey call. Rules with count_statuses count in each edge\'s memory instead.',
     blank: { algorithm: 'sliding_window', limit: 100, period: '1m', key: ['ip'], on_missing_key: 'fallback_ip', action: 'log', fail_mode: 'open' },
     fields: [
-      ['hosts', 'Optional list of host names, such as ["api.example.com"]. Empty means every host. Host rules run after the rules for every host.'],
-      ['replaces', 'Optional, with hosts: IDs of rate limit rules for every host that stand down wherever this rule matches. Not with expires_at.'],
+      ['hosts', 'Optional list of host names, such as ["api.example.com"]. Empty means every host. A host rule adds to the rules for every host.'],
+      ['replaces', 'Optional, with hosts: IDs of rate limit rules for every host that stand down where this rule matches and is checked. Not with expires_at.'],
       ['algorithm', 'fixed_window, sliding_window (smooth, good for logins), token_bucket (allows bursts, good for APIs), leaky_bucket, or distinct to limit different values instead of requests.'],
       ['distinct_of', 'For distinct only: what to count different values of, path, query:<name>, ip, asnum or ja4. Limit is at most 1,000.'],
       ['count_statuses', 'Optional, such as ["404", "4xx"]: count only upstream responses with these statuses, in each edge\'s memory. Not with distinct; 5xx is refused.'],

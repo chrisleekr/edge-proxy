@@ -15,7 +15,7 @@ var (
 	errAmbiguousPath = errors.New("path has a backslash, NUL, invalid UTF-8, a \"..\" segment or a parameter on a dot-segment")
 	errBadPath       = errors.New("request target is not an absolute path")
 	errMethodCase    = errors.New("method is not uppercase")
-	errHostForm      = errors.New("host has a non-numeric port or brackets around a non-IPv6 address")
+	errHostForm      = errors.New("host has a trailing dot, a non-numeric port or brackets around a non-IPv6 address")
 )
 
 // matchPath returns the path rules match on: percent-decoded once (Go's
@@ -117,10 +117,14 @@ func checkMethod(m string) error {
 }
 
 // checkHost refuses a Host the load balancer could read as another host. The
-// edge matches the normalized host but forwards the raw one, so "a.com:x" or
-// "[a.com]" would match rules for a.com yet be routed elsewhere.
+// edge matches the normalized host but forwards the raw one, so "a.com:x",
+// "[a.com]" or "a.com." would match rules for a.com yet could be routed
+// elsewhere: not every load balancer strips a trailing dot.
 func checkHost(h string) error {
 	if !strings.ContainsAny(h, "[]:") {
+		if strings.HasSuffix(h, ".") {
+			return errHostForm
+		}
 		return nil
 	}
 	host, port, err := net.SplitHostPort(h)
@@ -136,7 +140,7 @@ func checkHost(h string) error {
 		}
 	}
 	// SplitHostPort already refuses colons or brackets in an unbracketed host.
-	if h[0] == '[' && !isIPv6(host) {
+	if strings.HasSuffix(host, ".") || (h[0] == '[' && !isIPv6(host)) {
 		return errHostForm
 	}
 	return nil

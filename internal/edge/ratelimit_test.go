@@ -280,7 +280,7 @@ func TestKeyCharacteristics(t *testing.T) {
 		{"cookies split buckets", []string{"ip", "cookie:session"}, []string{"Cookie", "session=a"}, []string{"Cookie", "session=b"}, false},
 		{"query arguments split buckets", []string{"ip", "query:page"}, nil, []string{"_target", "/?page=2"}, false},
 		{"hosts split buckets", []string{"ip", "host"}, nil, []string{"Host", "www.example.com"}, false},
-		{"a trailing-dot host is the same host", []string{"ip", "host"}, nil, []string{"Host", "api.example.com."}, true},
+		{"an uppercase host is the same host", []string{"ip", "host"}, nil, []string{"Host", "API.Example.com"}, true},
 		{"methods split buckets", []string{"ip", "method"}, nil, []string{"_method", "POST"}, false},
 		{"countries split buckets", []string{"country"}, []string{"CloudFront-Viewer-Country", "AU"}, []string{"CloudFront-Viewer-Country", "NZ"}, false},
 		{"a missing country falls back to the IP", []string{"country"}, nil, nil, true},

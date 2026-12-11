@@ -47,11 +47,16 @@ export function Palette({ onClose }: { onClose: () => void }) {
     ...(draft
       ? phases.flatMap((p) => rulesOf(draft.config, p.key).map((r) => ({ label: r.id, kind: p.title.toLowerCase().replace(/s$/, ''), to: `/rules/${p.phase}/${encodeURIComponent(r.id)}` })))
       : []),
-    ...ruleHosts.map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
-    // Hosts seen in traffic, past the few the menu lists.
-    ...[...new Set((routes.data?.routes ?? []).map((r) => r.host))]
-      .filter((h) => h !== '*' && !ruleHosts.includes(h))
-      .map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
+    // The host view reads the config, so stats readers without config.read get routes only.
+    ...(can('config.read')
+      ? [
+          ...ruleHosts.map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
+          // Hosts seen in traffic, past the few the menu lists.
+          ...[...new Set((routes.data?.routes ?? []).map((r) => r.host))]
+            .filter((h) => h !== '*' && !ruleHosts.includes(h))
+            .map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
+        ]
+      : []),
     ...nav.flatMap((g) => g.links.filter((l) => allowed(l, can)).map((l) => ({ label: l.label, kind: 'page', to: l.to }))),
     ...(can('config.read')
       ? [

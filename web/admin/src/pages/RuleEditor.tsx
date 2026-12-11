@@ -428,7 +428,8 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
                 fields={p.fields}
                 example={p.example}
                 onUse={() => {
-                  setRest(p.example);
+                  // The example is an all-host rule; keep this rule's own scope.
+                  setRest({ ...p.example, ...(rest.hosts ? { hosts: rest.hosts } : {}), ...(rest.replaces ? { replaces: rest.replaces } : {}) });
                   setRestOK(true);
                   setRestKey((k) => k + 1);
                 }}

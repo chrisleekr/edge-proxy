@@ -3,6 +3,7 @@ package edge
 import (
 	"bufio"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -148,7 +149,7 @@ func TestCheckHost(t *testing.T) {
 			t.Errorf("%q refused: %v", h, err)
 		}
 	}
-	for _, h := range []string{"api.example.com:evil", "[api.example.com]", "[api.example.com]:443", "[203.0.113.7]", "2001:db8::1", "api.example.com]", "api[.example.com", "[::1%]x]"} {
+	for _, h := range []string{"api.example.com:evil", "[api.example.com]", "[api.example.com]:443", "[203.0.113.7]", "2001:db8::1", "api.example.com]", "api[.example.com", "[::1%]x]", "api.example.com.", "api.example.com.:443", "."} {
 		if !errors.Is(checkHost(h), errHostForm) {
 			t.Errorf("%q accepted", h)
 		}
@@ -404,9 +405,9 @@ func FuzzEscapeRaw(f *testing.F) {
 }
 
 // Whatever checkHost accepts, the matched host has no brackets or colons
-// unless it is an IPv6 literal.
+// unless it is an IPv6 literal, and no trailing dot to strip.
 func FuzzCheckHost(f *testing.F) {
-	for _, s := range []string{"api.example.com:443", "[2001:db8::1]:80", "[api.example.com]", "a:b:c", "[::1%]x]", ""} {
+	for _, s := range []string{"api.example.com:443", "[2001:db8::1]:80", "[api.example.com]", "a:b:c", "[::1%]x]", "", "api.example.com.:443"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, h string) {
@@ -415,6 +416,9 @@ func FuzzCheckHost(f *testing.F) {
 		}
 		if o := hostOnly(h); strings.ContainsAny(o, "[]:") && !isIPv6(o) {
 			t.Errorf("%q accepted, matches as %q", h, o)
+		}
+		if host, _, err := net.SplitHostPort(h); strings.HasSuffix(h, ".") || err == nil && strings.HasSuffix(host, ".") {
+			t.Errorf("%q accepted with a trailing dot", h)
 		}
 	})
 }
