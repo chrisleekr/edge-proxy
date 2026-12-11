@@ -71,6 +71,8 @@ func TestSimulate(t *testing.T) {
 	}{
 		{SimRequest{Method: "GET", Host: "h", Target: "/a%5Cb", IP: "1.2.3.4"}, "path"},
 		{SimRequest{Method: "get", Host: "h", Target: "/", IP: "1.2.3.4"}, "method"},
+		{SimRequest{Method: "GET", Host: "api.example.com:evil", Target: "/", IP: "1.2.3.4"}, "host"},
+		{SimRequest{Method: "get", Host: "api.example.com:evil", Target: "/", IP: "1.2.3.4"}, "method"},
 	} {
 		if got, err := Simulate(cc, tc.req); err != nil || got.Rejected != tc.want {
 			t.Errorf("%+v: %+v %v", tc.req, got, err)

@@ -229,6 +229,7 @@ function SimResult({ r }: { r: Sim }) {
 // reason the simulator reports.
 const rejections: Record<string, string> = {
   method: 'rejected with 400: the method is not in upper case',
+  host: 'rejected with 400: the Host has a non-numeric port or brackets around a non-IPv6 address',
   path: 'rejected with 400: the path is malformed or has an ambiguous encoding such as %5C or a .. segment',
   auth: 'rejected with 401: the route requires a valid token',
   blocked: 'rejected with 403: an access rule blocks the request',

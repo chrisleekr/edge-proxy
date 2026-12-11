@@ -299,7 +299,7 @@ Every rule has an optional `hosts` list. Empty means every host. A rule with `ho
 - **Order in the access and header phases.** A later rule wins, so a rule with `hosts` must come after every rule for all hosts. Compile refuses any other order, and the admin editor places a new rule accordingly.
 - **Order in the rate-limit phase is the stored order.** It only decides which matching rules fill the 5 slots, so forcing host rules last would make them the first dropped at the cap.
 - **Unknown Host.** A request to a host no rule names gets only the rules for all hosts.
-- **Host is client-chosen.** This is safe because the edge forwards the same Host it matched, so the load balancer or gateway routes on the host the rule saw. If the CDN rewrites Host, `hosts` must hold the rewritten value.
+- **Host is client-chosen.** This is safe because the edge forwards the same Host it matched, so the load balancer or gateway routes on the host the rule saw. The edge refuses with 400 a Host it could read differently from the load balancer (a non-numeric port, or brackets around anything but an IPv6 address). If the CDN rewrites Host, `hosts` must hold the rewritten value.
 
 **`replaces`** (rate-limit rules only) names rules for every host that stand down where this rule matches. Matching rate-limit rules all count, so without it a host could never get a looser limit than the shared rule allows.
 - **Where it applies.** A replaced rule stands down only on requests the replacing rule matches, not on the whole host. A shared login rule replaced by a host rule for `POST /login` still limits `GET /login` on that host. Two host rules replacing the same rule each make it stand down where they match.
@@ -824,7 +824,7 @@ tests:
 They run through the edge's own `Simulate` with the same compiler as the edge, on every save, and a failure **blocks publish**.
 
 - **Request and expectation fields** are in [Policy tests](use/policy.md#policy-tests). `expect` checks only what it lists, so a test pins the behavior it is about and survives unrelated edits.
-- A test follows the edge's step order and stops where the edge would: a method or path the edge refuses (`rejected: method` or `rejected: path`), an access rule set to block (`rejected: blocked`), a CORS preflight the edge answers, required auth with no `jwt_claims` (`rejected: auth`), or a missing key under `on_missing_key: reject` (`rejected: rate_limit_key`). The backstop and quotas depend on the running edge and aren't simulated.
+- A test follows the edge's step order and stops where the edge would: a method, Host or path the edge refuses (`rejected: method`, `rejected: host` or `rejected: path`), an access rule set to block (`rejected: blocked`), a CORS preflight the edge answers, required auth with no `jwt_claims` (`rejected: auth`), or a missing key under `on_missing_key: reject` (`rejected: rate_limit_key`). The backstop and quotas depend on the running edge and aren't simulated.
 - A failing test doesn't stop a save; it is reported with the save and blocks publish.
 
 **Canary:**

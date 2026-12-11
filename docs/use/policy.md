@@ -170,7 +170,7 @@ Every rule has an optional `hosts` list. Empty means every host. A rule with `ho
 - **An unknown Host** gets only the rules for all hosts.
 - **Autopilot rules** always apply to every host, and a rule of yours can't replace one.
 
-Host is chosen by the client, and the edge forwards that same Host to the one upstream, so the load balancer or gateway routes on the host the rule saw. That is why matching on it is safe. If your CDN rewrites Host before the edge, put the rewritten value in `hosts`.
+Host is chosen by the client, and the edge forwards that same Host to the one upstream, so the load balancer or gateway routes on the host the rule saw. That is why matching on it is safe. The edge refuses a Host it could read differently from the load balancer (a non-numeric port, or brackets around anything but an IPv6 address) with 400. If your CDN rewrites Host before the edge, put the rewritten value in `hosts`.
 
 [Raise the login limit for one host](cases/rate-limits.md#raise-the-login-limit-for-one-host) is a ready example.
 
@@ -320,7 +320,7 @@ A test states the trusted values directly, because trust depends on the deployme
 
 | Field | Passes when |
 |---|---|
-| `rejected` | The check that stops the request matches: `method`, `path`, `blocked`, `auth`, `rate_limit_key` or `payload_too_large`, or `""` for none |
+| `rejected` | The check that stops the request matches: `method`, `host`, `path`, `blocked`, `auth`, `rate_limit_key` or `payload_too_large`, or `""` for none |
 | `preflight` | Whether the edge answers the request as a CORS preflight matches |
 | `config_rules` | The IDs of the matching access rules equal this list, in order |
 | `rate_limit_rules` | The IDs of people's rate-limit rules the request is checked against equal this list, in order. [Autopilot rules](publishing.md#autopilot-rules) are left out |
