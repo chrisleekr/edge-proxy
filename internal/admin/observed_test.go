@@ -819,10 +819,10 @@ func TestRouteConditionStartsANewRule(t *testing.T) {
 	status(t, h.shipper().post(access("GET", "www.example.com", "/blog/hello")), http.StatusAccepted)
 	l := h.routes(pub)
 	for _, c := range []struct{ template, text string }{
-		{"/blog/{*}", `http.host eq "www.example.com" and http.request.method eq "GET" and http.request.uri.path wildcard "/blog/*"`},
-		{"/users/{id}/orders", `http.host eq "api.example.com" and http.request.method eq "GET" and http.request.uri.path wildcard "/users/*/orders"`},
-		{"/health", `http.host eq "api.example.com" and http.request.method eq "GET" and http.request.uri.path eq "/health"`},
-		{"/static/app.{hex}.js", `http.host eq "api.example.com" and http.request.method eq "GET" and http.request.uri.path wildcard "/static/app.*.js"`},
+		{"/blog/{*}", `http.request.method eq "GET" and http.request.uri.path wildcard "/blog/*"`},
+		{"/users/{id}/orders", `http.request.method eq "GET" and http.request.uri.path wildcard "/users/*/orders"`},
+		{"/health", `http.request.method eq "GET" and http.request.uri.path eq "/health"`},
+		{"/static/app.{hex}.js", `http.request.method eq "GET" and http.request.uri.path wildcard "/static/app.*.js"`},
 	} {
 		host := "api.example.com"
 		if strings.HasPrefix(c.template, "/blog/") {

@@ -300,6 +300,10 @@ func (s *Server) policy(ctx context.Context, q querier, set AutopilotSettings, i
 	published := shapeOf(c.rule.Expression, c.rule.Key)
 	dup := false
 	for _, o := range active.RateLimitRules {
+		// A host rule leaves the candidate's other hosts unlimited.
+		if len(o.Hosts) > 0 {
+			continue
+		}
 		got := shapeOf(o.Expression, ipFirst(o.Key))
 		dup = dup || got == c.shape || got == published
 	}

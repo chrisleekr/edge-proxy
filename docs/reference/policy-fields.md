@@ -49,6 +49,7 @@ Every setting in a policy version and in the admin settings, by its JSON path. `
 | `auth.issuers[].algorithm` | string | Signing algorithm, one of the asymmetric JSON Web Token (JWT) algorithms the edge verifies. | [Tokens](../use/tokens.md) |
 | `auth.default_accepted` | list of strings | Issuer IDs a rule accepts when it lists none of its own. | [Tokens](../use/tokens.md) |
 | `config_rules[].id` | string | Rule identifier, unique, 1 to 64 lowercase letters, digits, `-` or `_`. | [Policy](../use/policy.md) |
+| `config_rules[].hosts` | list of strings | Hosts the rule is for, as the edge reads Host: lowercase, no port, punycode for international names, IPv4 allowed, no IPv6, wildcard or trailing dot, up to 100. Empty means every host. Rules with hosts must come after every rule for all hosts. | [Rules for one host](../use/policy.md#rules-for-one-host) |
 | `config_rules[].expression` | expression | Condition that selects the requests the rule applies to. | [Policy](../use/policy.md) |
 | `config_rules[].settings.auth.mode` | string | Token requirement: `none`, `optional` or `required`. | [Tokens](../use/tokens.md) |
 | `config_rules[].settings.auth.accepted` | list of strings | Issuer IDs accepted. Must be empty when the mode is `none`. | [Tokens](../use/tokens.md) |
@@ -62,6 +63,8 @@ Every setting in a policy version and in the admin settings, by its JSON path. `
 | `config_rules[].settings.ban` | duration | Refuses every later request from the client IP on that edge for this long. Only with block set to `block`. | [Policy](../use/policy.md) |
 | `config_rules[].settings.allow` | bool | Lets a matching request through every block, ban, rate limit and token requirement. Needs an expression that requires the client IP, an IP list or a verified crawler, and cannot be set with block. | [Policy](../use/policy.md) |
 | `rate_limit_rules[].id` | string | Rule identifier, unique, 1 to 64 lowercase letters, digits, `-` or `_`. | [Rate limiting](../use/rate-limiting.md) |
+| `rate_limit_rules[].hosts` | list of strings | Hosts the rule is for, in the same form as `config_rules[].hosts`. Empty means every host. A rule with hosts is never site-wide, even when its expression matches everything. | [Rules for one host](../use/policy.md#rules-for-one-host) |
+| `rate_limit_rules[].replaces` | list of strings | IDs of rules for every host that stand down on requests this rule matches. Needs `hosts`, cannot be set with `expires_at`, and cannot name a site-wide rule, a rule with hosts or an autopilot rule. | [Rate limiting](../use/rate-limiting.md#replacing-a-shared-rule-for-one-host) |
 | `rate_limit_rules[].expression` | expression | Condition that selects the requests the rule counts. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].algorithm` | string | One of `fixed_window`, `sliding_window`, `token_bucket`, `leaky_bucket` or `distinct`. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].limit` | int | Requests allowed per period, 1 to 1,000,000,000. At most 1000 for `distinct`. | [Rate limiting](../use/rate-limiting.md) |
@@ -76,6 +79,7 @@ Every setting in a policy version and in the admin settings, by its JSON path. `
 | `rate_limit_rules[].distinct_of` | string | What `distinct` counts distinct values of: `path`, `query:<name>`, `ip`, `asnum` or `ja4`. Only for `distinct`. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].expires_at` | timestamp | When the rule stops running, in RFC 3339. Zero means never. | [Rate limiting](../use/rate-limiting.md) |
 | `request_header_rules[].id` | string | Rule identifier, unique, 1 to 64 lowercase letters, digits, `-` or `_`. | [Policy](../use/policy.md) |
+| `request_header_rules[].hosts` | list of strings | Hosts the rule is for, in the same form as `config_rules[].hosts`. Empty means every host. Rules with hosts must come after every rule for all hosts. | [Rules for one host](../use/policy.md#rules-for-one-host) |
 | `request_header_rules[].expression` | expression | Condition that selects the requests whose headers are edited. | [Policy](../use/policy.md) |
 | `request_header_rules[].ops[].op` | string | One of `set`, `append`, `remove`, `copy`, `rename` or `forward`. | [Policy](../use/policy.md) |
 | `request_header_rules[].ops[].name` | string | Header to edit, for `set`, `append` and `remove`. | [Policy](../use/policy.md) |

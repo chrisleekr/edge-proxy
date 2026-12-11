@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, Fragment, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from 'react';
 import { api, type Me, meQuery, Problem, providersQuery, type Saved } from './api';
 import { DraftProvider, useDraft, useOptionalDraft } from './draft';
-import { phases, rulesOf } from './phases';
+import { hostsOf, phases, rulesOf } from './phases';
 import { Audit } from './pages/Audit';
 import { Autopilot, AutopilotCase } from './pages/Autopilot';
 import { Dashboard } from './pages/Dashboard';
@@ -178,10 +178,13 @@ const mac = /Mac|iP(hone|ad)/.test(navigator.platform);
 function Shell({ me }: { me: Me }) {
   const path = usePath();
   const can = (p: string) => me.permissions.includes(p);
-  // Below lg the nav is a drawer. It remembers the path it opened on, so
-  // following a link closes it.
+  // Below lg the nav is a drawer. It remembers the address it opened on, so
+  // following a link closes it, including a host link that changes only the query.
+  const at = path + useSearch()[0].toString();
   const [openOn, setOpenOn] = useState<string | null>(null);
-  const open = openOn === path;
+  // Forget it once the address changes, or coming back to it reopens the drawer.
+  if (openOn !== null && openOn !== at) setOpenOn(null);
+  const open = openOn === at;
   const drawer = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     // Null while a lazy screen suspends the first render.
@@ -233,7 +236,7 @@ function Shell({ me }: { me: Me }) {
           <Brand />
           <div className="flex gap-2">
             <Button onClick={() => setFinding(true)}>Find</Button>
-            <Button className="inline-flex items-center gap-2" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpenOn(path)}>
+            <Button className="inline-flex items-center gap-2" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpenOn(at)}>
               <span aria-hidden className="flex w-3.5 flex-col gap-[3px]">
                 <span className="h-px bg-current" />
                 <span className="h-px bg-current" />
@@ -298,6 +301,7 @@ function Brand() {
 
 // NavLinks is the grouped nav, shared by the sidebar and the drawer.
 function NavLinks({ path, can }: { path: string; can: (p: string) => boolean }) {
+  const ruleHosts = useRuleHosts(path, can);
   return (
     <nav aria-label="Main" className="flex flex-col gap-5">
       {nav.map(({ group, links }) => {
@@ -306,20 +310,80 @@ function NavLinks({ path, can }: { path: string; can: (p: string) => boolean }) 
         return (
           <div key={group} className="flex flex-col gap-0.5">
             <p className="eyebrow mb-1 px-2 text-muted">{group}</p>
-            {shown.map((n) => (
-              <Link
-                key={n.to}
-                to={n.to}
-                current={sectionOf(path) === n.to}
-                className="rounded-control px-2 py-2 text-sm font-medium text-body hover:bg-soft hover:text-heading aria-[current]:bg-soft aria-[current]:text-heading lg:py-1.5"
-              >
-                {n.label}
-              </Link>
-            ))}
+            {shown.map((n) => {
+              const hosts = n.to === '/rules' ? ruleHosts : undefined;
+              return (
+                <Fragment key={n.to}>
+                  <Link
+                    to={n.to}
+                    // With hosts listed, the host entry is the one marked, so one link is current.
+                    current={sectionOf(path) === n.to && !(hosts?.ruled.length || hosts?.seen.length)}
+                    className="rounded-control px-2 py-2 text-sm font-medium text-body hover:bg-soft hover:text-heading aria-[current]:bg-soft aria-[current]:text-heading lg:py-1.5"
+                  >
+                    {n.label}
+                  </Link>
+                  {hosts && (hosts.ruled.length > 0 || hosts.seen.length > 0) && <RuleHosts {...hosts} />}
+                </Fragment>
+              );
+            })}
           </div>
         );
       })}
     </nav>
+  );
+}
+
+// The stored route list can hold thousands of client-sent hosts, so the menu
+// shows the busiest few; Find lists the rest.
+const maxSeenHosts = 20;
+
+// useRuleHosts is the hosts under Rules. ruled is every host some rule names,
+// from the draft so unsaved edits show, plus the host open now, which shows
+// before its first rule is saved. seen is the busiest hosts in traffic that
+// no rule names. here is "" for All hosts and undefined outside Rules.
+function useRuleHosts(path: string, can: (p: string) => boolean) {
+  const d = useOptionalDraft();
+  const [search] = useSearch();
+  // The Palette's query, so the cache is shared.
+  const routes = useQuery({
+    queryKey: ['routes', 25],
+    queryFn: () => api<{ routes: { host: string; requests: number }[] }>('GET', '/api/observed-routes?hours=25'),
+    enabled: can('stats.read'),
+  });
+  const here = sectionOf(path) === '/rules' ? (search.get('host') ?? '') : undefined;
+  const named = d ? hostsOf(d.config) : [];
+  const totals = new Map<string, number>();
+  for (const r of routes.data?.routes ?? []) if (r.host !== '*') totals.set(r.host, (totals.get(r.host) ?? 0) + r.requests);
+  const seen = [...totals]
+    .sort((a, b) => b[1] - a[1])
+    .map(([h]) => h)
+    .filter((h) => !named.includes(h))
+    .slice(0, maxSeenHosts);
+  const ruled = [...new Set([...named, ...(here && !seen.includes(here) ? [here] : [])])].sort();
+  return { here, ruled, seen };
+}
+
+// RuleHosts lists the hosts under Rules, so one host's rules open from the sidebar.
+function RuleHosts({ here, ruled, seen }: { here: string | undefined; ruled: string[]; seen: string[] }) {
+  const item = 'block truncate rounded-control px-2 py-1 text-sm text-body hover:bg-soft hover:text-heading aria-[current]:bg-soft aria-[current]:text-heading';
+  const host = (h: string) => (
+    <li key={h}>
+      <Link to={`/rules?host=${encodeURIComponent(h)}`} current={here === h} title={h} className={`${item} font-mono`}>
+        {h}
+      </Link>
+    </li>
+  );
+  return (
+    <ul aria-label="Rules by host" className="mb-1 ml-3 flex flex-col gap-0.5 border-l border-line pl-2">
+      <li>
+        <Link to="/rules" current={here === ''} className={item}>
+          All hosts
+        </Link>
+      </li>
+      {ruled.map(host)}
+      {seen.length > 0 && <li className="px-2 pt-1 text-xs text-muted">Seen in traffic</li>}
+      {seen.map(host)}
+    </ul>
   );
 }
 

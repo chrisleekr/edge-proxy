@@ -279,17 +279,18 @@ func (s *Server) routeFlow(w http.ResponseWriter, r *http.Request, _ *principal)
 	var ids []string
 	var exprs []expr.Node
 	for _, x := range cfg.ConfigRules {
-		ids, exprs = append(ids, x.ID), append(exprs, x.Expression)
+		ids, exprs = append(ids, x.ID), append(exprs, snapshot.Scoped(x.Expression, x.Hosts))
 	}
 	out.Rules["config"] = matchRules(expr.PhaseConfig, cfg.Global.Lists, k, ids, exprs)
-	ids, exprs = nil, nil
+	ids = nil
 	for _, x := range cfg.RateLimitRules {
-		ids, exprs = append(ids, x.ID), append(exprs, x.Expression)
+		ids = append(ids, x.ID)
 	}
+	exprs = snapshot.ScopedRateLimit(cfg.RateLimitRules)
 	out.Rules["rate_limit"] = matchRules(expr.PhaseRateLimit, cfg.Global.Lists, k, ids, exprs)
 	ids, exprs = nil, nil
 	for _, x := range cfg.RequestHeaderRules {
-		ids, exprs = append(ids, x.ID), append(exprs, x.Expression)
+		ids, exprs = append(ids, x.ID), append(exprs, snapshot.Scoped(x.Expression, x.Hosts))
 	}
 	out.Rules["request_headers"] = matchRules(expr.PhaseRequestHeaders, cfg.Global.Lists, k, ids, exprs)
 	return writeJSON(w, http.StatusOK, out)
@@ -319,12 +320,11 @@ func (s *Server) routeCondition(w http.ResponseWriter, r *http.Request, _ *princ
 		path = expr.Node{Field: "http.request.uri.path", Operator: "wildcard", Value: expr.Value{One: pattern}}
 	}
 	n := expr.Node{Combinator: "and", Rules: []expr.Node{
-		{Field: "http.host", Operator: "eq", Value: expr.Value{One: k.host}},
 		{Field: "http.request.method", Operator: "eq", Value: expr.Value{One: k.method}},
 		path,
 	}}
 	if issues := expr.Check(n, expr.Env{Phase: expr.PhaseConfig, AllowRegex: s.cfg.Deployment.AllowRegex}); issues != nil {
 		return &problem{Status: http.StatusUnprocessableEntity, Title: "No condition can match this route", Errors: issues}
 	}
-	return writeJSON(w, http.StatusOK, map[string]any{"expression": n, "text": expr.Render(n)})
+	return writeJSON(w, http.StatusOK, map[string]any{"expression": n, "text": expr.Render(n), "host": k.host})
 }

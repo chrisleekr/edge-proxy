@@ -219,10 +219,17 @@ func rebase(base, draft, active *snapshot.Config) (*snapshot.Config, []string) {
 			conflicts = append(conflicts, sec.name)
 		}
 	}
-	out.ConfigRules = mergeRules("config_rules", base.ConfigRules, draft.ConfigRules, active.ConfigRules, func(r snapshot.ConfigRule) string { return r.ID }, &conflicts)
+	out.ConfigRules = hostsLast(mergeRules("config_rules", base.ConfigRules, draft.ConfigRules, active.ConfigRules, func(r snapshot.ConfigRule) string { return r.ID }, &conflicts), func(r snapshot.ConfigRule) []string { return r.Hosts })
 	out.RateLimitRules = mergeRules("rate_limit_rules", base.RateLimitRules, draft.RateLimitRules, active.RateLimitRules, func(r snapshot.RateLimitRule) string { return r.ID }, &conflicts)
-	out.RequestHeaderRules = mergeRules("request_header_rules", base.RequestHeaderRules, draft.RequestHeaderRules, active.RequestHeaderRules, func(r snapshot.HeaderRule) string { return r.ID }, &conflicts)
+	out.RequestHeaderRules = hostsLast(mergeRules("request_header_rules", base.RequestHeaderRules, draft.RequestHeaderRules, active.RequestHeaderRules, func(r snapshot.HeaderRule) string { return r.ID }, &conflicts), func(r snapshot.HeaderRule) []string { return r.Hosts })
 	return &out, conflicts
+}
+
+// hostsLast moves host rules after every all-host rule, keeping each group's
+// order, as Compile requires for the access and header phases.
+func hostsLast[R any](rs []R, hosts func(R) []string) []R {
+	all := slices.DeleteFunc(slices.Clone(rs), func(r R) bool { return len(hosts(r)) > 0 })
+	return append(all, slices.DeleteFunc(slices.Clone(rs), func(r R) bool { return len(hosts(r)) == 0 })...)
 }
 
 // mergeRules starts from the draft's list and brings in what active changed

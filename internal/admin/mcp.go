@@ -718,6 +718,8 @@ func (s *Server) listRulesTool(ctx context.Context) (any, error) {
 	}
 	type rl struct {
 		ID         string         `json:"id"`
+		Hosts      []string       `json:"hosts,omitempty"`
+		Replaces   []string       `json:"replaces,omitempty"`
 		Autopilot  bool           `json:"autopilot"`
 		Expression map[string]any `json:"expression"`
 		Algorithm  string         `json:"algorithm"`
@@ -729,13 +731,14 @@ func (s *Server) listRulesTool(ctx context.Context) (any, error) {
 	}
 	type cr struct {
 		ID         string            `json:"id"`
+		Hosts      []string          `json:"hosts,omitempty"`
 		Expression map[string]any    `json:"expression"`
 		Settings   snapshot.Settings `json:"settings"`
 	}
 	rls, crs := []rl{}, []cr{}
 	for _, r := range v.Config.RateLimitRules {
 		// Expressions carry literals people and the model wrote, such as paths.
-		x := rl{ID: r.ID, Autopilot: isOverlay(r.ID), Expression: untrusted(expr.Render(r.Expression)), Algorithm: r.Algorithm, Limit: r.Limit,
+		x := rl{ID: r.ID, Hosts: r.Hosts, Replaces: r.Replaces, Autopilot: isOverlay(r.ID), Expression: untrusted(expr.Render(r.Expression)), Algorithm: r.Algorithm, Limit: r.Limit,
 			Period: time.Duration(r.Period).String(), Key: r.Key, Action: r.Action}
 		if !r.ExpiresAt.IsZero() {
 			x.ExpiresAt = &r.ExpiresAt
@@ -743,7 +746,7 @@ func (s *Server) listRulesTool(ctx context.Context) (any, error) {
 		rls = append(rls, x)
 	}
 	for _, r := range v.Config.ConfigRules {
-		crs = append(crs, cr{ID: r.ID, Expression: untrusted(expr.Render(r.Expression)), Settings: r.Settings})
+		crs = append(crs, cr{ID: r.ID, Hosts: r.Hosts, Expression: untrusted(expr.Render(r.Expression)), Settings: r.Settings})
 	}
 	return map[string]any{"version": v.Version, "rate_limit_rules": rls, "config_rules": crs}, nil
 }

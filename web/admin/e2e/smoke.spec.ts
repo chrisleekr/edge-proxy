@@ -1480,7 +1480,8 @@ test('the sidebar groups pages by job', async () => {
   await page.goto('/');
   const main = page.getByRole('navigation', { name: 'Main' });
   // Headings and links in document order, so each link sits under its group.
-  await expect(main.locator('p, a')).toHaveText([
+  // Not the host links, which come from traffic and drafts.
+  await expect(main.locator('p, div > a')).toHaveText([
     'Monitor', 'Dashboard', 'Stats', 'War room', 'Routes', 'Fleet', 'Notifications', 'Autopilot',
     'Policy', 'Rules', 'Value lists', 'IP lists', 'Templates', 'CORS policies', 'Issuers', 'Settings',
     'Release', 'Tests and simulate', 'Publish', 'Versions',
@@ -1554,6 +1555,186 @@ test('the audit log files a model price under Settings', async () => {
   await expect(page.getByRole('cell', { name: 'settings.autopilot_price' }).first()).toBeVisible();
 });
 
+// Lists by exact name: a host's page has two lists per phase, the shared rules and its own.
+const phaseList = (name: string) => page.getByRole('list', { name, exact: true });
+const phaseCard = (name: string) => phaseList(name).locator('..');
+const applyRule = async () => {
+  const apply = page.getByRole('button', { name: 'Apply to draft' });
+  await expect(apply).toBeEnabled();
+  await apply.click();
+};
+
+test('a host seen in traffic is listed under Rules without being typed', async () => {
+  // Before the host tests, since the reload drops an unsaved draft.
+  // Mocked: the host must be in the observed routes whatever other tests ingested.
+  await page.route(/\/api\/observed-routes\?hours=25/, (r) =>
+    r.fulfill({
+      json: {
+        routes: [
+          { id: 1, method: 'GET', host: 'seen.example.com', template: '/', requests: 5 },
+          { id: 2, method: '*', host: '*', template: '*', requests: 9 },
+        ],
+        suggestions: [],
+      },
+    }),
+  );
+  try {
+    await page.goto('/rules');
+    const hostList = page.getByRole('navigation', { name: 'Main' }).getByRole('list', { name: 'Rules by host' });
+    await expect(hostList).toContainText('Seen in traffic');
+    await expect(hostList.getByRole('link', { name: '*', exact: true })).toHaveCount(0);
+    await hostList.getByRole('link', { name: 'seen.example.com' }).click();
+    await expect(page).toHaveURL(/\/rules\?host=seen\.example\.com$/);
+    await expect(hostList.getByRole('link', { name: 'seen.example.com' })).toHaveAttribute('aria-current', 'page');
+  } finally {
+    await page.unroute(/\/api\/observed-routes\?hours=25/);
+  }
+});
+
+test('a host has its own page under Rules, found from the sidebar and Find, where its rules override the shared ones', async () => {
+  await page.goto('/rules');
+  const side = page.getByRole('navigation', { name: 'Main' });
+  const hostList = side.getByRole('list', { name: 'Rules by host' });
+  // The seeded traffic already lists api.example.com as seen, so no host is known absent here.
+
+  await phaseCard('Access rules').getByRole('button', { name: 'Add access rule' }).click();
+  await page.getByLabel('Rule ID').fill('shared-access');
+  await page.getByLabel(/^Action/).selectOption('log');
+  await applyRule();
+
+  await page.getByLabel('Other host', { exact: true }).fill('API.example.com');
+  await page.getByRole('button', { name: 'Open host' }).click();
+  await expect(page).toHaveURL(/\/rules\?host=api\.example\.com$/);
+  await expect(page.getByRole('heading', { name: 'api.example.com', exact: true })).toBeVisible();
+  await expect(hostList.getByRole('link', { name: 'api.example.com' })).toHaveAttribute('aria-current', 'page');
+  await expect(hostList.getByRole('link', { name: 'All hosts' })).not.toHaveAttribute('aria-current', 'page');
+
+  await phaseCard('Access rules').getByRole('button', { name: 'Add access rule' }).click();
+  await expect(page.getByLabel('Host 1', { exact: true })).toHaveValue('api.example.com');
+  await page.getByLabel('Rule ID').fill('api-access');
+  await page.getByLabel(/^Action/).selectOption('block');
+  await applyRule();
+  // Back on the host's page, with the shared rule it overrides.
+  await expect(page).toHaveURL(/\/rules\?host=api\.example\.com$/);
+  await expect(phaseList('Access rules').getByRole('link', { name: 'api-access', exact: true })).toBeVisible();
+  await expect(phaseList('Access rules for every host')).toContainText('block also set by api-access');
+
+  // The shared page lists only shared rules and links to the host.
+  await hostList.getByRole('link', { name: 'All hosts' }).click();
+  await expect(phaseList('Access rules').getByRole('link', { name: 'api-access', exact: true })).toHaveCount(0);
+  await expect(page.getByText('Also for one host:').first()).toContainText('api.example.com (1)');
+
+  // A shared rule added now lands before the host rule instead of failing the check.
+  await phaseCard('Access rules').getByRole('button', { name: 'Add access rule' }).click();
+  await page.getByLabel('Rule ID').fill('later-shared');
+  await page.getByLabel(/^Action/).selectOption('log');
+  await applyRule();
+  await expect(phaseList('Access rules').getByRole('link', { name: 'later-shared', exact: true })).toBeVisible();
+
+  await page.keyboard.press('ControlOrMeta+k');
+  const box = page.getByRole('dialog', { name: 'Find' }).getByRole('combobox', { name: 'Find' });
+  await box.fill('api.example');
+  await expect(page.getByRole('listbox').getByRole('option', { name: /^api\.example\.com\s*host$/ })).toBeVisible();
+  await box.press('Enter');
+  await expect(page).toHaveURL(/\/rules\?host=api\.example\.com$/);
+  await expect(hostList.getByRole('link', { name: 'api.example.com' })).toHaveAttribute('aria-current', 'page');
+});
+
+test('the phone drawer lists the hosts under Rules and opens one', async () => {
+  // In-app only: the unsaved draft lives in the page, so a reload would drop it.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.getByRole('button', { name: 'Menu' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Menu' });
+  await drawer.getByRole('link', { name: 'All hosts' }).click();
+  await expect(page).toHaveURL(/\/rules$/);
+  await expect(drawer).toBeHidden();
+  await page.getByRole('button', { name: 'Menu' }).click();
+  await drawer.getByRole('link', { name: 'api.example.com' }).click();
+  await expect(page).toHaveURL(/\/rules\?host=api\.example\.com$/);
+  await expect(drawer).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'api.example.com', exact: true })).toBeVisible();
+  // Back on the address the drawer last opened on, it stays closed.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/rules$/);
+  await expect(drawer).toBeHidden();
+  await page.setViewportSize(size);
+});
+
+test('a host rule that replaces a shared rate limit marks it, and renaming or deleting the shared rule leaves no dangling reference', async () => {
+  const hostLink = () => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'api.example.com' });
+  // A shared rule that is not site-wide, since a site-wide rule can't be replaced.
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'All hosts' }).click();
+  await phaseCard('Rate limit rules').getByRole('button', { name: 'Add rate limit rule' }).click();
+  await page.getByLabel('Rule ID').fill('shared-login');
+  await page.locator('.ruleGroup-addRule').first().click();
+  const first = page.locator('.rule').nth(0);
+  await first.locator('.rule-fields').selectOption('http.request.uri.path');
+  await first.getByLabel('Value').fill('/shared-login');
+  await page.getByLabel('Over the limit').selectOption('block');
+  await applyRule();
+
+  await hostLink().click();
+  await phaseCard('Rate limit rules').getByRole('button', { name: 'Add rate limit rule' }).click();
+  await page.getByLabel('Rule ID').fill('api-login');
+  await page.getByRole('button', { name: '+ Add a replaced rule' }).click();
+  await page.getByLabel('Replaced rule 1', { exact: true }).fill('shared-login');
+  // A new rule only logs, so replacing a blocking rule with it is warned about.
+  await expect(page.getByRole('status').filter({ hasText: 'which blocks, with a rule that only logs' })).toBeVisible();
+  await applyRule();
+  await expect(page).toHaveURL(/\/rules\?host=api\.example\.com$/);
+  await expect(phaseList('Rate limit rules for every host')).toContainText('replaced by api-login where it matches');
+
+  // Renaming the shared rule rewrites the reference, and the check accepts the draft.
+  await phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login', exact: true }).click();
+  await page.getByLabel('Rule ID').fill('shared-login-2');
+  await applyRule();
+  await hostLink().click();
+  await expect(phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login-2', exact: true })).toBeVisible();
+  await expect(phaseList('Rate limit rules for every host')).toContainText('replaced by api-login where it matches');
+
+  // Deleting it strips the reference instead of leaving one the save would refuse.
+  await phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login-2', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete rule' }).click();
+  await confirm('Delete rule');
+  await hostLink().click();
+  await page.getByRole('link', { name: 'api-login', exact: true }).click();
+  await expect(page.getByLabel('Replaced rule 1', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+});
+
+test('a host\'s rules reorder among themselves and leave the shared rules where they are', async () => {
+  for (const id of ['api-headers-a', 'api-headers-b']) {
+    await phaseCard('Request header rules').getByRole('button', { name: 'Add request header rule' }).click();
+    await page.getByLabel('Rule ID').fill(id);
+    await page.getByLabel('Operation 1', { exact: true }).selectOption('remove');
+    await page.getByLabel('Header name').fill(`x-${id}`);
+    await applyRule();
+  }
+  const ids = () => phaseList('Request header rules').getByRole('link').allTextContents();
+  await expect.poll(ids).toEqual(['api-headers-a', 'api-headers-b']);
+  // Each key waits for its announcement: the list is measured after the pick-up.
+  const said = phaseCard('Request header rules').getByRole('status');
+  await page.getByRole('button', { name: 'Move api-headers-b' }).focus();
+  await page.keyboard.press('Space');
+  await expect(said).toContainText('Rule api-headers-b would move to position 2 of 2.');
+  await page.keyboard.press('ArrowUp');
+  await expect(said).toContainText('Rule api-headers-b would move to position 1 of 2.');
+  await page.keyboard.press('Space');
+  await expect.poll(ids).toEqual(['api-headers-b', 'api-headers-a']);
+  // Leaves the saved draft as it was for the tests after this one.
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await confirm('Discard changes');
+});
+
+test('a rule started from a route fills Hosts instead of a host condition', async () => {
+  await page.goto('/routes');
+  const route = (await page.locator('tbody tr').filter({ hasText: '/login' }).getByRole('link').first().getAttribute('href'))!.split('/').pop();
+  await page.goto(`/rules/rate_limit/?route=${route}`);
+  await expect(page.getByLabel('Host 1', { exact: true })).toHaveValue('api.example.com');
+  await expect(page.getByTestId('preview-text')).not.toContainText('http.host');
+});
+
 test('at 1280 pixels wide no page scrolls sideways or has a serious accessibility problem', async () => {
   const size = page.viewportSize()!;
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -1562,6 +1743,7 @@ test('at 1280 pixels wide no page scrolls sideways or has a serious accessibilit
   const pages: [string, string][] = [
     ['/', 'Dashboard'],
     ['/rules', 'Rules'],
+    ['/rules?host=api.example.com', 'api.example.com'],
     ['/rules/rate_limit/login', 'Edit login'],
     ['/templates', 'Templates'],
     ['/templates/rate_limited', 'rate_limited'],

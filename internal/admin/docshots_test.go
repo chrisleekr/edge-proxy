@@ -108,6 +108,27 @@ func TestDocScreenshots(t *testing.T) {
 	}
 	block := "block"
 	full.ConfigRules = append(full.ConfigRules, snapshot.ConfigRule{ID: "block-tools", Expression: blockRule, Settings: snapshot.Settings{Block: &block}})
+	// One host's own rules, after every rule for all hosts: an access rule on a
+	// path the demo's tests don't use, and a login limit that replaces the shared one.
+	hostPath, err := expr.Parse(`starts_with(http.request.uri.path, "/api/v2/")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiCORS := "web-app"
+	full.ConfigRules = append(full.ConfigRules, snapshot.ConfigRule{ID: "api-v2-cors", Hosts: []string{"api.example.com"}, Expression: hostPath, Settings: snapshot.Settings{CORSPolicy: &apiCORS}})
+	for _, r := range full.RateLimitRules {
+		if r.ID == "login-per-ip" {
+			r.ID, r.Hosts, r.Replaces, r.Limit = "api-login-per-ip", []string{"api.example.com"}, []string{"login-per-ip"}, 10
+			full.RateLimitRules = append(full.RateLimitRules, r)
+			break
+		}
+	}
+	// The host rule now answers the demo's login test on that host.
+	for i := range demo.Tests {
+		if demo.Tests[i].Name == "login is limited per IP" {
+			demo.Tests[i].Expect.RateLimitRules = &[]string{"api-login-per-ip"}
+		}
+	}
 	// Outside the route-flow sample IP and the demo's traffic addresses, so
 	// counts don't change; the route flow shows the not-on-the-list note.
 	full.Global.ClientAllowlist = []string{"203.0.113.64/27", "2001:db8:f00::/48"}

@@ -58,6 +58,7 @@ The pages: [Access](access.md), [Rate limits](rate-limits.md), [Browsers](browse
 | I want to | Case |
 |---|---|
 | Slow down password guessing on a login form | [Slow down login guessing](rate-limits.md#slow-down-login-guessing) |
+| Give one host a higher login limit | [Raise the login limit for one host](rate-limits.md#raise-the-login-limit-for-one-host) |
 | Give each signed-in user a quota | [Limit each signed-in user, and anonymous callers by IP](rate-limits.md#limit-each-signed-in-user-and-anonymous-callers-by-ip) |
 | Cap each tenant per day | [Cap each tenant per day](rate-limits.md#cap-each-tenant-per-day) |
 | Limit each partner API key | [Limit each partner API key](rate-limits.md#limit-each-partner-api-key) |

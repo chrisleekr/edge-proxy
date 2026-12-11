@@ -302,7 +302,7 @@ Open a route for its figures:
 
 Actions on a route:
 
-- **Add rule for this route** opens a new access, rate limit or header rule whose condition matches the route's host, method and path. A path with a placeholder becomes a `wildcard` condition, and its `*` also matches deeper paths, so narrow it if the rule should match this route only.
+- **Add rule for this route** opens a new access, rate limit or header rule whose **Hosts** is the route's host and whose condition matches its method and path. The overflow route `*` has no host, so its rule is for every host. A path with a placeholder becomes a `wildcard` condition, and its `*` also matches deeper paths, so narrow it if the rule should match this route only.
 - **Investigate**, with `autopilot.manage`, asks the [autopilot](../use/autopilot.md#reading-a-case) about the route and opens the case.
 - **Delete** deletes one route and its history.
 - Deleting and grouping routes need the publisher or admin role, and each is recorded in the audit log.

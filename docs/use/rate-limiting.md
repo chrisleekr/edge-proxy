@@ -35,6 +35,8 @@ This is the rule's **Then** block in the UI; its expression (here `http.request.
 | `penalty` | Optional, 1s to 24h: once over the limit, stay blocked this long |
 | `fail_mode` | What to do when Valkey can't answer: `open`, `closed` or `local` |
 | `expires_at` | Optional, an RFC 3339 time such as `"2026-11-01T00:00:00Z"`: the rule stops running then. See [Rules that expire](#rules-that-expire) |
+| `hosts` | Optional: only requests to these hosts. Empty means every host. See [Rules for one host](policy.md#rules-for-one-host) |
+| `replaces` | Optional, needs `hosts`: IDs of rules for every host that stand down on requests this rule matches. See [Replacing a shared rule for one host](#replacing-a-shared-rule-for-one-host) |
 
 ## Before you block: shadow mode
 
@@ -326,9 +328,24 @@ The answer is 429, and `per-ip` still counted the request. Both rules were check
 
 Limits per request:
 
-- **Site-wide rules** (expression `true`) always run. At most 2 are allowed.
+- **Site-wide rules** (expression `true`, no `hosts`) always run. At most 2 are allowed. A rule with `hosts` is never site-wide.
 - **Up to 5 other matching rules** run, blocking rules first, then `log` rules. Requests that matched more are counted in `edge_ratelimit_rules_capped_total`.
 - Blocking rules go first because clients choose which rules match through what they send. Otherwise five matching `log` rules could push a login limit out of evaluation.
+- **Within each group, stored order decides.** Rules with `hosts` are not moved to the end, so they take slots in the order you keep them, and the later rules are the ones dropped past 5.
+
+## Replacing a shared rule for one host
+
+Every matching rule counts, so a rule for one host adds to the shared rules and can't loosen them. To give a host a higher limit, list the shared rule in `replaces`. The shared rule then stands down on requests the host rule matches, and the host rule limits them instead.
+
+- **Only where the host rule matches.** A shared `login` rule replaced by a host rule for `POST /login` still limits `GET /login` on that host, and every request on other hosts.
+- **Needs `hosts`.** A rule replaces others only on its own hosts.
+- **Can't have `expires_at`.** An expired rule is skipped, so the host would have neither limit.
+- **What it can name.** A rule for every host that is not site-wide. A site-wide rule, a rule with `hosts` and an autopilot rule are refused.
+- **A log rule replacing a blocking one warns.** The host's matching requests are no longer limited.
+- **Several hosts share one counter.** A rule listing several hosts counts them in one bucket per key, unless its `key` includes `host`. Add `host` next to `ip` to count each host apart.
+- **Renaming or deleting a replaced rule.** The rule editor updates `replaces` in the other rules. In JSON you must change it yourself, since the save is refused while a name is missing.
+
+[Raise the login limit for one host](cases/rate-limits.md#raise-the-login-limit-for-one-host) is a ready example.
 
 ## When Valkey fails
 

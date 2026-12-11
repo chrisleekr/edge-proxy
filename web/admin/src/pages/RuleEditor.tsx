@@ -3,10 +3,10 @@ import { useContext, useEffect, useState } from 'react';
 import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import { api, type Checked, type Config, type Issue, type Json, type JsonObject, type Rendered, type Rule, type Schema, useCan } from '../api';
 import { useDraft } from '../draft';
-import { phaseOf, phases, ruleLink, rulesOf } from '../phases';
-import { Link, loc, navigate, useLeaveGuard } from '../router';
+import { phaseOf, phases, ruleLink, rulesOf, withRule } from '../phases';
+import { Link, navigate, useLeaveGuard, useSearch } from '../router';
 import { RuleBuilder, toAST, usePreview } from '../RuleBuilder';
-import { Errors, RuleForm } from '../RuleForms';
+import { Errors, Lines, RuleForm, setField } from '../RuleForms';
 import { ipListsQuery } from './IPLists';
 import { Button, CanWrite, Card, CodeEditor, ConfirmButton, Editable, ErrorBox, Hint, Input, Issues, JsonEditor, NotFound, Notice, Page, Pending, ReadOnlyNote, Reference } from '../ui';
 import { Investigate } from './Autopilot';
@@ -87,6 +87,9 @@ const asGroup = (e: Json): RuleGroupType => {
 
 type PhaseKey = NonNullable<ReturnType<typeof phaseOf>>['key'];
 
+// placement is where the check and Apply put the rule, so errors map to it.
+const placement = (key: PhaseKey, config: Config, index: number, rule: JsonObject) => withRule(key, config[key] ?? [], index, rule as Rule).index;
+
 // useRuleCheck asks the server to validate the draft with this rule in it,
 // exactly as a save would. A result counts only for the input it checked,
 // so Apply waits until what is on screen has been checked.
@@ -95,17 +98,16 @@ function useRuleCheck(config: Config, key: PhaseKey | undefined, index: number, 
   useEffect(() => {
     if (!key) return;
     const ctl = { cancelled: false };
-    const base = `config.${key}[${index}]`;
+    const base = `config.${key}[${placement(key, config, index, rule)}]`;
     const t = setTimeout(() => {
       // Text is parsed first; a syntax error is the rule's problem, not a failed check.
       const expression = text === undefined ? Promise.resolve(rule.expression) : api<{ ast: Json }>('POST', '/api/expr/parse', { text }).then((r) => r.ast);
       expression
         .then(
           (ast) => {
-            const list = config[key] ?? [];
-            const r = { ...rule, expression: ast } as Rule;
-            const next = { ...config, [key]: index < list.length ? list.map((x, i) => (i === index ? r : x)) : [...list, r] };
-            return api<Checked>('POST', '/api/draft/check', { config: next });
+            // Placed as Apply would, so an all-host rule's errors stay on its own path.
+            const { list: placed } = withRule(key, config[key] ?? [], index, { ...rule, expression: ast } as Rule);
+            return api<Checked>('POST', '/api/draft/check', { config: { ...config, [key]: placed } });
           },
           (e: Error): Checked => ({ errors: [{ path: `${base}.expression`, message: e.message }], warnings: [] }),
         )
@@ -129,18 +131,20 @@ const mine = (issues: Issue[] | undefined, base: string) => (issues ?? []).filte
 // RuleEditor edits a rule. A new rule opened from a route (?route=<id>)
 // starts with a condition that matches that route.
 export function RuleEditor({ phase, id }: { phase: string; id: string }) {
-  const route = id ? null : new URLSearchParams(loc().search).get('route');
+  const [search] = useSearch();
+  const route = id ? null : search.get('route');
   const cond = useQuery({
     queryKey: ['route-condition', route],
-    queryFn: () => api<{ expression: Json; text: string }>('GET', `/api/observed-routes/${route}/condition`),
+    queryFn: () => api<{ expression: Json; text: string; host?: string }>('GET', `/api/observed-routes/${route}/condition`),
     enabled: !!route,
   });
-  if (!route) return <Editor phase={phase} id={id} />;
+  const host = search.get('host') ?? '';
+  if (!route) return <Editor phase={phase} id={id} host={host} />;
   if (!cond.data) return <Pending error={cond.error} />;
-  return <Editor phase={phase} id={id} start={cond.data.expression} from={cond.data.text} />;
+  return <Editor phase={phase} id={id} host={cond.data.host ?? host} start={cond.data.expression} from={cond.data.text} />;
 }
 
-function Editor({ phase, id, start, from }: { phase: string; id: string; start?: Json; from?: string }) {
+function Editor({ phase, id, host, start, from }: { phase: string; id: string; host: string; start?: Json; from?: string }) {
   const p = phaseOf(phase);
   const d = useDraft();
   const canWrite = useContext(CanWrite);
@@ -150,7 +154,7 @@ function Editor({ phase, id, start, from }: { phase: string; id: string; start?:
   const [ruleID, setRuleID] = useState(existing?.id ?? '');
   const [query, setQuery] = useState<RuleGroupType>(() => asGroup(existing?.expression ?? start ?? { combinator: 'and', rules: [] }));
   const [rest, setRest] = useState<JsonObject>(() => {
-    if (!existing) return p?.blank ?? {};
+    if (!existing) return { ...p?.blank, ...(host ? { hosts: [host] } : {}) };
     const { id: _, expression: __, ...r } = existing;
     return r;
   });
@@ -169,16 +173,19 @@ function Editor({ phase, id, start, from }: { phase: string; id: string; start?:
   const list = p ? rulesOf(d.config, p.key) : [];
   const index = existing ? list.indexOf(existing) : list.length;
   const check = useRuleCheck(d.config, p?.key, index, { id: ruleID, expression: toAST(query), ...rest }, text, `${snapshot}\u0000${text ?? ''}`);
-  const base = `config.${p?.key}[${index}]`;
+  const base = `config.${p?.key}[${p ? placement(p.key, d.config, index, { id: ruleID, expression: toAST(query), ...rest }) : index}]`;
   // A new rule shows problems from its first edit, not before anything is
   // typed; an empty ID is explained by its field's hint. Apply stays off.
   const quiet = (is: Issue[]) => (existing || changed ? is : []).filter((i) => ruleID || i.path !== 'id');
   const all = mine(check?.checked?.errors, base);
   const errors = quiet(all);
-  const warnings = quiet(mine(check?.checked?.warnings, base));
+  // The server prefixes errors with config. but not policy warnings.
+  const warnings = quiet(mine(check?.checked?.warnings?.map((i) => ({ ...i, path: i.path.replace(/^(?!config\.)/, 'config.') })), base));
   const at = (f: string) => errors.filter((i) => i.path === f || i.path.startsWith(`${f}.`) || i.path.startsWith(`${f}[`));
   useLeaveGuard(changed ? 'This rule has changes not applied to the draft. Leave and lose them?' : undefined);
-  const back: [string, string] = ['/rules', 'Back to rules'];
+  // Back to the host view this editor was opened from, if the rule is still for that host.
+  const backTo = (r?: Rule) => (host && (!r || r.hosts?.includes(host)) ? `/rules?host=${encodeURIComponent(host)}` : '/rules');
+  const back: [string, string] = [backTo(), 'Back to rules'];
   if (!p) {
     // Someone typed a rule's ID where the list name goes.
     const to = ruleLink(d.config, phase);
@@ -237,14 +244,30 @@ function Editor({ phase, id, start, from }: { phase: string; id: string; start?:
     }
     const rule: Rule = { id: ruleID, expression, ...rest };
     d.setConfig((c) => {
-      const list = rulesOf(c, p.key);
-      return { ...c, [p.key]: existing ? list.map((r) => (r.id === existing.id ? rule : r)) : [...list, rule] };
+      const at = existing ? rulesOf(c, p.key).findIndex((r) => r.id === existing.id) : -1;
+      const next = { ...c, [p.key]: withRule(p.key, rulesOf(c, p.key), at < 0 ? Infinity : at, rule).list };
+      // A renamed rate-limit rule keeps the rules that replace it pointing at it.
+      return existing && existing.id !== ruleID ? { ...next, rate_limit_rules: next.rate_limit_rules?.map(renamed) ?? null } : next;
     });
-    navigate('/rules', { force: true });
+    navigate(backTo(rule), { force: true });
   };
+  const renamed = (r: Rule) => (r.replaces?.includes(existing?.id ?? '') ? { ...r, replaces: r.replaces.map((x) => (x === existing?.id ? ruleID : x)) } : r);
+  // A deleted rule leaves no dangling replaces behind; the server would refuse the save.
   const remove = () => {
-    d.setConfig((c) => ({ ...c, [p.key]: rulesOf(c, p.key).filter((r) => r.id !== existing?.id) }));
-    navigate('/rules', { force: true });
+    d.setConfig((c) => {
+      const next = { ...c, [p.key]: rulesOf(c, p.key).filter((r) => r.id !== existing?.id) };
+      if (p.key !== 'rate_limit_rules') return next;
+      return {
+        ...next,
+        rate_limit_rules: (next.rate_limit_rules ?? []).map((r) => {
+          if (!r.replaces?.includes(existing?.id ?? '')) return r;
+          const { replaces: _, ...rest } = r;
+          const left = r.replaces.filter((x) => x !== existing?.id);
+          return left.length ? { ...rest, replaces: left } : rest;
+        }),
+      };
+    });
+    navigate(backTo(), { force: true });
   };
   // Screens, links and Delete find a rule by its ID, so a second rule with
   // the same ID could not be opened or removed on its own.
@@ -279,7 +302,7 @@ function Editor({ phase, id, start, from }: { phase: string; id: string; start?:
             </ConfirmButton>
           )}
           {existing && <Investigate target={{ rule: existing.id }} name={existing.id} />}
-          <Button onClick={() => navigate('/rules')}>{canWrite ? 'Cancel' : 'Back to rules'}</Button>
+          <Button onClick={() => navigate(backTo())}>{canWrite ? 'Cancel' : 'Back to rules'}</Button>
           {canWrite && (
             <Button variant="primary" disabled={!!blocked} onClick={() => void apply()}>
               Apply to draft
@@ -368,6 +391,34 @@ function Editor({ phase, id, start, from }: { phase: string; id: string; start?:
             )}
             {preview && 'failed' in preview && <Issues issues={[{ path: '', message: preview.failed }]} />}
           </section>
+        </Card>
+        <Card title="Applies to" intro="Which hosts the rule is for.">
+          <div className="flex flex-col gap-4">
+            <Lines
+              label="Hosts"
+              item="Host"
+              noun="host"
+              path="hosts"
+              values={rest.hosts}
+              at={at}
+              placeholder="api.example.com"
+              hint="Only requests to these hosts. Empty means every host. Host access and header rules run after the rules for every host, so they override them."
+              onChange={(x) => setRest(setField(rest, 'hosts', x.length ? x : undefined))}
+            />
+            {p.key === 'rate_limit_rules' && (
+              <Lines
+                label="Replaces"
+                item="Replaced rule"
+                noun="replaced rule"
+                path="replaces"
+                values={rest.replaces}
+                at={at}
+                placeholder="login-per-ip"
+                hint="Rules for every host that stand down wherever this rule matches."
+                onChange={(x) => setRest(setField(rest, 'replaces', x.length ? x : undefined))}
+              />
+            )}
+          </div>
         </Card>
         <Card title="Then" intro={asJSON ? 'What the rule does, as JSON.' : 'What the rule does. Every choice is checked as you make it.'}>
           {asJSON ? (

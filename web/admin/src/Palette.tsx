@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { api, useCan } from './api';
 import { useOptionalDraft } from './draft';
-import { phases, rulesOf } from './phases';
+import { hostsOf, phases, rulesOf } from './phases';
 import { allowed, nav } from './nav';
 import { navigate } from './router';
 import { Modal } from './ui';
@@ -41,11 +41,17 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const users = useQuery({ queryKey: ['users'], queryFn: () => api<{ id: string; username: string }[]>('GET', '/api/users'), enabled: can('users.manage') });
   const typed = text.trim();
   const q = typed.toLowerCase();
+  const ruleHosts = draft ? hostsOf(draft.config) : [];
   const all = [
     // Rules come first: a rule is what an ID most often names.
     ...(draft
       ? phases.flatMap((p) => rulesOf(draft.config, p.key).map((r) => ({ label: r.id, kind: p.title.toLowerCase().replace(/s$/, ''), to: `/rules/${p.phase}/${encodeURIComponent(r.id)}` })))
       : []),
+    ...ruleHosts.map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
+    // Hosts seen in traffic, past the few the menu lists.
+    ...[...new Set((routes.data?.routes ?? []).map((r) => r.host))]
+      .filter((h) => h !== '*' && !ruleHosts.includes(h))
+      .map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
     ...nav.flatMap((g) => g.links.filter((l) => allowed(l, can)).map((l) => ({ label: l.label, kind: 'page', to: l.to }))),
     ...(can('config.read')
       ? [

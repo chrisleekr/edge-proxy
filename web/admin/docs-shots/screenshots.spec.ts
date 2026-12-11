@@ -57,6 +57,7 @@ test('docs screenshots', async ({ page }) => {
   const pages: [string, string, string][] = [
     ['dashboard', '/?range=1h', 'Dashboard'],
     ['rules', '/rules?range=1h', 'Rules'],
+    ['rules-host', '/rules?host=api.example.com&range=1h', 'api.example.com'],
     ['publish', '/publish', 'Publish'],
     ['versions', '/versions', 'Versions'],
     ['fleet', '/fleet', 'Fleet'],

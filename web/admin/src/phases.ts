@@ -22,6 +22,7 @@ export const phases: {
     info: 'Runs first, before the token is checked and the locale is picked, so these rules cannot match on JWT claims or the locale. The other two phases can.',
     blank: { settings: {} },
     fields: [
+      ['hosts', 'Optional list of host names, such as ["api.example.com"]. Empty means every host. Host rules run after the rules for every host.'],
       ['auth', 'JWT requirement: {"mode": "none" | "optional" | "required"}. Add "accepted": ["issuer-id"] to accept other issuers than the defaults on the Issuers page.'],
       ['cors_policy', 'Name of a policy on the CORS page. "" turns CORS off for these requests.'],
       ['upstream_timeout', 'How long to wait for the upstream, such as "10s".'],
@@ -43,6 +44,8 @@ export const phases: {
     info: 'Each rule keeps one counter per key in Valkey, shared by every edge, so a limit of 100 means 100 across the fleet. A request is checked against every site-wide rule and up to 5 others, blocking rules first, in one Valkey call. Rules with count_statuses count in each edge\'s memory instead.',
     blank: { algorithm: 'sliding_window', limit: 100, period: '1m', key: ['ip'], on_missing_key: 'fallback_ip', action: 'log', fail_mode: 'open' },
     fields: [
+      ['hosts', 'Optional list of host names, such as ["api.example.com"]. Empty means every host. Host rules run after the rules for every host.'],
+      ['replaces', 'Optional, with hosts: IDs of rate limit rules for every host that stand down wherever this rule matches. Not with expires_at.'],
       ['algorithm', 'fixed_window, sliding_window (smooth, good for logins), token_bucket (allows bursts, good for APIs), leaky_bucket, or distinct to limit different values instead of requests.'],
       ['distinct_of', 'For distinct only: what to count different values of, path, query:<name>, ip, asnum or ja4. Limit is at most 1,000.'],
       ['count_statuses', 'Optional, such as ["404", "4xx"]: count only upstream responses with these statuses, in each edge\'s memory. Not with distinct; 5xx is refused.'],
@@ -64,6 +67,7 @@ export const phases: {
     info: 'Runs last, just before the request goes upstream. Headers the edge manages, such as X-Forwarded-For and X-Edge-*, are always set from trusted values; these rules cannot change them.',
     blank: { ops: [{ op: 'set' }] },
     fields: [
+      ['hosts', 'Optional list of host names, such as ["api.example.com"]. Empty means every host. Host rules run after the rules for every host.'],
       ['set, append', '{"op": "set", "name": "x-tenant", "value": "acme"}. Append adds a value instead of replacing.'],
       ['remove', '{"op": "remove", "name": "cookie"}'],
       ['copy, rename', '{"op": "copy", "from": "x-old", "to": "x-new"}'],
@@ -88,4 +92,19 @@ export const rulesOf = (c: Config, key: (typeof phases)[number]['key']) => c[key
 export function ruleLink(cfg: Config | undefined, id: string) {
   const p = cfg && phases.find((x) => rulesOf(cfg, x.key).some((r) => r.id === id));
   return p && `/rules/${p.phase}/${encodeURIComponent(id)}`;
+}
+
+// In the access and header phases host rules follow every all-host rule so
+// they override it, and the server refuses any other order. Rate-limit order
+// only decides which matches fill the per-request cap, so it is kept as stored.
+export const ordered = (key: (typeof phases)[number]['key'], rules: Rule[]) =>
+  key === 'rate_limit_rules' ? rules : [...rules.filter((r) => !r.hosts?.length), ...rules.filter((r) => r.hosts?.length)];
+
+export const hostsOf = (c: Config) => [...new Set(phases.flatMap((p) => rulesOf(c, p.key).flatMap((r) => r.hosts ?? [])))].sort();
+
+// withRule puts rule in place of the rule at index, or adds it, in the order
+// the server expects, and returns where it landed so check errors map to it.
+export function withRule(key: (typeof phases)[number]['key'], list: Rule[], index: number, rule: Rule) {
+  const next = ordered(key, index < list.length ? list.map((x, i) => (i === index ? rule : x)) : [...list, rule]);
+  return { list: next, index: next.indexOf(rule) };
 }

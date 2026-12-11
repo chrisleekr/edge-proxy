@@ -215,6 +215,16 @@ func TestRequestAllocations(t *testing.T) {
 		// The list lookup adds no allocation, for a client on a list or not.
 		{"client on an IP list", addDenyRule, "/v1/items", 403, 13, 0, false, "198.51.100.0/24", false},
 		{"client not on an IP list", addDenyRule, "/v1/items?id=1", 200, 36, 0, false, "203.0.113.0/24", false},
+		// Host scoping and a replaced rule add no allocation: the host check is
+		// a map lookup and the replaced rule stands down through a closure.
+		{"host rule replacing a shared rule", func(c *snapshot.Config) {
+			shared := rlRule("shared", `starts_with(http.request.uri.path, "/v1/")`, "token_bucket", 1_000_000_000, "ip")
+			own := rlRule("api", `starts_with(http.request.uri.path, "/v1/items")`, "token_bucket", 1_000_000_000, "ip")
+			shared.FailMode, own.FailMode = "local", "local"
+			own.Hosts, own.Replaces = []string{"api.example.com"}, []string{"shared"}
+			c.RateLimitRules = []snapshot.RateLimitRule{shared, own}
+			c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "api-body", Hosts: []string{"api.example.com"}, Expression: mustParse("true"), Settings: snapshot.Settings{BodyLimit: new(int64(2048))}})
+		}, "/v1/items?id=1", 200, 37, 0, false, "", false},
 		// A real browser's headers and page path, which signals and stats read.
 		{"Chrome navigation allowed and proxied", func(*snapshot.Config) {}, browserTarget, 200, 40, 0, false, "", true},
 	}

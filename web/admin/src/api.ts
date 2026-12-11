@@ -111,6 +111,8 @@ export interface Rule {
   key?: string[];
   ops?: Json[];
   settings?: JsonObject;
+  hosts?: string[];
+  replaces?: string[];
   [k: string]: Json;
 }
 

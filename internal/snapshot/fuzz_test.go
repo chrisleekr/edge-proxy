@@ -123,6 +123,22 @@ func FuzzDecodeAndCompile(f *testing.F) {
 		f.Fatalf("variants seed doesn't compile: %v", expr.Issues(errs))
 	}
 	f.Add(vb)
+	// A host access rule, a host rate-limit rule replacing an all-host rule
+	// and a host header rule.
+	withHosts := validEnvelope()
+	addHostRules(withHosts.Active)
+	hb, err := json.Marshal(withHosts)
+	if err != nil {
+		f.Fatal(err)
+	}
+	he, err := Decode(bytes.NewReader(hb))
+	if err != nil {
+		f.Fatalf("hosts seed doesn't decode: %v", err)
+	}
+	if _, errs := CompileEnvelope(he, testDeployment); errs != nil {
+		f.Fatalf("hosts seed doesn't compile: %v", expr.Issues(errs))
+	}
+	f.Add(hb)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		e, err := Decode(bytes.NewReader(data))
 		if err != nil {
