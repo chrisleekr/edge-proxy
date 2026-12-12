@@ -177,14 +177,43 @@ func classify(n expr.Node, phase expr.Phase, lists map[string]expr.ValueList, k 
 	return out
 }
 
-// matchRules classifies every rule of one phase for the route.
-func matchRules(phase expr.Phase, lists map[string]expr.ValueList, k routeKey, ids []string, exprs []expr.Node) []ruleMatch {
+// flowRule is what route flow needs of a rule: its expression, its hosts,
+// and for rate limits the indexes of the rules replacing it.
+type flowRule struct {
+	id         string
+	hosts      []string
+	expr       expr.Node
+	replacedBy []int
+}
+
+// matchRules classifies every rule of one phase for the route. Hosts are
+// checked apart from the expression, as the edge does, so a long host list
+// never meets the expression text limit.
+func matchRules(phase expr.Phase, lists map[string]expr.ValueList, k routeKey, rules []flowRule) []ruleMatch {
+	cls := make([]int, len(rules))
+	deps := make([]map[string]bool, len(rules))
+	for i, r := range rules {
+		cls[i], deps[i] = -1, map[string]bool{}
+		if len(r.hosts) == 0 || slices.Contains(r.hosts, k.host) {
+			cls[i] = classify(expr.Normalize(r.expr), phase, lists, k, deps[i])
+		}
+	}
 	out := []ruleMatch{}
-	for i, n := range exprs {
-		deps := map[string]bool{}
-		m := ruleMatch{ID: ids[i], Match: [...]string{matchNever, matchDepends, matchAlways}[classify(expr.Normalize(n), phase, lists, k, deps)+1]}
+	for i, r := range rules {
+		c := cls[i]
+		// The edge skips a replaced rule only when a replacing rule is
+		// checked, and a missing key part or the slot cap can prevent that,
+		// so a replacer that may match leaves this rule depending on it.
+		for _, j := range r.replacedBy {
+			if c != -1 && cls[j] != -1 {
+				c = 0
+				deps[i]["rule "+rules[j].id] = true
+				maps.Copy(deps[i], deps[j])
+			}
+		}
+		m := ruleMatch{ID: r.id, Match: [...]string{matchNever, matchDepends, matchAlways}[c+1]}
 		if m.Match == matchDepends {
-			m.DependsOn = slices.Sorted(maps.Keys(deps))
+			m.DependsOn = slices.Sorted(maps.Keys(deps[i]))
 		}
 		out = append(out, m)
 	}
@@ -276,28 +305,34 @@ func (s *Server) routeFlow(w http.ResponseWriter, r *http.Request, _ *principal)
 			}
 		}
 	}
-	var ids []string
-	var exprs []expr.Node
+	var rules []flowRule
 	for _, x := range cfg.ConfigRules {
-		ids, exprs = append(ids, x.ID), append(exprs, x.Expression)
+		rules = append(rules, flowRule{id: x.ID, hosts: x.Hosts, expr: x.Expression})
 	}
-	out.Rules["config"] = matchRules(expr.PhaseConfig, cfg.Global.Lists, k, ids, exprs)
-	ids, exprs = nil, nil
+	out.Rules["config"] = matchRules(expr.PhaseConfig, cfg.Global.Lists, k, rules)
+	rules = nil
 	for _, x := range cfg.RateLimitRules {
-		ids, exprs = append(ids, x.ID), append(exprs, x.Expression)
+		f := flowRule{id: x.ID, hosts: x.Hosts, expr: x.Expression}
+		for j, o := range cfg.RateLimitRules {
+			if slices.Contains(o.Replaces, x.ID) {
+				f.replacedBy = append(f.replacedBy, j)
+			}
+		}
+		rules = append(rules, f)
 	}
-	out.Rules["rate_limit"] = matchRules(expr.PhaseRateLimit, cfg.Global.Lists, k, ids, exprs)
-	ids, exprs = nil, nil
+	out.Rules["rate_limit"] = matchRules(expr.PhaseRateLimit, cfg.Global.Lists, k, rules)
+	rules = nil
 	for _, x := range cfg.RequestHeaderRules {
-		ids, exprs = append(ids, x.ID), append(exprs, x.Expression)
+		rules = append(rules, flowRule{id: x.ID, hosts: x.Hosts, expr: x.Expression})
 	}
-	out.Rules["request_headers"] = matchRules(expr.PhaseRequestHeaders, cfg.Global.Lists, k, ids, exprs)
+	out.Rules["request_headers"] = matchRules(expr.PhaseRequestHeaders, cfg.Global.Lists, k, rules)
 	return writeJSON(w, http.StatusOK, out)
 }
 
 // routeCondition returns an expression that matches the route, for a new
 // rule to start from. A placeholder segment becomes "*" in a wildcard, which
-// also matches deeper paths; the editor shows the condition to adjust.
+// also matches deeper paths; the editor shows the condition to adjust. A host
+// that can't be a hosts entry is matched in the expression instead.
 func (s *Server) routeCondition(w http.ResponseWriter, r *http.Request, _ *principal) error {
 	id, err := routeID(r)
 	if err != nil {
@@ -319,12 +354,18 @@ func (s *Server) routeCondition(w http.ResponseWriter, r *http.Request, _ *princ
 		path = expr.Node{Field: "http.request.uri.path", Operator: "wildcard", Value: expr.Value{One: pattern}}
 	}
 	n := expr.Node{Combinator: "and", Rules: []expr.Node{
-		{Field: "http.host", Operator: "eq", Value: expr.Value{One: k.host}},
 		{Field: "http.request.method", Operator: "eq", Value: expr.Value{One: k.method}},
 		path,
 	}}
+	host := k.host
+	if host != "" && snapshot.HostProblem(host) != "" {
+		// A hosts entry can't hold this host (an IPv6 literal, say), so the
+		// condition keeps the route scoped by matching the host itself.
+		n.Rules = append([]expr.Node{{Field: "http.host", Operator: "eq", Value: expr.Value{One: host}}}, n.Rules...)
+		host = ""
+	}
 	if issues := expr.Check(n, expr.Env{Phase: expr.PhaseConfig, AllowRegex: s.cfg.Deployment.AllowRegex}); issues != nil {
 		return &problem{Status: http.StatusUnprocessableEntity, Title: "No condition can match this route", Errors: issues}
 	}
-	return writeJSON(w, http.StatusOK, map[string]any{"expression": n, "text": expr.Render(n)})
+	return writeJSON(w, http.StatusOK, map[string]any{"expression": n, "text": expr.Render(n), "host": host})
 }

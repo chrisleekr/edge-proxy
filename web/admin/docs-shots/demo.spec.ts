@@ -70,6 +70,11 @@ test('demo recording', async ({ page }) => {
     if (v > 1) add(`/versions/compare?a=${v - 1}&b=${v}`);
   }
   for (const ph of phases) add(`/rules/${ph}/`);
+  // The sidebar's host links are crawled; the Add buttons on a host's page open these.
+  for (const p of [...seen]) {
+    const host = p.match(/^\/rules\?host=(.+)$/)?.[1];
+    if (host) for (const ph of phases) add(`/rules/${ph}/?host=${host}`);
+  }
   add('/versions/compare');
   add('/value-lists/_new');
   await crawl();

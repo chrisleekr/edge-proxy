@@ -157,7 +157,7 @@ const (
 	// so an edge upgraded first still loads versions saved under older
 	// schemas. Raising MinSchema needs admin to upgrade stored versions.
 	MinSchema       = 1
-	SupportedSchema = 15
+	SupportedSchema = 16
 	// MaxInflightSchema is the first schema whose edges read
 	// global.max_inflight. A config of any schema may set it; admin then
 	// publishes it only once every live edge reads that schema.
@@ -212,6 +212,9 @@ const (
 	// fields. A config of any schema may read them; admin then waits for
 	// edges that read this schema.
 	BodySchema = 15
+	// HostsSchema is the first schema whose edges read a rule's hosts and
+	// replaces. An older edge would run a host rule on every host.
+	HostsSchema = 16
 	// MaxListValues bounds one value list.
 	MaxListValues = 10_000
 	// MaxListUses bounds the value list values compiled across every rule: each
@@ -438,6 +441,9 @@ func Compile(c *Config, d Deployment) (*Compiled, []expr.Issue, []expr.Issue) {
 		if slices.Contains(bodyFields, g.Field) {
 			needs = max(needs, BodySchema)
 		}
+	}
+	if usesHosts(c) {
+		needs = max(needs, HostsSchema)
 	}
 	templates := len(c.Global.Responses)
 	c = upgrade(c)
@@ -1090,10 +1096,15 @@ func (v *validator) configRules() {
 	v.ruleCount("config_rules", len(rs))
 	v.out.ConfigRules = make([]expr.Matcher, len(rs))
 	blockedEarlier := false
+	v.hostsLast("config_rules", ruleHosts(rs, func(r ConfigRule) []string { return r.Hosts }))
 	for i, r := range rs {
 		p := fmt.Sprintf("config_rules[%d]", i)
 		v.ruleID(p, r.ID)
+		v.ruleHostsOK(p, r.Hosts, r.Expression)
 		v.out.ConfigRules[i] = v.expression(p, r.Expression, expr.PhaseConfig)
+		if len(r.Hosts) > 0 {
+			v.out.ConfigRules[i] = hostScoped(v.out.ConfigRules[i], r.Hosts)
+		}
 		v.settings(p+".settings", r.Settings)
 		// The edge resolves body_limit by evaluating the rules that set it
 		// before it reads the body, so such a rule can't read the body.
@@ -1125,7 +1136,7 @@ func (v *validator) configRules() {
 	for i, r := range rs {
 		later := map[string]bool{}
 		for _, l := range rs[i+1:] {
-			if expr.Normalize(l.Expression).IsTrue() {
+			if len(l.Hosts) == 0 && expr.Normalize(l.Expression).IsTrue() {
 				for _, n := range settingNames(l.Settings) {
 					later[n] = true
 				}
@@ -1350,7 +1361,9 @@ func (v *validator) rateLimitRules() {
 	for i, r := range rs {
 		// Count rules take no Valkey slot, so they are not site-wide rules,
 		// and only a rule counting every request is an ip partner.
-		if expr.Normalize(r.Expression).IsTrue() && len(r.CountStatuses) == 0 {
+		// A host rule matching true is not site-wide: the edge skips the
+		// matcher for site-wide rules, so it would run on every host.
+		if siteWide(r) {
 			v.out.SiteWide = append(v.out.SiteWide, i)
 			v.siteWideIP = v.siteWideIP || r.Algorithm != "distinct" && slices.Contains(r.Key, "ip")
 		}
@@ -1358,10 +1371,15 @@ func (v *validator) rateLimitRules() {
 	if len(v.out.SiteWide) > MaxSiteWide {
 		v.err("rate_limit_rules", "has %d rules matching all requests; at most %d are allowed", len(v.out.SiteWide), MaxSiteWide)
 	}
+	v.replaces(rs)
 	for i, r := range rs {
 		p := fmt.Sprintf("rate_limit_rules[%d]", i)
 		v.ruleID(p, r.ID)
+		v.ruleHostsOK(p, r.Hosts, r.Expression)
 		v.out.RateLimitRules[i] = v.expression(p, r.Expression, expr.PhaseRateLimit)
+		if len(r.Hosts) > 0 {
+			v.out.RateLimitRules[i] = hostScoped(v.out.RateLimitRules[i], r.Hosts)
+		}
 		v.spoofableExclusion(p, r.Expression)
 		if !slices.Contains(Algorithms, r.Algorithm) {
 			v.err(p+".algorithm", "must be one of %s", strings.Join(Algorithms, ", "))
@@ -1460,10 +1478,15 @@ func (v *validator) headerRules() {
 	v.out.HeaderRules = make([]expr.Matcher, len(rs))
 	v.out.HeaderValues = make([][]Template, len(rs))
 	bodyRead := readsAny(v.c, func(r expr.Node) bool { return slices.Contains(bodyFields, r.Field) })
+	v.hostsLast("request_header_rules", ruleHosts(rs, func(r HeaderRule) []string { return r.Hosts }))
 	for i, r := range rs {
 		p := fmt.Sprintf("request_header_rules[%d]", i)
 		v.ruleID(p, r.ID)
+		v.ruleHostsOK(p, r.Hosts, r.Expression)
 		v.out.HeaderRules[i] = v.expression(p, r.Expression, expr.PhaseRequestHeaders)
+		if len(r.Hosts) > 0 {
+			v.out.HeaderRules[i] = hostScoped(v.out.HeaderRules[i], r.Hosts)
+		}
 		if len(r.Ops) < 1 || len(r.Ops) > MaxListLen {
 			v.err(p+".ops", "needs 1 to %d operations", MaxListLen)
 		}
@@ -2042,4 +2065,135 @@ func readsSignal(c *Config, names ...string) bool {
 	return readsAny(c, func(r expr.Node) bool {
 		return r.Field == expr.SignalsField && (slices.Contains(names, r.Value.One) || slices.ContainsFunc(r.Value.List, func(s string) bool { return slices.Contains(names, s) }))
 	})
+}
+
+// usesHosts reports whether any rule is limited to hosts. replaces needs hosts, so it is covered.
+func usesHosts(c *Config) bool {
+	return slices.ContainsFunc(c.ConfigRules, func(r ConfigRule) bool { return len(r.Hosts) > 0 }) ||
+		slices.ContainsFunc(c.RateLimitRules, func(r RateLimitRule) bool { return len(r.Hosts) > 0 }) ||
+		slices.ContainsFunc(c.RequestHeaderRules, func(r HeaderRule) bool { return len(r.Hosts) > 0 })
+}
+
+// HostProblem checks a hosts entry against the form the edge matches: Host
+// lowercased, without port, brackets or trailing dot. IPv6 literals are not
+// supported.
+func HostProblem(h string) string {
+	switch {
+	case h == "" || len(h) > 253:
+		return "must be a host name of 1 to 253 characters"
+	case strings.ContainsFunc(h, func(r rune) bool { return r >= utf8.RuneSelf }):
+		return "must use the punycode form (xn--) of an international host name; clients send that form"
+	case strings.ToLower(h) != h:
+		return "must be lowercase; the edge lowercases Host before matching"
+	case strings.ContainsFunc(h, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '.' && r != '-' && r != '_'
+	}),
+		strings.HasPrefix(h, "."), strings.HasSuffix(h, "."):
+		return "must be a host name such as api.example.com or an IPv4 address, with no scheme, port, path, wildcard or trailing dot"
+	}
+	return ""
+}
+
+// hostScoped runs m only for requests to one of hosts. The host check is a
+// set lookup, not an expression, so it never counts toward the expression's
+// size limits and a long list of hosts can't fail to compile. The edge's
+// http.host is lowercased without port, and HostProblem keeps entries in
+// that form.
+func hostScoped(m expr.Matcher, hosts []string) expr.Matcher {
+	if m == nil {
+		return nil
+	}
+	set := make(map[string]struct{}, len(hosts))
+	for _, h := range hosts {
+		set[h] = struct{}{}
+	}
+	return func(r expr.Request) bool {
+		_, ok := set[r.String("http.host")]
+		return ok && m(r)
+	}
+}
+
+// siteWide reports a rule the edge evaluates on every request: all hosts,
+// expression true, counting requests. Count rules take no Valkey slot.
+func siteWide(r RateLimitRule) bool {
+	return len(r.Hosts) == 0 && expr.Normalize(r.Expression).IsTrue() && len(r.CountStatuses) == 0
+}
+
+// hostsLast refuses an all-host rule after a host rule. Later rules win in
+// the access and header phases, so host rules override only when they come last.
+func (v *validator) hostsLast(phase string, hosts [][]string) {
+	scoped := false
+	for i, h := range hosts {
+		if len(h) > 0 {
+			scoped = true
+		} else if scoped {
+			v.err(fmt.Sprintf("%s[%d]", phase, i), "is for every host but follows a host rule; move it above the host rules so they override it")
+		}
+	}
+}
+
+func ruleHosts[R any](rs []R, hosts func(R) []string) [][]string {
+	out := make([][]string, len(rs))
+	for i, r := range rs {
+		out[i] = hosts(r)
+	}
+	return out
+}
+
+// ruleHostsOK checks a rule's hosts, and refuses a top-level http.host
+// condition naming none of them, since the rule could then never match.
+func (v *validator) ruleHostsOK(p string, hosts []string, n expr.Node) {
+	v.list(p+".hosts", hosts, caseSensitive, HostProblem)
+	if len(hosts) == 0 {
+		return
+	}
+	g := expr.Normalize(n)
+	if g.Not || g.Combinator == "or" && len(g.Rules) > 1 {
+		return
+	}
+	for _, c := range g.Rules {
+		if c.Field != "http.host" || c.Value.ListName != "" {
+			continue
+		}
+		named := c.Value.List
+		if c.Operator == "eq" {
+			named = []string{c.Value.One}
+		} else if c.Operator != "in" {
+			continue
+		}
+		if !slices.ContainsFunc(named, func(h string) bool { return slices.Contains(hosts, h) }) {
+			v.err(p+".expression", "requires a host none of the rule's hosts is, so the rule never matches; drop the http.host condition")
+		}
+	}
+}
+
+// replaces checks each rule's replaces list.
+func (v *validator) replaces(rs []RateLimitRule) {
+	byID := make(map[string]RateLimitRule, len(rs))
+	for _, r := range rs {
+		byID[r.ID] = r
+	}
+	for i, r := range rs {
+		p := fmt.Sprintf("rate_limit_rules[%d].replaces", i)
+		switch {
+		case len(r.Replaces) > 0 && len(r.Hosts) == 0:
+			v.err(p, "needs hosts: a rule replaces others only on its own hosts")
+		case len(r.Replaces) > 0 && !r.ExpiresAt.IsZero():
+			v.err(p, "can't be set on a rule that expires: once it expires its hosts would have neither limit")
+		}
+		v.list(p, r.Replaces, caseSensitive, func(id string) string {
+			t, ok := byID[id]
+			switch {
+			case !ok:
+				return "names no rate-limit rule"
+			case len(t.Hosts) > 0:
+				return "names a host rule; only a rule for every host can be replaced"
+			case siteWide(t):
+				return "names a rule matching all requests, the per-IP ceiling every host keeps"
+			case t.Action == "block" && r.Action == "log":
+				return "names a rule that blocks; a rule that only logs is checked after blocking rules, so it can't replace one"
+			}
+			return ""
+		})
+	}
 }

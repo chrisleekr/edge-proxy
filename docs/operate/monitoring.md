@@ -46,6 +46,7 @@ Prometheus text at `GET :9090/metrics`, per replica.
 - `edge_rejected_total{reason}`:
     - `blocked` is an access rule's `block` setting.
     - `banned` is a client IP an access rule's `ban` setting banned earlier on this edge.
+    - `host` is a 400 for a Host the load balancer could read as a different host: a trailing dot, a port that is not a number, or brackets around anything but an IPv6 address.
     - `body_timeout` is a 400 for a body sent too slowly.
     - `body_invalid` is a 400 for a body that could not be read, such as broken chunk framing.
     - `upstream_tls` is a failed TLS handshake with the upstream: it refused the handshake, or its certificate is not valid for the request's Host, which the client chose, or not trusted. Its error is on the request's access line.

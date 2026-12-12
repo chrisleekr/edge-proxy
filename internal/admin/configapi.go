@@ -1460,7 +1460,14 @@ func (s *Server) importConfig(w http.ResponseWriter, r *http.Request, p *princip
 	}
 	// The file's overlay rate-limit rules are ignored below; an "ap-" id in
 	// another phase is a person's rule, refused as a save refuses it.
-	if errs := reservedIDs(&snapshot.Config{ConfigRules: in.Config.ConfigRules, RequestHeaderRules: in.Config.RequestHeaderRules}); errs != nil {
+	// An overlay rule keeps its slot, emptied, so error paths keep their index.
+	people := slices.Clone(in.Config.RateLimitRules)
+	for i, x := range people {
+		if isOverlay(x.ID) {
+			people[i] = snapshot.RateLimitRule{}
+		}
+	}
+	if errs := reservedIDs(&snapshot.Config{ConfigRules: in.Config.ConfigRules, RateLimitRules: people, RequestHeaderRules: in.Config.RequestHeaderRules}); errs != nil {
 		return &problem{Status: http.StatusUnprocessableEntity, Title: "Invalid config", Errors: errs}
 	}
 	ctx := r.Context()

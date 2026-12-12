@@ -19,6 +19,22 @@ The pages under **Policy** in the menu: the rules and the shared parts they use.
 - For roles that can read stats, each rule has a line of what it did over the [time range](index.md#time-range), such as `1,204 matched · 38 blocked with 429`, with a small chart of its matches. These counts are exact: every request is counted, for the version that served it.
 - When several access rules that block match a request, the block is counted on the last one, so an earlier rule can show matches and no blocks.
 
+### Rules for one host
+
+![Rules for one host](../assets/screenshots/rules-host.png)
+
+Under **Rules**, the menu lists **All hosts**, then the hosts some rule names, from the draft so a host you just added shows before you save, then under **Seen in traffic** the 20 busiest hosts of the last 25 hours that have no rules yet, for roles that can read stats. [Find](index.md#find) lists every seen host. Hosts that `hosts` can't hold, such as IPv6 addresses, are left out of both; a rule for one matches `http.host` in its condition. Each host is its own page, `/rules?host=api.example.com`.
+
+- **All hosts** shows only the rules that apply to every host. Under each phase, a line links to every host that has rules in it, with how many.
+- **Other host**, on **All hosts** for roles that can edit, opens a host the menu doesn't list, such as one with no traffic yet. Nothing changes until you save a rule with that host.
+- A host's page shows each phase in two parts. First the rules for every host, muted, under the note that their counts cover every host, then **For** the host, the host's own rules, which you can reorder.
+- A muted rate limit rule reads **replaced by** the host rule that lists it in `replaces`, **where it matches and is checked**: it still counts the requests that rule doesn't match or doesn't check. A muted access rule names each setting, such as `block`, that a host rule **also sets**, and that rule, which wins only on the requests it matches.
+- A rule on several hosts reads **also on** the others in each host's page.
+- **Add access rule** and the other add buttons on a host's page start the new rule with that host.
+- Dragging reorders only the rules shown in that part. In the access and header phases the host's rules always stay after the rules for every host.
+
+See [Rules for one host](../use/policy.md#rules-for-one-host) for what a host rule does.
+
 ### Autopilot rules on the rules page
 
 When the live version has [autopilot rules](../use/publishing.md#autopilot-rules), the rate limit card lists them under **Autopilot rules**.
@@ -43,6 +59,14 @@ A rule's editor has a **Traffic** card: the same counts over the time range as o
 - Where a condition's field and operator can take a [value list](../use/value-lists.md), **Type values** and **Use a list** switch between values written in the rule and a value list of that field's kind.
 - A value list shows what it matches and, with a pattern operator, how many of the rule's 32 conditions it uses.
 - **Save as list** turns the values you typed into a new value list and uses it.
+
+The **Applies to** card sets which hosts the rule is for:
+
+- **Hosts** is one host per line, such as `api.example.com`. Empty means every host. A rule opened from a host's page starts with that host.
+- **Replaces**, on a rate limit rule, lists rules for every host that stand down where this rule matches and is checked. See [Replacing a shared rule for one host](../use/rate-limiting.md#replacing-a-shared-rule-for-one-host).
+- A mistake, such as an uppercase host or a rule that doesn't exist, shows under its line.
+- Renaming a replaced rule updates `replaces` in the rules that name it, and deleting it removes the name.
+- **Apply to draft** puts a rule for every host above the host rules in the access and header phases.
 
 The **IP lists** field:
 

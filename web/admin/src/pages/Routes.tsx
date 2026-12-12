@@ -115,6 +115,7 @@ const actionWords: Record<string, string> = {
   banned: 'Refused: the client IP is banned on this edge by an access rule that sets a ban',
   backstop: 'Blocked by the per-edge backstop',
   method: 'Refused: the method is not in upper case',
+  host: 'Refused: the Host has a trailing dot, a non-numeric port or brackets around a non-IPv6 address',
   path: 'Refused: the path is malformed or has an ambiguous encoding such as %5C or a .. segment',
   auth: 'Refused: missing or invalid token',
   rate_limit_key: 'Refused: a rate limit key was missing',

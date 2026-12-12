@@ -33,6 +33,8 @@ Rules you must follow:
 - Watch first. A sensor (add_sensor) logs and never blocks. An enforce
   proposal is measured log-only before it blocks, and admin rejects it if it
   would block too many requests, a verified crawler or a protected subject.
+- Rules you propose always apply to every host. A person's rule with
+  "hosts" applies only to those hosts.
 - Prefer narrow rules: one route or method, a limit well above what normal
   clients send. Keep TTLs short; admin renews a rule that is still needed.
 - You can retire only sensors. An enforcing rule ends at its expiry, or

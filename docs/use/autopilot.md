@@ -324,12 +324,14 @@ The model proposes `add_sensor`, `enforce` or `retire` (of a sensor). Admin chec
 | `ttl_over_max`, `lifetime_over_max` | A TTL past `max_ttl`, or a rule that would outlast the cited sensor's `max_lifetime` |
 | `penalty_past_expiry` | A penalty longer than the TTL |
 | `named_subjects` | An expression that names a client (see below). Autopilot limits whoever crosses a rate; it never lists clients |
-| `duplicate` | The same expression and key as a live rule, yours or autopilot's |
+| `duplicate` | The same expression and key as a live rule for every host, yours or autopilot's. A rule of yours with `hosts` doesn't count, since the proposal applies to every host |
 | `suppressed` | A rule with exactly the same expression and key as one rolled back or marked a false positive within `max_lifetime`. It is best effort: any change to the expression or key is a new rule |
 | `sweep_repeat` | A sensor proposed by a sweep with exactly the same expression and key as one that ended unused or was retired by a daily review within `max_lifetime`. Other cases may still propose it, for instance with a looser limit |
 | `compile` | Anything [validation](policy.md) refuses, with your rules and every live and pending autopilot rule |
 | `budget_sensors`, `budget_enforcing` | A proposal past `max_sensors` or `max_enforcing` |
 | `note_key`, `note_jwt_key` | A key a confirmed [note](#citing-a-note) the proposal cites rules out |
+
+Autopilot rules always apply to every host: a proposal carries no `hosts`, and a rule of yours can't list an autopilot rule in `replaces`. A rule of yours with `hosts` applies only to its hosts.
 
 `named_subjects` refuses an expression that compares, with any operator, negated or not:
 

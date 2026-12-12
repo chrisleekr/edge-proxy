@@ -3,6 +3,7 @@ package edge
 import (
 	"bufio"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -139,6 +140,22 @@ func TestCheckMethod(t *testing.T) {
 		if !errors.Is(checkMethod(m), errMethodCase) {
 			t.Errorf("%s accepted", m)
 		}
+	}
+}
+
+func TestCheckHost(t *testing.T) {
+	for _, h := range []string{"api.example.com", "api.example.com:443", "api.example.com:", "[2001:db8::1]", "[2001:db8::1]:8443", "203.0.113.7:80", ""} {
+		if err := checkHost(h); err != nil {
+			t.Errorf("%q refused: %v", h, err)
+		}
+	}
+	for _, h := range []string{"api.example.com:evil", "[api.example.com]", "[api.example.com]:443", "[203.0.113.7]", "2001:db8::1", "api.example.com]", "api[.example.com", "[::1%]x]", "api.example.com.", "api.example.com.:443", "."} {
+		if !errors.Is(checkHost(h), errHostForm) {
+			t.Errorf("%q accepted", h)
+		}
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = checkHost("api.example.com:443") }); n != 0 {
+		t.Errorf("accepted host allocates %v times", n)
 	}
 }
 
@@ -383,6 +400,25 @@ func FuzzEscapeRaw(f *testing.F) {
 		}
 		if got := (&url.URL{Path: decoded, RawPath: esc}).EscapedPath(); got != esc {
 			t.Fatalf("Go would send %q, not %q", got, esc)
+		}
+	})
+}
+
+// Whatever checkHost accepts, the matched host has no brackets or colons
+// unless it is an IPv6 literal, and no trailing dot to strip.
+func FuzzCheckHost(f *testing.F) {
+	for _, s := range []string{"api.example.com:443", "[2001:db8::1]:80", "[api.example.com]", "a:b:c", "[::1%]x]", "", "api.example.com.:443"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, h string) {
+		if checkHost(h) != nil {
+			return
+		}
+		if o := hostOnly(h); strings.ContainsAny(o, "[]:") && !isIPv6(o) {
+			t.Errorf("%q accepted, matches as %q", h, o)
+		}
+		if host, _, err := net.SplitHostPort(h); strings.HasSuffix(h, ".") || err == nil && strings.HasSuffix(host, ".") {
+			t.Errorf("%q accepted with a trailing dot", h)
 		}
 	})
 }

@@ -309,6 +309,10 @@ func (e *Edge) serve(st *reqState, r *http.Request) {
 		e.reject(st, kBadRequest, reasonMethod)
 		return
 	}
+	if checkHost(r.Host) != nil {
+		e.reject(st, kBadRequest, reasonHost)
+		return
+	}
 	p, err := matchPath(r)
 	if err != nil {
 		e.reject(st, kBadRequest, reasonPath)

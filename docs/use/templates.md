@@ -12,7 +12,7 @@ Each kind has a fixed status. A template can serve a kind only if it has that st
 
 | Kind | Status | Sent when |
 |---|---|---|
-| `bad_request` | 400 | The request did not come through a trusted proxy or lacks the ingress secret, the client IP header is missing, repeated or unparseable, the method is not uppercase, the path is ambiguous or not an absolute path, the body was not read within `body_read_timeout`, the body could not be read (broken chunk framing), or a rate limit rule with `on_missing_key: reject` has no value for its key |
+| `bad_request` | 400 | The request did not come through a trusted proxy or lacks the ingress secret, the client IP header is missing, repeated or unparseable, the method is not uppercase, the Host has a trailing dot, a port that is not a number or brackets around something other than an IPv6 address, the path is ambiguous or not an absolute path, the body was not read within `body_read_timeout`, the body could not be read (broken chunk framing), or a rate limit rule with `on_missing_key: reject` has no value for its key |
 | `unauthorized` | 401 | A route requires a token and the request has none, or the token is invalid. See [Issuers and tokens](tokens.md) |
 | `forbidden` | 403 | An access rule with `"block": "block"` matched, or the client IP is banned. See [Blocking requests](policy.md#blocking-requests) |
 | `payload_too_large` | 413 | The request's `Content-Length` is over `body_limit`, or the body grew past it while being read |
@@ -86,7 +86,7 @@ Two settings pick which template answers a kind:
 
 Rules apply top to bottom and the last matching rule that names a kind wins, one kind at a time. Two rules can each set a different kind.
 
-These answers always use the defaults, because they are sent before any rule is evaluated: `overloaded`, and the `bad_request` answers for an untrusted peer, a missing ingress secret, the client IP header, the method and the path. During a canary they come from the active version.
+These answers always use the defaults, because they are sent before any rule is evaluated: `overloaded`, and the `bad_request` answers for an untrusted peer, a missing ingress secret, the client IP header, the method, the Host and the path. During a canary they come from the active version.
 
 A template that no kind defaults to and no rule names has no effect, and saving warns about it.
 

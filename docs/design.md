@@ -163,9 +163,9 @@ Policy is a set of **rules**: *when incoming requests match **expression**, then
 
 | Phase (UI name) | Runs at | Action | When several rules match |
 |---|---|---|---|
-| `config` (Access rules) | Step 4 | Set request settings (below) | **All apply in order; a later rule overwrites the same setting.** |
-| `rate_limit` (Rate limit rules) | Step 8 | Count and possibly block ([§4](#4-rate-limiting)) | Site-wide rules (expression `true`, at most 2) are always evaluated. Other matching rules are evaluated in order, up to 5 per request. Blocked if any `block` rule says no |
-| `request_headers` (Request header rules) | Step 9 | Header operations ([§7](#7-request-header-rules)) | All apply in order |
+| `config` (Access rules) | Step 4 | Set request settings (below) | **All apply in order; a later rule overwrites the same setting.** Rules with `hosts` come after every rule for all hosts, so they override them for their hosts ([§3.7](#37-rules-for-one-host)). |
+| `rate_limit` (Rate limit rules) | Step 8 | Count and possibly block ([§4](#4-rate-limiting)) | Site-wide rules (expression `true`, at most 2) are always evaluated. Other matching rules are evaluated in order (rules that replace others first), up to 5 per request. A rule with `hosts` is never site-wide and can replace rules for all hosts ([§3.7](#37-rules-for-one-host)). Blocked if any `block` rule says no |
+| `request_headers` (Request header rules) | Step 9 | Header operations ([§7](#7-request-header-rules)) | All apply in order. Rules with `hosts` come after every rule for all hosts |
 
 **Config-phase settings** (each is left unset or set per rule):
 
@@ -213,7 +213,7 @@ Every field, its type and its source are listed in the [Expressions reference](r
 - Matching uses a copy of the path that has been percent-decoded once, except `%2F`, with path parameters (`;x`) dropped from each segment, `//` collapsed and `.` removed.
 - The forwarded path keeps every escape the client sent. Only bytes a path can't carry raw (RFC 3986 §3.3), such as `|`, are percent-encoded, because Go's client can't send them; every server decodes them to the same path. Without this, Go would re-encode the decoded path whenever such a byte is present, turning `%2F` into `/`.
 - **`%2F` passes through.** Apps such as GitLab need it (`group%2Fproject` IDs, file paths), so the edge doesn't reject it. Rules see it inside its segment, as the gateway behind the edge routes it when it leaves escaped slashes unchanged (Envoy's `path_with_escaped_slashes_action: KEEP_UNCHANGED`, the default). So `wildcard "/api/v4/projects/*/members"` matches `/api/v4/projects/group%2Fproject/members`, Decoding it to `/` would give rules a different path than the gateway routes on. Residual risk: an app or gateway that decodes `%2F` (nginx `location` matching) serves `/admin%2Fx` as `/admin/x`, which a rule on `/admin/` doesn't see, just as the gateway's own path routes don't. The encoded slash is detected in `URL.RawPath`, the path as sent: Go re-encodes `URL.EscapedPath` when the raw path contains a character such as `{` or `|`, which would hide it.
-- The host is lowercased, without port, brackets or a trailing dot (`api.example.com.` is the same DNS name), for rules, the access log and, with an HTTPS upstream, the TLS server name.
+- The host is lowercased, without port or brackets, for rules, the access log and, with an HTTPS upstream, the TLS server name. A Host with a trailing dot is refused at step 2; the access log of that refusal shows it without the dot.
 - This stops `/%61dmin`, `//admin` or `/admin;jsessionid=1` (Tomcat and Spring route it to `/admin`) from bypassing a rule on `/admin`.
 - **Ambiguous encodings are rejected with 400** at step 2. Upstreams disagree on how to treat these, so neither interpretation is safe to match on:
   - encoded backslash `%5C`
@@ -272,7 +272,7 @@ Every operator, the types it takes and its text form are in the [Expressions ref
 - **Short-circuit** `and` / `or`.
 - **Linear scan per phase:** cost is rules × conditions.
   - A benchmark gates the worst allowed config (200 × 32 per phase) and a realistic one.
-  - **If the benchmark requires it:** index rules whose top-level `and` contains `http.host eq "…"` by host, so a request scans only its host's rules plus host-independent rules.
+  - **If the benchmark requires it:** index rules by their `hosts` list, so a request scans only its host's rules plus the rules for all hosts.
 
 ### 3.6 Expression validation
 
@@ -284,10 +284,31 @@ Every operator, the types it takes and its text form are in the [Expressions ref
   - Limits exceeded.
 - **Warnings:**
   - Trivially unsatisfiable expressions (`http.host eq "a" and http.host eq "b"`).
-  - An access rule fully overwritten by a later `true` rule.
+  - An access rule fully overwritten by a later `true` rule for all hosts. A later `true` rule with `hosts` overwrites nothing for other hosts, so it doesn't count.
   - **Spoofable exclusions:** a rate-limit rule or an access rule with `block: block` that *excludes* traffic using a client-controlled field (header, cookie, query, X-Forwarded-For, User Agent, Referer, client signals, JA4, JA3; a header the policy trusts as the CDN's, see `global.cdn_trusted_headers`, doesn't count). Exclude by `ip.src` or a verified claim instead.
   - An access rule with `block: log` that matches a client-controlled field after an earlier rule sets `block: block`, since the last matching `block` wins.
   - An `http.request.version` literal outside `1.0`, `1.1`, `2.0`, `3.0`.
+
+### 3.7 Rules for one host
+
+Every rule has an optional `hosts` list. Empty means every host. A rule with `hosts` runs only when the request's Host, as the edge normalizes it, is in the list.
+
+- **Compiled apart from the expression.** The edge compiles the host check separately and ANDs it with the rule's expression, so it never counts toward the expression limits. The request path runs the same closures as for any other rule.
+- **Hosts form.** Lowercase, no port, punycode for international names (`xn--`), IPv4 literals allowed, no IPv6, no wildcard, no trailing dot, distinct, at most 100.
+- **A rule that can't match is refused.** A top-level `http.host eq` or `in` condition that names none of the rule's hosts is a validation error.
+- **Order in the access and header phases.** A later rule wins, so a rule with `hosts` must come after every rule for all hosts. Compile refuses any other order, and the admin editor places a new rule accordingly.
+- **Order in the rate-limit phase is the stored order,** except that a rule that replaces others goes before the rest of its group. Order only decides which matching rules fill the 5 slots, so forcing host rules last would make them the first dropped at the cap.
+- **Unknown Host.** A request to a host no rule names gets only the rules for all hosts.
+- **Host is client-chosen.** This is safe because the edge forwards the same Host it matched, so the load balancer or gateway routes on the host the rule saw. The edge refuses with 400 a Host it could read differently from the load balancer (a trailing dot, a non-numeric port, or brackets around anything but an IPv6 address), since not every load balancer strips a trailing dot or reads a malformed port the same way. If the CDN rewrites Host, `hosts` must hold the rewritten value.
+
+**`replaces`** (rate-limit rules only) names rules for every host that stand down where this rule matches and is checked. Matching rate-limit rules all count, so without it a host could never get a looser limit than the shared rule allows.
+- **Where it applies.** A replaced rule stands down only on requests where a replacing rule matches and is checked, not on the whole host. A shared login rule replaced by a host rule for `POST /login` still limits `GET /login` on that host. Two host rules replacing the same rule each make it stand down where they are checked.
+- **Only when the replacing rule is checked.** A replacing rule can match and still not be checked: its key part is missing with `on_missing_key: skip`, or a `distinct` rule's counted value is absent. Clients choose both, so the replaced rule keeps limiting such a request. The edge checks a replacing rule before the other rules of its group (blocking before log), so matching rules that replace nothing can't push it past the slot cap. Five other matching replacing rules still can; the replaced rule is then eligible again, but it meets the same full cap and is skipped too, counted in `edge_ratelimit_rules_capped_total`.
+- **Needs `hosts`.** A rule replaces others only on its own hosts.
+- **No `expires_at`.** The edge skips an expired rule, so the host would lose both limits.
+- **What it may name.** Only a rule for every host that is not site-wide. Never a site-wide rule (the per-IP ceiling and the IP partner other rules rely on), a rule with `hosts`, or an autopilot rule. Overlay rules expire and are renewed, so a reference would dangle, and a person's rule would turn off the model's block.
+- **A log rule can't replace a blocking one.** Validation refuses it: a log rule is checked after blocking rules, so it could never be checked before its target, and the hosts would lose the limit.
+- **Cost.** Each compiled rule holds the indexes of the rules replacing it, and planChecks scans the at most a dozen checks planned so far, so the request path allocates nothing more.
 
 ## 4. Rate limiting
 
@@ -309,12 +330,15 @@ rate_limit_rules:
     distinct_of: path             # distinct only: path | query:<n> | ip | asnum | ja4
     count_statuses: ["404"]       # optional: count upstream responses, in each edge's memory
     expires_at: 2026-11-01T00:00:00Z  # optional: the rule stops running at this time
+    hosts: [api.example.com]      # optional: only these hosts, empty means every host
+    replaces: [login-all-hosts]   # optional, needs hosts, refused with expires_at: rules for every host that stand down where this rule matches and is checked
 ```
 
 **Evaluation:**
-- **Site-wide rules** (expression `true`) are always evaluated, wherever they sit in the list. At most 2 are allowed (a validation error beyond that). They give the site-wide per-IP ceiling, and the cap can never skip them.
+- **Site-wide rules** (expression `true`, no `hosts`) are always evaluated, wherever they sit in the list. At most 2 are allowed (a validation error beyond that). They give the site-wide per-IP ceiling, and the cap can never skip them. A rule with `hosts` whose expression is `true` is not site-wide: the edge skips the matcher of a site-wide rule, so it would run on every host.
 - **Other matching rules** are evaluated in order, up to 5 per request. Rules beyond 5 are skipped and `edge_ratelimit_rules_capped_total` is incremented.
   - **Only rules that can block use the cap first.** Blocking rules take slots before shadow (`action: log`) rules, and a rule skipped for a missing key (`on_missing_key: skip`) takes no slot. Clients choose which rules match through the fields they send, so otherwise five matching shadow or skipped rules could push a blocking rule such as a login limit out of evaluation.
+- **Rules with `hosts` keep their stored order,** except that a rule replacing others goes first in its group. Order only decides which matching rules fill the 5 slots, so forcing host rules last would make them the first dropped at the cap.
 - So a request costs at most 7 commands, all in one pipelined batch.
 - **Rules are independent counters, not atomic with each other.** A request blocked by one rule still consumes quota in the others it matched. Checking before consuming would need a second round trip, which P2 rules out.
 - **A penalty applies only to `action: block` rules.** Shadow rules record that the penalty *would* start, but never block.
@@ -364,7 +388,7 @@ Notes:
 | `constant` | One bucket for the rule. A hot key on one shard, so use only with low limits |
 
 - **Valkey key:** `rl:<algo>:<period ms>:<rule_id>:{<b64url(sha256(subject))[:16 bytes]>}`. The subject is a domain byte followed by length-prefixed values, or a different domain byte followed by the client IP for `fallback_ip`. So a client-chosen header value can never produce another client's fallback bucket. The hash bounds key size and keeps raw values out of Valkey. The `{}` hash tag spreads subjects across slots.
-- **Rule: attacker-controlled keys need a partner.** Clients can rotate header, cookie or query values to get a fresh bucket each time, and also `host` (the edge forwards any Host to the one upstream, so any Host reaches the rule), `method` (any uppercase token is a valid method) and `ja4` (a client picks its TLS stack). So a rule keyed only on those is a validation error unless its own key also includes `ip` or `jwt_claim`, or a site-wide rule keyed on `ip` exists that counts requests in Valkey (a count or `distinct` rule doesn't limit request rates). Whether two arbitrary expressions overlap is undecidable, so validation doesn't try.
+- **Rule: attacker-controlled keys need a partner.** Clients can rotate header, cookie or query values to get a fresh bucket each time, and also `host` (the edge forwards any Host to the one upstream, so any Host reaches the rule), `method` (any uppercase token is a valid method) and `ja4` (a client picks its TLS stack). So a rule keyed only on those is a validation error unless its own key also includes `ip` or `jwt_claim`, or a site-wide rule keyed on `ip` exists that counts requests in Valkey (a count or `distinct` rule doesn't limit request rates). Whether two arbitrary expressions overlap is undecidable, so validation doesn't try. A rule with `hosts` is never the site-wide partner, since it doesn't cover every host, so the partner rule stays as written: a host rule keyed on `host` alone still needs an `ip` key or a site-wide `ip` rule.
 - **JWT claims are available only when this request's `auth` setting verified a token.** Otherwise `jwt_claim` keys count as missing (`on_missing_key`).
 - **Rule: `on_missing_key` defaults to `fallback_ip`.** With `skip` (the AWS WAF and NGINX behavior), omitting the header bypasses the rule.
 
@@ -793,12 +817,15 @@ tests:
   - name: tenant header from token
     request: { method: GET, host: api.example.com, path: /v1/orders/1, jwt_claims: { tenant: acme } }
     expect: { upstream_headers: { X-Tenant: acme } }
+  - name: login limit is raised on the partner host only
+    request: { method: POST, host: partner.example.com, path: /v1/login, ip: 203.0.113.9 }
+    expect: { rate_limit_rules: [partner-login-per-ip] }
 ```
 
 They run through the edge's own `Simulate` with the same compiler as the edge, on every save, and a failure **blocks publish**.
 
 - **Request and expectation fields** are in [Policy tests](use/policy.md#policy-tests). `expect` checks only what it lists, so a test pins the behavior it is about and survives unrelated edits.
-- A test follows the edge's step order and stops where the edge would: a method or path the edge refuses (`rejected: method` or `rejected: path`), an access rule set to block (`rejected: blocked`), a CORS preflight the edge answers, required auth with no `jwt_claims` (`rejected: auth`), or a missing key under `on_missing_key: reject` (`rejected: rate_limit_key`). The backstop and quotas depend on the running edge and aren't simulated.
+- A test follows the edge's step order and stops where the edge would: a method, Host or path the edge refuses (`rejected: method`, `rejected: host` or `rejected: path`), an access rule set to block (`rejected: blocked`), a CORS preflight the edge answers, required auth with no `jwt_claims` (`rejected: auth`), or a missing key under `on_missing_key: reject` (`rejected: rate_limit_key`). The backstop and quotas depend on the running edge and aren't simulated.
 - A failing test doesn't stop a save; it is reported with the save and blocks publish.
 
 **Canary:**
@@ -912,7 +939,7 @@ Configs are small: they're bounded by the budgets in [§12.2](#122-validation-on
 
 **Overlay (autopilot rules):**
 
-- Rate-limit rules whose ids start `ap-` are autopilot's **overlay**, placed after the rules people write. There is no overlay table: the current overlay is the active version's `ap-` rules, and every publish path carries it over. `ap-` is reserved: a person's rule with such an id, in any phase, is refused at its `id` on save and check, and migration refuses to upgrade an install whose active version, canary or draft has one, naming the rule.
+- Rate-limit rules whose ids start `ap-` are autopilot's **overlay**, placed after the rules people write. Overlay rules always apply to every host: the model's proposals carry no `hosts`, and a person's rule can't name an `ap-` rule in `replaces` (admin refuses it at that path, 422), so a person's rule can't turn off the model's block. There is no overlay table: the current overlay is the active version's `ap-` rules, and every publish path carries it over. `ap-` is reserved: a person's rule with such an id, in any phase, is refused at its `id` on save and check, and migration refuses to upgrade an install whose active version, canary or draft has one, naming the rule.
 - **The draft holds people's rules only.** A save and check compile it merged with the current overlay, so the 200-rule limit and every other check see what the next publish will. A diff of the draft against a version uses the merged config.
 - **Policy tests leave the overlay out of `rate_limit_rules`.** The expected list is compared with people's rules only, so a test does not change as autopilot rules come and go.
 - **An overlay publish** (`source: autopilot`, audit `config.overlay_publish`) is the active version's own rules and tests plus the new overlay, through every publish check, except that one which only takes autopilot rules out skips the deployment and schema checks, like a revert. Admin refuses (422) an overlay rule whose id lacks the `ap-` prefix, that has no `expires_at`, or whose `expires_at` is more than 24h ahead, and leaves out one whose `expires_at` has already passed. An overlay rule's content is fixed per id: republishing a live `ap-` id with anything but `action` and `expires_at` changed is refused (422), so a changed rule needs a new id; `action` moves it from log to block, and a later `expires_at` renews it. An id adopted in the draft and no longer live is refused (422), so a new overlay rule needs a new id. It publishes over issuers whose keys admin never fetched, as the active version did, because its people's rules already ran that way, and records its own fixed reason in `override_reason`. It locks the draft row and then the publish lock, like a person's publish, and moves a draft based on the active version onto the new one without changing its content or revision, so the person editing it needs no rebase. It waits for a canary like any publish.
@@ -1159,7 +1186,7 @@ Versions compare with the semantic diff; the raw view shows both JSON documents 
 **Decision: a language model investigates and proposes; admin decides with fixed checks and budgets, and publishes short-lived rules as the overlay.** The model never writes policy. User guide: [Autopilot](use/autopilot.md).
 
 - **Split.** Admin holds cases, rules, checks, the publish and the audit. A separate runner holds the model credentials, claims cases by long poll and calls admin's MCP server. Credentials never reach admin, Postgres or the UI; the runner reports only which providers it holds one for, and a claim takes the oldest queued case whose model's provider the runner holds; it is refused (409) only when cases are queued and the runner holds the provider of none of them. The provider follows from the model id (`claude` in it, else `openai`), set only in admin settings.
-- **The model is untrusted.** Client-written values, anomaly summaries and earlier runs' summaries reach it inside `untrusted` fields. It proposes only through `propose`, and retires only sensors; every proposal runs the fixed shape checks (not site-wide, `fail_mode: open`, a key with `ip` or a JWT claim, no constant or host-only key, no `on_missing_key: reject`, TTL and lifetime caps, no named subjects, no duplicate, no suppressed rule), then `snapshot.Compile` over the active rules, the overlay, the pending rules and the candidate, then the budgets. Every check and its reason is returned and stored.
+- **The model is untrusted.** Client-written values, anomaly summaries and earlier runs' summaries reach it inside `untrusted` fields. It proposes only through `propose`, and retires only sensors; every proposal runs the fixed shape checks (not site-wide, every host, `fail_mode: open`, a key with `ip` or a JWT claim, no constant or host-only key, no `on_missing_key: reject`, TTL and lifetime caps, no named subjects, no duplicate of an all-host rule, no suppressed rule), then `snapshot.Compile` over the active rules, the overlay, the pending rules and the candidate, then the budgets. Every check and its reason is returned and stored.
 - **Watch before block.** Every rule publishes as `action: log`. An enforce rule blocks only after `observe_for`, and only if its shadow counts since it went live keep the collateral share of fleet requests under `max_block_share` (heavy subjects, each at least 5% of a minute's logged requests, are found minute by minute and their summed estimates left out once over the window, less the sampling allowance of 3·√(16·H), as the guard leaves them out; an attack spread so thin that each subject stays under 5% is collateral and is refused), name no verified crawler or protected subject, and show the attack in the last `observe_for`. `observe` mode adds a person's approval.
 - **State lives in Postgres.** `autopilot_rules` holds each rule's state; the active version's `ap-` rules are what runs. The leader's 30 second job moves every rule one step and publishes the overlay at most once, under the draft lock then the publish lock, like any publish. Additions wait until no canary runs and `min_publish_interval` has passed; removals wait only for the canary. A publish that only takes rules out skips the deployment and schema checks, like a revert, since edges already ran what remains. When a publish with new rules is refused, for not compiling with today's rules (422) or by a live edge's deployment or schema (409), the job publishes again without them and rejects the proposed rules with that reason (`compile`, `deployment` or `schema`); when that is refused by an edge too (409), it publishes removals only. Settings are read under the job's locks, so a kill switch is never undone by a run already in progress.
 - **Expiry is the safety net.** Every rule expires within `max_ttl` (at most 24h). A sensor is renewed while due, unless it is idle: live at least `max_ttl` and matched no requests over the last `max_ttl`, where requests logged past the per-request rule cap count as matches (a sensor that has not lived `max_ttl` always renews, so pausing traffic for one short TTL can't end it; a minute of the window with no stats for it counts as unknown and renews), and one that runs out idle ends `unused`, with the window and counts in its transition and audit row, which sweeps do not propose again within `max_lifetime`; an enforcing rule only if it blocked in the last 10 minutes. Both stop at `max_lifetime`. A rule renews in the last quarter of its TTL, on a 30 second tick that publishes at most every `min_publish_interval`, so a TTL under 4 × (30s + `min_publish_interval`) could expire before a renewal goes out: settings refuse `default_ttl` and `max_ttl` below that, a proposal under it fails `not_overlay_shape`, and stored settings below it are raised when read. An enforce rule's TTL restarts when it starts blocking, capped at `max_lifetime` from when it or its cited sensor went live, so observing doesn't use up the time it needs to be renewed. A runner outage changes nothing on the edges: rules run out.

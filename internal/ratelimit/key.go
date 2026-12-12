@@ -98,7 +98,10 @@ type Rule struct {
 	// ExpiresAt is when the rule stops running, in Unix milliseconds;
 	// math.MaxInt64 when it never does.
 	ExpiresAt int64
-	prefix    string
+	// ReplacedBy holds the indexes of the host rules that replace this rule.
+	// The edge skips the rule where one of them was checked.
+	ReplacedBy []int
+	prefix     string
 }
 
 // Compile prepares the rules of one validated config.
@@ -137,6 +140,11 @@ func Compile(rs []snapshot.RateLimitRule) []Rule {
 				name = textproto.CanonicalMIMEHeaderKey(name)
 			}
 			rule.Parts = append(rule.Parts, Part{Kind: partKinds[kind], Name: name})
+		}
+		for j, o := range rs {
+			if slices.Contains(o.Replaces, r.ID) {
+				rule.ReplacedBy = append(rule.ReplacedBy, j)
+			}
 		}
 		out[i] = rule
 	}

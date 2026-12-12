@@ -1,11 +1,11 @@
 import { closestCenter, DndContext, type DragEndEvent, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useContext, useState } from 'react';
+import { type FormEvent, type ReactNode, useContext, useState } from 'react';
 import { api, etag, type Json, type Phase, Problem, type Rule, useCan } from '../api';
 import { draftKey, useDraft, useOptionalDraft } from '../draft';
-import { phases, rulesOf } from '../phases';
-import { Link, navigate } from '../router';
+import { ordered, phases, rulesOf } from '../phases';
+import { Link, navigate, useSearch } from '../router';
 import { Badge, Button, CanWrite, Card, Editable, ErrorBox, Input, Page, ReadOnlyNote, useNow, when } from '../ui';
 import { countWords, type Range, RangePicker, ruleCounts, Spark, useRange } from './Fleet';
 
@@ -101,7 +101,9 @@ export function Live({ r, id }: { r: Range; id: string }) {
   );
 }
 
-function Row({ rule, to, phase, live }: { rule: Rule; to: string; phase: Phase; live?: Range | undefined }) {
+// RuleSummary is what a list says about a rule: its ID, state, action and
+// condition. badges are extra labels for the view it is shown in.
+function RuleSummary({ rule, to, phase, live, badges }: { rule: Rule; to: string; phase: Phase; live?: Range | undefined; badges?: ReactNode }) {
   const now = useNow();
   // The condition, rendered by the server, so the list says what each rule
   // matches without opening it. Rendering is deterministic, so it never goes stale.
@@ -110,33 +112,40 @@ function Row({ rule, to, phase, live }: { rule: Rule; to: string; phase: Phase; 
     queryFn: () => api<{ text: string }>('POST', '/api/expr/render', { ast: rule.expression, phase }),
     staleTime: Infinity,
   });
-  const { setNodeRef, attributes, listeners, transform, transition } = useSortable({ id: rule.id });
-  const style = { transform: transform ? `translate3d(0, ${transform.y}px, 0)` : undefined, transition };
   const expires = typeof rule.expires_at === 'string' ? rule.expires_at : undefined;
   return (
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+      <Link to={to} className="font-mono text-sm font-medium whitespace-nowrap text-heading underline">
+        {rule.id}
+      </Link>
+      {logOnly(rule) && <Badge tone="amber">log only</Badge>}
+      {rule.settings?.allow === true && <Badge tone="green">always allow</Badge>}
+      {expires && <Badge tone="amber">{`${new Date(expires).getTime() <= now ? 'expired' : 'expires'} ${when(expires)}`}</Badge>}
+      {badges}
+      <span className="text-sm text-body">{summary(rule)}</span>
+      {live && (
+        <span className="basis-full">
+          <Live r={live} id={rule.id} />
+        </span>
+      )}
+      {rendered.data && (
+        <code className="basis-full truncate text-sm text-body" title={rendered.data.text}>
+          {rendered.data.text === 'true' ? 'for every request' : `when ${rendered.data.text}`}
+        </code>
+      )}
+    </div>
+  );
+}
+
+function Row(props: Parameters<typeof RuleSummary>[0]) {
+  const { setNodeRef, attributes, listeners, transform, transition } = useSortable({ id: props.rule.id });
+  const style = { transform: transform ? `translate3d(0, ${transform.y}px, 0)` : undefined, transition };
+  return (
     <li ref={setNodeRef} style={style} className="flex items-center gap-3 border-b border-line bg-panel py-2 last:border-0">
-      <button type="button" aria-label={`Move ${rule.id}`} className="shrink-0 cursor-grab touch-none self-start rounded-control px-1.5 py-0.5 text-body hover:bg-soft hover:text-heading" {...attributes} {...listeners}>
+      <button type="button" aria-label={`Move ${props.rule.id}`} className="shrink-0 cursor-grab touch-none self-start rounded-control px-1.5 py-0.5 text-body hover:bg-soft hover:text-heading" {...attributes} {...listeners}>
         ⠿
       </button>
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
-        <Link to={to} className="font-mono text-sm font-medium whitespace-nowrap text-heading underline">
-          {rule.id}
-        </Link>
-        {logOnly(rule) && <Badge tone="amber">log only</Badge>}
-        {rule.settings?.allow === true && <Badge tone="green">always allow</Badge>}
-        {expires && <Badge tone="amber">{`${new Date(expires).getTime() <= now ? 'expired' : 'expires'} ${when(expires)}`}</Badge>}
-        <span className="text-sm text-body">{summary(rule)}</span>
-        {live && (
-          <span className="basis-full">
-            <Live r={live} id={rule.id} />
-          </span>
-        )}
-        {rendered.data && (
-          <code className="basis-full truncate text-sm text-body" title={rendered.data.text}>
-            {rendered.data.text === 'true' ? 'for every request' : `when ${rendered.data.text}`}
-          </code>
-        )}
-      </div>
+      <RuleSummary {...props} />
     </li>
   );
 }
@@ -216,36 +225,78 @@ function AutopilotRules() {
   );
 }
 
+// AddHost opens the rules of a host the menu doesn't list, such as one with
+// no traffic yet. Nothing applies until a rule is saved.
+function AddHost({ onOpen }: { onOpen: (host: string) => void }) {
+  const [text, setText] = useState('');
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (text.trim()) onOpen(text.trim().toLowerCase());
+  };
+  return (
+    <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
+      <Input
+        label="Other host"
+        hint="Open the rules for a host not listed under Rules, such as one with no traffic yet."
+        className="max-w-md flex-1"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <Button type="submit">Open host</Button>
+    </form>
+  );
+}
+
 export function Rules() {
   const d = useDraft();
   const canWrite = useContext(CanWrite);
   const stats = useCan()('stats.read');
   const r = useRange(stats);
+  const [search, setSearch] = useSearch();
+  const host = search.get('host') ?? '';
   const sensors = useSensors(useSensor(PointerSensor), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const [find, setFind] = useState('');
   // A rule's ID, summary and the values in its condition, such as a path
   // or header name, so either what it is called or what it matches finds it.
   const words = find.trim().toLowerCase();
   const matches = (r: Rule) => !words || `${r.id} ${summary(r)} ${JSON.stringify(r.expression)}`.toLowerCase().includes(words);
+  const hostQuery = host ? `?host=${encodeURIComponent(host)}` : '';
+  const pageInfo = `A request passes the three phases in order: config picks its settings, rate limit counts it, request headers shape what the upstream receives. Each rule is a condition and what to do when it matches. Rules run top to bottom within each phase.${canWrite ? ' Drag to reorder, or focus the handle and use Space and the arrow keys.' : ''}${stats ? " Each rule's counts cover the picked range; every request is counted, not sampled." : ''}`;
   return (
-    <Page
-      title="Rules"
-      info={`A request passes the three phases in order: config picks its settings, rate limit counts it, request headers shape what the upstream receives. Each rule is a condition and what to do when it matches. Rules run top to bottom within each phase.${canWrite ? ' Drag to reorder, or focus the handle and use Space and the arrow keys.' : ''}${stats ? " Each rule's counts cover the picked range; every request is counted, not sampled." : ''}`}
-      actions={stats && <RangePicker r={r} />}
-    >
+    <Page title={host || 'Rules'} info={pageInfo} actions={stats && <RangePicker r={r} />}>
       <ReadOnlyNote />
+      {host ? (
+        <div className="flex flex-col gap-1">
+          <p className="eyebrow text-muted">Rules for one host</p>
+          <p className="text-body">
+            Requests to <span className="font-mono">{host}</span> get the rules for every host, then these. A setting or header set here wins.
+          </p>
+        </div>
+      ) : (
+        <>
+          <p className="text-body">Rules for every host. Each host's own rules are under its name in the sidebar.</p>
+          {canWrite && <AddHost onOpen={(h) => setSearch({ host: h })} />}
+        </>
+      )}
       <Input label="Find a rule" hint="Part of an ID, a setting or a value the rule matches, such as login, block or /api/." type="search" className="max-w-md" value={find} onChange={(e) => setFind(e.target.value)} />
       {phases.map(({ phase, key, title, intro, info }) => {
         const rules = rulesOf(d.config, key);
-        const shown = rules.filter(matches);
-        const move = (e: DragEndEvent) => {
-          const from = rules.findIndex((r) => r.id === e.active.id);
-          const to = rules.findIndex((r) => r.id === e.over?.id);
-          if (from >= 0 && to >= 0 && from !== to) d.setConfig((c) => ({ ...c, [key]: arrayMove(rules, from, to) }));
+        // This view's own rules: every-host rules, or the ones naming the host.
+        const group = host ? rules.filter((x) => x.hosts?.includes(host)) : rules.filter((x) => !x.hosts?.length);
+        const inherited = host ? rules.filter((x) => !x.hosts?.length && matches(x)) : [];
+        const shown = group.filter(matches);
+        const moveIn = (e: DragEndEvent) => {
+          const from = group.findIndex((r) => r.id === e.active.id);
+          const to = group.findIndex((r) => r.id === e.over?.id);
+          if (from < 0 || to < 0 || from === to) return;
+          const moved = arrayMove(group, from, to);
+          const ids = new Set(group.map((r) => r.id));
+          let k = 0;
+          d.setConfig((c) => ({ ...c, [key]: ordered(key, rulesOf(c, key).map((r) => (ids.has(r.id) ? (moved[k++] ?? r) : r))) }));
         };
         // What a screen reader hears while a rule is moved, in place of the
         // library's "draggable item ... droppable area".
-        const at = (id: unknown) => `position ${rules.findIndex((r) => r.id === id) + 1} of ${rules.length}`;
+        const at = (id: unknown) => `position ${group.findIndex((r) => r.id === id) + 1} of ${group.length}`;
         const accessibility = {
           screenReaderInstructions: { draggable: 'Press Space to pick up the rule, the arrow keys to move it, and Space to drop it, or Escape to cancel.' },
           announcements: {
@@ -256,6 +307,26 @@ export function Rules() {
             onDragCancel: ({ active }: { active: { id: unknown } }) => `Move cancelled. Rule ${String(active.id)} stays at ${at(active.id)}.`,
           },
         };
+        const link = (x: Rule) => `/rules/${phase}/${encodeURIComponent(x.id)}${hostQuery}`;
+        // Which of the host's own rules change an inherited one. Each names the
+        // rule, because it changes only the requests that rule matches.
+        const override = (x: Rule) =>
+          (key === 'rate_limit_rules'
+            ? group.filter((h) => h.replaces?.includes(x.id)).map((h) => `replaced by ${h.id} where it matches and is checked`)
+            : key === 'config_rules'
+              ? group.flatMap((h) => {
+                  const keys = Object.keys(x.settings ?? {}).filter((k) => h.settings && k in h.settings);
+                  return keys.length ? [`${keys.join(', ')} also set by ${h.id}`] : [];
+                })
+              : []
+          ).map((t) => (
+            <Badge key={t} tone="amber">
+              {t}
+            </Badge>
+          ));
+        // Hosts with rules in this phase, for the link under the All hosts list.
+        const counts = new Map<string, number>();
+        for (const x of rules) for (const h of x.hosts ?? []) counts.set(h, (counts.get(h) ?? 0) + 1);
         return (
           <Card
             key={phase}
@@ -264,30 +335,59 @@ export function Rules() {
             info={info}
             note={phase === 'config' && rules.some((x) => x.settings?.block) ? 'When several rules that block match a request, the block is counted on the last one, so an earlier rule can show matches and no blocks.' : undefined}
           >
+            {host && inherited.length > 0 && (
+              <section className="mb-4">
+                <h3 className="text-sm font-medium text-heading">For every host</h3>
+                {stats && <p className="text-sm text-body">Counts cover every host.</p>}
+                <ul aria-label={`${title} for every host`}>
+                  {inherited.map((x) => (
+                    <li key={x.id} className="border-b border-line py-2 last:border-0">
+                      <RuleSummary rule={x} phase={phase} to={link(x)} live={stats ? r : undefined} badges={override(x)} />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             <Editable>
-              <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={move} accessibility={accessibility}>
+              {host && <h3 className="text-sm font-medium text-heading">For {host}</h3>}
+              <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={moveIn} accessibility={accessibility}>
                 <SortableContext items={shown.map((r) => r.id)} strategy={verticalListSortingStrategy}>
                   <ul aria-label={title}>
-                    {shown.map((x) => (
-                      <Row key={x.id} rule={x} phase={phase} to={`/rules/${phase}/${encodeURIComponent(x.id)}`} live={stats ? r : undefined} />
-                    ))}
+                    {shown.map((x) => {
+                      const others = (x.hosts ?? []).filter((h) => h !== host);
+                      return <Row key={x.id} rule={x} phase={phase} to={link(x)} live={stats ? r : undefined} badges={host && others.length > 0 ? <Badge>{`also on ${others.join(', ')}`}</Badge> : undefined} />;
+                    })}
                   </ul>
                 </SortableContext>
               </DndContext>
-              {rules.length === 0 && <p className="text-body">No rules here yet.</p>}
-              {rules.length > 0 && shown.length === 0 && <p className="text-body">No rule matches “{find.trim()}”.</p>}
+              {group.length === 0 && <p className="text-body">{host ? `No rules for ${host} here yet.` : 'No rules here yet.'}</p>}
+              {group.length > 0 && shown.length === 0 && <p className="text-body">No rule matches “{find.trim()}”.</p>}
               {words && shown.length > 0 && (
                 <p className="text-sm text-body">
-                  {shown.length} of {rules.length} shown.
+                  {shown.length} of {group.length} shown.
                 </p>
               )}
               {canWrite && (
-                <Button className="mt-3" onClick={() => navigate(`/rules/${phase}/`)}>
+                <Button className="mt-3" onClick={() => navigate(`/rules/${phase}/${hostQuery}`)}>
                   Add {title.toLowerCase().replace(/s$/, '')}
                 </Button>
               )}
             </Editable>
-            {phase === 'rate_limit' && <AutopilotRules />}
+            {!host && counts.size > 0 && (
+              <p className="mt-3 text-sm text-body">
+                Also for one host:{' '}
+                {[...counts].sort().map(([h, n], i) => (
+                  <span key={h}>
+                    {i > 0 && ', '}
+                    <Link to={`/rules?host=${encodeURIComponent(h)}`} className="font-mono font-medium text-heading underline">
+                      {h}
+                    </Link>{' '}
+                    ({n})
+                  </span>
+                ))}
+              </p>
+            )}
+            {!host && phase === 'rate_limit' && <AutopilotRules />}
           </Card>
         );
       })}

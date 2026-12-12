@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { api, useCan } from './api';
 import { useOptionalDraft } from './draft';
-import { phases, rulesOf } from './phases';
+import { hostsOf, phases, rulesOf } from './phases';
 import { allowed, nav } from './nav';
 import { navigate } from './router';
 import { Modal } from './ui';
@@ -28,7 +28,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
   // The Routes page's default range, so the list is often already loaded.
   const routes = useQuery({
     queryKey: ['routes', 25],
-    queryFn: () => api<{ routes: { id: number; method: string; host: string; template: string }[] }>('GET', '/api/observed-routes?hours=25'),
+    queryFn: () => api<{ routes: { id: number; method: string; host: string; rule_host: boolean; template: string }[] }>('GET', '/api/observed-routes?hours=25'),
     enabled: can('stats.read'),
   });
   const autopilot = useQuery({ ...autopilotQuery, enabled: can('autopilot.read') });
@@ -41,10 +41,21 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const users = useQuery({ queryKey: ['users'], queryFn: () => api<{ id: string; username: string }[]>('GET', '/api/users'), enabled: can('users.manage') });
   const typed = text.trim();
   const q = typed.toLowerCase();
+  const ruleHosts = draft ? hostsOf(draft.config) : [];
   const all = [
     // Rules come first: a rule is what an ID most often names.
     ...(draft
       ? phases.flatMap((p) => rulesOf(draft.config, p.key).map((r) => ({ label: r.id, kind: p.title.toLowerCase().replace(/s$/, ''), to: `/rules/${p.phase}/${encodeURIComponent(r.id)}` })))
+      : []),
+    // The host view reads the config, so stats readers without config.read get routes only.
+    ...(can('config.read')
+      ? [
+          ...ruleHosts.map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
+          // Hosts seen in traffic, past the few the menu lists.
+          ...[...new Set((routes.data?.routes ?? []).filter((r) => r.rule_host).map((r) => r.host))]
+            .filter((h) => !ruleHosts.includes(h))
+            .map((h) => ({ label: h, kind: 'host', to: `/rules?host=${encodeURIComponent(h)}` })),
+        ]
       : []),
     ...nav.flatMap((g) => g.links.filter((l) => allowed(l, can)).map((l) => ({ label: l.label, kind: 'page', to: l.to }))),
     ...(can('config.read')

@@ -63,6 +63,98 @@ Then:
 - Start with `"action": "log"` and switch to `block` once **Stats** looks right. See [Before you block](../rate-limiting.md#before-you-block-shadow-mode).
 - For failed logins only, see [Failed logins](../bots.md#failed-logins).
 
+## Raise the login limit for one host
+
+Every host keeps the shared login limit of 5 a minute per IP, except `api.example.com`, where a partner's scripts need 20. The rule for that host replaces the shared one for its login posts only.
+
+```mermaid
+flowchart TD
+  req["POST /login"] --> host{"Host is<br/>api.example.com?"}
+  host -->|no| shared{"Over 5 in a minute<br/>from this IP?"}
+  host -->|yes| own{"Over 20 in a minute<br/>from this IP?"}
+  shared -->|no| upst["to upstream"]
+  own -->|no| upst
+  shared -->|yes| r429["429 with Retry-After"]
+  own -->|yes| r429
+```
+
+**Rule** · Rate limit rule, ID `login-per-ip`
+
+When:
+
+```text
+http.request.method eq "POST" and http.request.uri.path eq "/login"
+```
+
+Then:
+
+```json
+{
+  "algorithm": "sliding_window",
+  "limit": 5,
+  "period": "1m",
+  "key": ["ip"],
+  "on_missing_key": "fallback_ip",
+  "action": "block",
+  "penalty": "15m",
+  "fail_mode": "open"
+}
+```
+
+**Rule** · Rate limit rule, ID `api-login-per-ip`
+
+When:
+
+```text
+http.request.method eq "POST" and http.request.uri.path eq "/login"
+```
+
+Then:
+
+```json
+{
+  "hosts": ["api.example.com"],
+  "replaces": ["login-per-ip"],
+  "algorithm": "sliding_window",
+  "limit": 20,
+  "period": "1m",
+  "key": ["ip"],
+  "on_missing_key": "fallback_ip",
+  "action": "block",
+  "penalty": "15m",
+  "fail_mode": "open"
+}
+```
+
+**Prove it** with this policy test:
+
+```json
+[
+  {
+    "name": "a login post to the partner host uses the host's own limit",
+    "request": {"method": "POST", "host": "api.example.com", "path": "/login"},
+    "expect": {"rate_limit_rules": ["api-login-per-ip"]}
+  },
+  {
+    "name": "a login post to any other host keeps the shared limit",
+    "request": {"method": "POST", "host": "www.example.com", "path": "/login"},
+    "expect": {"rate_limit_rules": ["login-per-ip"]}
+  },
+  {
+    "name": "loading the login page on the partner host is counted by neither",
+    "request": {"host": "api.example.com", "path": "/login"},
+    "expect": {"rate_limit_rules": []}
+  }
+]
+```
+
+**Watch out**
+
+- `replaces` takes the shared rule out only where the host rule matches and is checked. A shared rule that also covered other paths would still limit them on this host, and it is still eligible for a request the host rule doesn't check, subject to the 5-rule cap like any matching rule.
+- Both rules key on `ip`, so each client IP has a separate counter under each rule.
+- A rule with `replaces` needs `hosts` and can't have `expires_at`. See [Rules for one host](../policy.md#rules-for-one-host).
+- Edit the `hosts` and `replaces` lists under **Applies to** in the rule editor.
+
 ## Limit each signed-in user, and anonymous callers by IP
 
 API calls are counted per user from the token's `sub` claim. A caller with no token is counted under its client IP.

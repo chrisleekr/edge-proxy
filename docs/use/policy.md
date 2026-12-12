@@ -148,6 +148,32 @@ Which conditions count:
 
 Each allowed request's [access log](../operate/monitoring.md#logs) line names the rule in `edge.decided_by` and lists it in `edge.matched_rules` as `allowed`; a block it lifted is listed as `overridden`. **Simulate** (`POST /api/simulate`) reports it as `allow_rule`, and a [policy test](#policy-tests) checks its effect with `rejected` and `config_rules`.
 
+## Rules for one host
+
+Every rule has an optional `hosts` list. Empty means every host. A rule with `hosts` runs only on requests to one of those hosts, on top of its expression. Use it to give one hostname its own settings, headers or limits while every other host keeps the shared rules. The admin UI lists each host under **Rules** in the sidebar.
+
+```json
+{
+  "id": "api-cors",
+  "hosts": ["api.example.com"],
+  "expression": { "combinator": "and", "rules": [] },
+  "settings": { "cors_policy": "partners" }
+}
+```
+
+- **Host form.** Lowercase, no port, punycode (`xn--`) for international names, IPv4 addresses allowed. IPv6 addresses, wildcards such as `*.example.com` and a trailing dot are refused, and so is a list of more than 100 hosts. The edge lowercases Host and drops the port before it matches.
+- **A rule that can never match is refused.** A top-level `http.host eq` or `in` condition that names none of the rule's hosts is an error. Drop that condition and list the host in `hosts`.
+- **Order.** In `config` and `request_headers`, a later rule wins, so every rule with `hosts` must come after every rule for all hosts. A draft that breaks this is refused. The admin UI puts a new rule in the right place, and a rebase of an older draft puts host rules last.
+- **Access rules.** For a host, the shared rules apply first, then the host's rules, and the host's rule overwrites any setting it also sets. A host rule with `block: log` lifts a shared `block: block` for that host. [`allow`](#always-allow) still wins whatever the order.
+- **Header rules.** The host's rules run after the shared ones, so its `set` or `remove` of a header wins.
+- **Rate-limit rules.** Order is kept as stored, except that a rule that replaces others goes first in its group, because order there only decides which matching rules fill the 5 slots per request. A host rule adds to the shared rules. To give a host a looser limit than a shared rule allows, name the shared rule in `replaces`: see [Replacing a shared rule for one host](rate-limiting.md#replacing-a-shared-rule-for-one-host). A rule with `hosts` is never site-wide, even when its expression is empty.
+- **An unknown Host** gets only the rules for all hosts.
+- **Autopilot rules** always apply to every host, and a rule of yours can't replace one.
+
+Host is chosen by the client, and the edge forwards that same Host to the one upstream, so the load balancer or gateway routes on the host the rule saw. That is why matching on it is safe. The edge refuses a Host it could read differently from the load balancer (a trailing dot, a non-numeric port, or brackets around anything but an IPv6 address) with 400, since not every load balancer strips a trailing dot or reads a malformed port the same way. If your CDN rewrites Host before the edge, put the rewritten value in `hosts`.
+
+[Raise the login limit for one host](cases/rate-limits.md#raise-the-login-limit-for-one-host) is a ready example.
+
 ## Expressions
 
 Expressions are built in the UI with a rule builder, or typed as text:
@@ -294,7 +320,7 @@ A test states the trusted values directly, because trust depends on the deployme
 
 | Field | Passes when |
 |---|---|
-| `rejected` | The check that stops the request matches: `method`, `path`, `blocked`, `auth`, `rate_limit_key` or `payload_too_large`, or `""` for none |
+| `rejected` | The check that stops the request matches: `method`, `host`, `path`, `blocked`, `auth`, `rate_limit_key` or `payload_too_large`, or `""` for none |
 | `preflight` | Whether the edge answers the request as a CORS preflight matches |
 | `config_rules` | The IDs of the matching access rules equal this list, in order |
 | `rate_limit_rules` | The IDs of people's rate-limit rules the request is checked against equal this list, in order. [Autopilot rules](publishing.md#autopilot-rules) are left out |

@@ -135,6 +135,11 @@ func reservedIDs(c *snapshot.Config) []expr.Issue {
 	}
 	for i, r := range c.RateLimitRules {
 		check("rate_limit_rules", i, r.ID)
+		for j, id := range r.Replaces {
+			if isOverlay(id) {
+				errs = append(errs, expr.Issue{Path: fmt.Sprintf("config.rate_limit_rules[%d].replaces[%d]", i, j), Msg: fmt.Sprintf("%q is an autopilot rule; only your own rules can be replaced", id)})
+			}
+		}
 	}
 	for i, r := range c.RequestHeaderRules {
 		check("request_header_rules", i, r.ID)

@@ -95,6 +95,13 @@ func Simulate(c *snapshot.Compiled, req SimRequest) (SimResult, error) {
 	if err != nil {
 		return SimResult{}, fmt.Errorf("ip: %w", err)
 	}
+	// In the edge's order: method, then Host, which NewRequest would refuse first.
+	if checkMethod(req.Method) != nil {
+		return SimResult{Rejected: reasonNames[reasonMethod]}, nil
+	}
+	if checkHost(req.Host) != nil {
+		return SimResult{Rejected: reasonNames[reasonHost]}, nil
+	}
 	r, err := http.NewRequest(req.Method, "http://"+req.Host+req.Target, strings.NewReader(req.Body))
 	if err != nil {
 		return SimResult{}, fmt.Errorf("request: %w", err)
@@ -103,9 +110,6 @@ func Simulate(c *snapshot.Compiled, req SimRequest) (SimResult, error) {
 		for _, v := range vs {
 			r.Header.Add(k, v)
 		}
-	}
-	if checkMethod(r.Method) != nil {
-		return SimResult{Rejected: reasonNames[reasonMethod]}, nil
 	}
 	r.RequestURI = req.Target // as the server would set it
 	p, err := matchPath(r)

@@ -177,7 +177,10 @@ type Issuer struct {
 
 // ConfigRule sets request settings when its expression matches.
 type ConfigRule struct {
-	ID         string    `json:"id"`
+	ID string `json:"id"`
+	// Hosts limits the rule to these hosts, as the edge normalizes Host;
+	// empty means every host. Added in schema 16.
+	Hosts      []string  `json:"hosts,omitempty"`
 	Expression expr.Node `json:"expression"`
 	Settings   Settings  `json:"settings"`
 }
@@ -212,7 +215,12 @@ type AuthSetting struct {
 
 // RateLimitRule counts and possibly blocks matching requests.
 type RateLimitRule struct {
-	ID           string    `json:"id"`
+	ID string `json:"id"`
+	// Hosts limits the rule to these hosts; empty means every host. Added in schema 16.
+	Hosts []string `json:"hosts,omitempty"`
+	// Replaces names all-host rules that stand down where this rule matches
+	// and is checked, since matching rate-limit rules all count. Added in schema 16.
+	Replaces     []string  `json:"replaces,omitempty"`
 	Expression   expr.Node `json:"expression"`
 	Algorithm    string    `json:"algorithm"`
 	Limit        int64     `json:"limit"`
@@ -236,7 +244,9 @@ type RateLimitRule struct {
 
 // HeaderRule edits upstream request headers when its expression matches.
 type HeaderRule struct {
-	ID         string     `json:"id"`
+	ID string `json:"id"`
+	// Hosts limits the rule to these hosts; empty means every host. Added in schema 16.
+	Hosts      []string   `json:"hosts,omitempty"`
 	Expression expr.Node  `json:"expression"`
 	Ops        []HeaderOp `json:"ops"`
 }
