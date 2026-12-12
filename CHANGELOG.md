@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/chrisleekr/edge-proxy/compare/v1.7.0...v1.8.0) (2026-12-12)
+
+
+### Features
+
+* scope rules to hosts and let a host rule replace a shared rate limit ([#67](https://github.com/chrisleekr/edge-proxy/issues/67)) ([65b7988](https://github.com/chrisleekr/edge-proxy/commit/65b7988cbdda072490d0842ba8075179f4c4c851))
+
 ## [1.7.0](https://github.com/chrisleekr/edge-proxy/compare/v1.6.0...v1.7.0) (2026-12-07)
 
 
