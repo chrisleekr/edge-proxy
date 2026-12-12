@@ -16,8 +16,8 @@ import (
 )
 
 // PrometheusImage is pinned by digest, from
-// https://hub.docker.com/r/prom/prometheus/tags (v3.16.0 manifest list).
-const PrometheusImage = "prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06"
+// https://hub.docker.com/r/prom/prometheus/tags (v3.17.0 manifest list).
+const PrometheusImage = "prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"
 
 // prometheusConfig scrapes Prometheus itself every second, so `up` and the
 // prometheus_* series exist within seconds of start.
