@@ -119,7 +119,7 @@ commits:
 
 docs:
   stage: check
-  image: ghcr.io/astral-sh/uv:0.13.14-python3.12-alpine@sha256:132220398959c983376f5f4190d7939565c5ef97b2df05561aeeb58fe2211549
+  image: ghcr.io/astral-sh/uv:0.14.0-python3.12-alpine@sha256:4a6eed739e4bd2b1a2f3a8103d8dc09c1132ae391f06f1368a8bfc7de1963943
   cache: []
   script:
     - ./scripts/ci/docs.sh
