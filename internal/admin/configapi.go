@@ -484,6 +484,19 @@ func (s *Server) saveDraft(ctx context.Context, p *principal, rev int64, in draf
 		if in.clearNotes {
 			notes = nil
 		}
+		// The draft holds only reasons for changes a publish would make, so an
+		// old reason can't end up on a later change to the same rule.
+		live, err := s.activeConfig(ctx, tx)
+		if err != nil {
+			return admindb.Event{}, err
+		}
+		unpublished := changedRuleIDs(live, in.Config)
+		if len(notes) > 0 {
+			// Adding or removing a rule also replaces the change its earlier
+			// reasons were for.
+			had, has := changedRuleIDs(nil, &old.Config), changedRuleIDs(nil, in.Config)
+			notes = slices.DeleteFunc(notes, func(n ruleNote) bool { return !unpublished[n.Rule] || had[n.Rule] != has[n.Rule] })
+		}
 		var added []map[string]string
 		if len(in.Notes) > 0 {
 			var prior *snapshot.Config
@@ -502,7 +515,9 @@ func (s *Server) saveDraft(ctx context.Context, p *principal, rev int64, in draf
 					// one reason block every later save, since a client can see a
 					// change where the rule only differs in key order.
 				default:
-					notes = append(notes, ruleNote{Rule: n.Rule, Text: text, By: p.actor, At: s.now()})
+					if unpublished[n.Rule] {
+						notes = append(notes, ruleNote{Rule: n.Rule, Text: text, By: p.actor, At: s.now()})
+					}
 					added = append(added, map[string]string{"rule": n.Rule, "text": text})
 				}
 			}

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 )
 
 type noteIn struct {
@@ -149,4 +151,65 @@ func TestCopyToDraftDropsPendingReasons(t *testing.T) {
 	if n := draftNotes(t, pub); len(n) != 0 {
 		t.Fatalf("notes %+v", n)
 	}
+}
+
+func TestASavedReasonGoesWhenItsChangeIsUndone(t *testing.T) {
+	for name, undo := range map[string][]noteIn{
+		"without a reason": nil,
+		"with a reason":    {{"login", "back again"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, pub := notesHarness(t)
+			status(t, pub.saveNotes(pub.revision(), 5, noteIn{"login", "try 5"}), 200)
+			status(t, pub.saveNotes(pub.revision(), 10, undo...), 200)
+			if n := draftNotes(t, pub); len(n) != 0 {
+				t.Fatalf("draft still holds %+v", n)
+			}
+			// The next change is about something else.
+			status(t, pub.saveNotes(pub.revision(), 7), 200)
+			status(t, pub.publishDraft("Unrelated"), 201)
+			if n := lastReasons(t, pub); len(n) != 0 {
+				t.Fatalf("version carries %+v", n)
+			}
+		})
+	}
+}
+
+func TestDeletingARuleDropsTheReasonForItsEdit(t *testing.T) {
+	_, pub := notesHarness(t)
+	status(t, pub.saveNotes(pub.revision(), 5, noteIn{"login", "try 5"}), 200)
+	gone := testConfig()
+	gone.RateLimitRules = nil
+	status(t, pub.save(pub.revision(), gone), 200)
+	if n := draftNotes(t, pub); len(n) != 0 {
+		t.Fatalf("draft still holds %+v", n)
+	}
+}
+
+func TestReasonsOutliveSavesThatLeaveTheirChangeInPlace(t *testing.T) {
+	gone := testConfig()
+	gone.RateLimitRules = nil
+	edited := testConfig()
+	edited.RateLimitRules[0].Limit = 5
+	for name, cfg := range map[string]*snapshot.Config{"edited rule": edited, "deleted rule": gone} {
+		t.Run(name, func(t *testing.T) {
+			_, pub := notesHarness(t)
+			body := map[string]any{"config": cfg, "tests": []any{}, "notes": []noteIn{{"login", "the reason"}}}
+			status(t, pub.do("PUT", "/api/draft", body, "If-Match", pub.revision()), 200)
+			later := clone(cfg)
+			later.Global.Defaults.BodyLimit = 2048
+			status(t, pub.save(pub.revision(), later), 200)
+			status(t, pub.publishDraft("Both"), 201)
+			if n := lastReasons(t, pub); len(n) != 1 || n[0].Text != "the reason" {
+				t.Fatalf("version carries %+v", n)
+			}
+		})
+	}
+}
+
+// lastReasons are the reasons on the latest version that changed login.
+func lastReasons(t *testing.T, c *client) []noteOut {
+	t.Helper()
+	hist := decode[[]struct{ Notes []noteOut }](t, c.do("GET", "/api/rules/login/history", nil))
+	return hist[len(hist)-1].Notes
 }
