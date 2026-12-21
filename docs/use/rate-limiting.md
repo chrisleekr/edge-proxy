@@ -282,7 +282,7 @@ Either kind works alone or with other key parts, up to 5, with every algorithm, 
 
 - **A condition, best on the path.** A rule whose expression is `true` is refused, because the edge would hold every request body in memory. Saving can't spot others that match as much: `starts_with(http.request.uri.path, "/")` saves and reads every body, and `http.request.method eq "POST"` reads every POST body. Name the path, such as `http.request.uri.path eq "/login"`.
 - **A partner.** A client can write any username, so the key needs `ip` or a `jwt_claim`, or the policy needs a site-wide rule keyed on `ip`. `asnum` and `country` don't count as a partner.
-- **An access rule that refuses bodies the edge can't read,** as in [Refuse sign-ins the edge can't read](cases/accounts.md#refuse-sign-ins-the-edge-cant-read), unless the rule counts by the field in `key` with `"on_missing_key": "reject"`. Those bodies have no value, so a client could send one to avoid the count. Saving warns when no access rule checks `http.request.body.state`.
+- **An access rule that refuses bodies the edge can't read,** as in [Refuse sign-ins the edge can't read](cases/accounts.md#refuse-sign-ins-the-edge-cant-read), unless the rule blocks and counts by the field in `key` with `"on_missing_key": "reject"`. Those bodies have no value, so a client could send one to avoid the count. Saving warns when no access rule checks `http.request.body.state`.
 - **A small `body_limit` on those paths,** set with an access rule as in the same case. The edge holds each body in memory while it reads it, and copies the field's value to count by it.
 - **Edges that read schema 17.** Admin refuses the publish while a live edge reads an older schema, naming that edge.
 
@@ -299,9 +299,11 @@ The edge reads JSON as Express's `json()` does and a form as its `urlencoded({ex
 | A JSON number, such as `100`, `1e2` or `100.0` | One value, by its amount |
 | `true` or `false` | That word |
 | An empty string | A value of its own |
-| `null`, an object or a list, or no such field | Missing: `on_missing_key` decides |
+| `null`, an object or a list, or no such field | Missing |
 | A form name sent twice, or as `username[]` | Missing |
 | A body the edge can't read: another content type, compressed, another character set, malformed or over `body_limit` | Missing |
+
+For a missing value in `key`, `on_missing_key` decides. For one in `distinct_of`, the rule neither counts nor refuses the request, whatever `on_missing_key` says.
 
 The body reaches your app exactly as the client sent it. Valkey holds only a hash of the value, and **Stats** shows at most its first 4 characters.
 

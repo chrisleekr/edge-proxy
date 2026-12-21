@@ -172,6 +172,7 @@ func TestBodyKeyOverThePartLimitReportsOnlyTheLimit(t *testing.T) {
 // so saving such a rule asks for the access rule that refuses those bodies.
 func TestBodyKeyWithoutAStateRuleWarns(t *testing.T) {
 	mode := func(r RateLimitRule, onMissing string) RateLimitRule { r.OnMissingKey = onMissing; return r }
+	logOnly := func(r RateLimitRule) RateLimitRule { r.Action = "log"; return r }
 	for _, tc := range []struct {
 		name      string
 		rule      RateLimitRule
@@ -181,6 +182,7 @@ func TestBodyKeyWithoutAStateRuleWarns(t *testing.T) {
 		{"fallback_ip", signInRule("body_json:username", "asnum"), "", "rate_limit_rules[1].key"},
 		{"skip", mode(signInRule("body_form:username"), "skip"), "", "rate_limit_rules[1].key"},
 		{"reject refuses those bodies", mode(signInRule("body_json:username"), "reject"), "", ""},
+		{"reject in a rule that only logs refuses nothing", logOnly(mode(signInRule("body_json:username"), "reject")), "", "rate_limit_rules[1].key"},
 		{"distinct values under reject", mode(distinctRule("body_json:username", "ip"), "reject"), "", "rate_limit_rules[1].distinct_of"},
 		{"distinct networks per account under reject", mode(distinctRule("asnum", "body_json:username"), "reject"), "", ""},
 		{"access rule checks the state", signInRule("body_json:username"), `http.request.uri.path eq "/login" and http.request.body.state in {"oversize" "unparsed"}`, ""},

@@ -464,9 +464,9 @@ func buildDecodedBody(f *fields) string {
 		return ""
 	}
 	_, isJSON := bodyMedia(f.r.Header)
-	// The text never outgrows its room, so this is its one allocation.
+	// The text never outgrows its half of the room, so this is its one allocation.
 	var sb strings.Builder
-	sb.Grow(int(b.textRoom))
+	sb.Grow(int(b.textRoom / 2))
 	data := bytes.TrimPrefix(b.data, bom)
 	if isJSON {
 		writeJSONText(&sb, data)
@@ -539,8 +539,8 @@ type bodyData struct {
 	size       int64
 	json, form bodyVals
 	// data is the buffered body, for http.request.body.decoded; proxy drops it
-	// before forwarding. textRoom is the budget reserved for its decoded text,
-	// which proxy returns, with the text, before forwarding.
+	// before forwarding. textRoom is the budget reserved for its decoded text
+	// and one copy of it, which proxy returns, with the text, before forwarding.
 	data     []byte
 	textRoom int64
 }
@@ -642,7 +642,9 @@ func (f *fields) readBody(field, key string) *bodyData {
 			var room int64
 			if c.BodyDecoded && b.state == bodyOK {
 				_, isJSON := bodyMedia(r.Header)
-				room = int64(decodedSize(bytes.TrimPrefix(data, bom), isJSON))
+				// Twice: a wildcard on the text folds the case of a whole copy of it. Rules
+				// run one at a time, so one copy is in use at once.
+				room = 2 * int64(decodedSize(bytes.TrimPrefix(data, bom), isJSON))
 			}
 			if keep += room; keep > 0 && !st.reserveBody(keep) {
 				// As when the budget fills mid-read: oversize, with no values.

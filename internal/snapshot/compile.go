@@ -1513,7 +1513,8 @@ func (v *validator) bodyParts(p string, r RateLimitRule, stateChecked bool) {
 	if isBodyPart(r.DistinctOf) {
 		at = ".distinct_of"
 	}
-	if r.OnMissingKey != "reject" && slices.ContainsFunc(r.Key, isBodyPart) {
+	// A rule that only logs never refuses, whatever on_missing_key says.
+	if (r.OnMissingKey != "reject" || r.Action == "log") && slices.ContainsFunc(r.Key, isBodyPart) {
 		at = ".key"
 	}
 	if at != "" {

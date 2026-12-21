@@ -759,6 +759,22 @@ func TestDecodedQueryRuleBlocksWhatTheUpstreamWouldRead(t *testing.T) {
 	}
 }
 
+// An operator can lift Go's pair limit with GODEBUG. The upstream then gets every
+// pair, so a rule must still see a token in one.
+func TestDecodedQueryFollowsARaisedPairLimit(t *testing.T) {
+	t.Setenv("GODEBUG", "urlmaxqueryparams=0")
+	h := newHarness(t, nil)
+	h.load(envelope(bodyConfig(decodedQueryRule)))
+	pad := strings.Repeat("&a=1", 10000)
+	edgeError(t, h.do("GET", "/search?q=pg%5Fsleep(5)"+pad, nil), 403, "forbidden")
+	if resp := h.do("GET", "/search?q=shoes"+pad, nil); resp.StatusCode != 200 {
+		t.Fatalf("status %d, want 200", resp.StatusCode)
+	}
+	if got := len(h.lastApp.URL.Query()["a"]); got != 10000 {
+		t.Fatalf("upstream got %d pairs of a, want 10000", got)
+	}
+}
+
 // The decoded body holds every JSON key and value, unescaped, and every form
 // pair, decoded, so a token anywhere in either is seen. A body the edge does not
 // parse has no decoded text, so only the state term decides it.
@@ -923,23 +939,25 @@ func TestBodyBudgetReturnsTheDecodedTextRoomBeforeForwarding(t *testing.T) {
 	}
 }
 
-// A budget that holds the buffered body but not the room its decoded text can
-// need reports oversize with no values, as when it fills mid-read, so a state
+// A budget that holds the buffered body but not the room its decoded text and a
+// wildcard's copy of it can need reports oversize with no values, as when it fills mid-read, so a state
 // guard can refuse the body and a rule on the text alone lets it through whole.
 func TestBodyBudgetTooSmallForTheDecodedTextReportsOversize(t *testing.T) {
-	// The read takes the whole budget, so any room for the text fails.
 	payload := `{"q":"pg_sleep(5)"}`
+	size := int64(len(payload))
 	for _, tc := range []struct {
 		name, rule string
+		room       int64 // budget left once the body is read
 		status     int
 	}{
-		{"a state guard refuses it", decodedBodyRule, 403},
-		{"a rule on the decoded text alone sees no text", `http.request.uri.path eq "/login" and http.request.body.decoded wildcard "*pg_sleep*"`, 200},
+		{"a state guard refuses it", decodedBodyRule, 0, 403},
+		{"a rule on the decoded text alone sees no text", `http.request.uri.path eq "/login" and http.request.body.decoded wildcard "*pg_sleep*"`, 0, 200},
+		{"room for the text but not for a copy of it is too small", decodedBodyRule, size, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "1"})
-			// Exactly the buffer: the body and the byte that lets the read see EOF.
-			h.srv.edge.bodies.max = int64(len(payload)) + 1
+			// The buffer is the body and the byte that lets the read see EOF.
+			h.srv.edge.bodies.max = size + 1 + tc.room
 			h.load(envelope(bodyConfig(tc.rule)))
 			got := h.recordBody()
 			resp := h.do("POST", "/login", strings.NewReader(payload), "Content-Type", "application/json")

@@ -148,9 +148,8 @@ func (f *fields) String(name string) string {
 
 func buildDecodedQuery(f *fields) string { return decodedQuery(f.r.URL.RawQuery) }
 
-// maxQueryPairs is url.ParseQuery's pair limit: past it the upstream reads no
-// argument at all.
-// ponytail: matches only the default GODEBUG urlmaxqueryparams; read the setting if a deployment ever changes it.
+// maxQueryPairs is url.ParseQuery's default pair limit: past it the reverse
+// proxy forwards no argument at all.
 const maxQueryPairs = 10000
 
 // decodedQuery is every pair url.ParseQuery keeps from raw, in request order,
@@ -158,8 +157,12 @@ const maxQueryPairs = 10000
 // semicolon or a malformed escape are left out, as the reverse proxy drops them
 // from the forwarded query.
 func decodedQuery(raw string) string {
-	if strings.Count(raw, "&")+1 > maxQueryPairs {
-		return ""
+	if n := strings.Count(raw, "&"); n+1 > maxQueryPairs {
+		// GODEBUG can raise the limit, and the proxy then forwards pairs a rule must
+		// see. Empty pairs can fail only on their number, so this asks for the limit.
+		if _, err := url.ParseQuery(strings.Repeat("&", n)); err != nil {
+			return ""
+		}
 	}
 	if !queryNeedsDecoding(raw) {
 		return raw
