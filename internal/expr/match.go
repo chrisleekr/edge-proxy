@@ -59,7 +59,8 @@ type wildcards []wildcard
 // allocation.
 func (ws wildcards) match(s string) bool {
 	var buf [512]byte
-	// ponytail: values over 512 bytes allocate once; raise if paths get longer.
+	// ponytail: values over 512 bytes, such as a decoded query or body, allocate
+	// one copy per match; pool the buffer or fold on the fly if it shows in profiles.
 	b := append(buf[:0], s...)
 	if ws[0].foldCase {
 		for i, c := range b {

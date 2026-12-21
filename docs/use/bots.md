@@ -47,6 +47,128 @@ The first request that matches gets 403, and every later request from that clien
 
 Anchor the expression on paths your own sites and services never use. `/wp-` also matches a top-level path such as a GitLab group, a user or a MinIO bucket named `wp-something`, and would ban its owner on every host. Start with `"block": "log"` and no `ban`, check the lines whose `edge.logged_rules` contains this rule in the [access log](../operate/monitoring.md#logs) against your real traffic, and only then switch to `block` with `ban`.
 
+## Trap injection tokens
+
+Ban a client that sends a SQL injection token no real user types, in any query argument or request body field. The decoded fields show each token as the upstream's parser reads it, so `%70g_sleep` or a JSON `\u0070g_sleep` reads as `pg_sleep`, in an argument no rule names. `wildcard` also matches `PG_SLEEP`, since it folds ASCII case; `contains` does not.
+
+Publish both rules first with `"block": "log"` and no `ban`, check the lines whose `edge.logged_rules` names them in the [access log](../operate/monitoring.md#logs), then switch to the settings below. Put both rules after every rule that sets `block`, log rules included: the [last matching rule that sets `block` wins](policy.md#blocking-requests), so a later one lets the request through or blocks it with [no ban recorded](policy.md#banning-a-client). Rules with `hosts` always come after shared rules, so a host rule that sets `"block": "log"` lifts the trap on its host: keep such rules off the requests the trap matches.
+
+**Rule** · Access rule, ID `trap-sqli-query`
+
+When:
+
+```text
+not (http.request.uri.path eq "/search" or starts_with(http.request.uri.path, "/search/")) and http.request.uri.query.decoded wildcard $sqli-query
+```
+
+Then:
+
+```json
+{"settings": {"block": "block", "ban": "24h"}}
+```
+
+**Rule** · Access rule, ID `trap-sqli-body`
+
+When:
+
+```text
+starts_with(http.request.uri.path, "/api/") and http.request.body.state eq "ok" and http.request.body.decoded wildcard $sqli-body
+```
+
+Then:
+
+```json
+{"settings": {"block": "block", "ban": "24h"}}
+```
+
+**Also set** on **Value lists**, a Decoded query list and a Decoded body list (`global.lists`):
+
+```json
+{
+  "sqli-query": {
+    "field": "http.request.uri.query.decoded",
+    "values": ["*pg_sleep*", "*information_schema*", "*waitfor delay*", "*xp_cmdshell*", "*dbms_pipe.receive_message*"]
+  },
+  "sqli-body": {
+    "field": "http.request.body.decoded",
+    "values": ["*pg_sleep*", "*information_schema*", "*waitfor delay*", "*xp_cmdshell*", "*dbms_pipe.receive_message*"]
+  }
+}
+```
+
+**Prove it** with this policy test:
+
+```json
+[
+  {
+    "name": "an encoded token in an argument no rule names is banned",
+    "request": {"host": "www.example.com", "path": "/products?sort=1%20AND%20PG%5FSLEEP(5)"},
+    "expect": {"rejected": "blocked", "config_rules": ["trap-sqli-query"], "settings": {"ban": "24h0m0s"}}
+  },
+  {
+    "name": "the same text in a search passes",
+    "request": {"host": "www.example.com", "path": "/search?q=pg_sleep(5)"},
+    "expect": {"rejected": ""}
+  },
+  {
+    "name": "an escaped token in a JSON body is banned",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/api/orders",
+      "headers": {"Content-Type": "application/json"},
+      "body": "{\"note\":\"\\u0070g_sleep(5)\"}"
+    },
+    "expect": {"rejected": "blocked", "config_rules": ["trap-sqli-body"], "settings": {"ban": "24h0m0s"}}
+  },
+  {
+    "name": "an encoded token in a form body is banned",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/api/orders",
+      "headers": {"Content-Type": "application/x-www-form-urlencoded"},
+      "body": "q=1+AND+pg%5Fsleep(5)"
+    },
+    "expect": {"rejected": "blocked", "config_rules": ["trap-sqli-body"], "settings": {"ban": "24h0m0s"}}
+  },
+  {
+    "name": "an ordinary order passes",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/api/orders",
+      "headers": {"Content-Type": "application/json"},
+      "body": "{\"sku\":\"A-1\",\"qty\":2}"
+    },
+    "expect": {"rejected": ""}
+  },
+  {
+    "name": "a JSON body with separate waitFor and delayMs fields passes",
+    "request": {
+      "method": "POST",
+      "host": "www.example.com",
+      "path": "/api/orders",
+      "headers": {"Content-Type": "application/json"},
+      "body": "{\"waitFor\":\"ready\",\"delayMs\":100}"
+    },
+    "expect": {"rejected": ""}
+  }
+]
+```
+
+**Watch out**
+
+- List only tokens no real request carries. A token a user can type, such as `union` or `select`, bans real clients for 24 hours on every host.
+- Search and free-text endpoints carry whatever users paste, so the query rule leaves out `/search` and the paths under it. Leave out your own free-text paths the same way.
+- `*` also matches across arguments and lines: `*waitfor*delay*` would match `?waitfor=x&delay=1` or a JSON body with `waitFor` and `delayMs` fields. Keep each pattern one contiguous token; a decoded `+` or `%20` is a space, as in `*waitfor delay*`.
+- `http.request.body.decoded` is empty for a body the edge reads but does not parse: multipart, compressed (`gzip`, `br`) or with a `charset` other than `utf-8`. It is also empty for any other `unparsed` body, including one in which conditions record more than 1,000 values, and for an `oversize` one, which a busy edge reports when its memory for held bodies is full and a client can cause on purpose. On the routes that matter, add a separate access rule on `http.request.body.state in {"oversize" "unparsed" "unsupported_encoding" "unsupported_charset"}` that sets `"block": "block"` and never `ban`, since a ban there would ban real clients while that memory is full. It refuses every such body on those routes. Like any rule that sets `block`, put it before both trap rules. See [Request body](../reference/expressions.md#request-body).
+- The body rule reads the body of every request to `/api/`, up to its `body_limit`. Narrow the path to the routes that take a body.
+- While the body rule is in the policy, every body the edge parses as `ok`, on any route, reserves room for its decoded text until the request is forwarded, so other body rules see `oversize` sooner when the edge's memory for held bodies is tight.
+- The decoded body matches what the upstream reads only when the upstream parses each body by its `Content-Type`. An upstream that parses JSON whatever the `Content-Type` also reads a JSON body sent as a form, which the edge reads as an `ok` form, so neither the decoded text nor the state check sees its escapes.
+- Any web page can make a visitor's browser send a token, through a link, an image or a simple form POST, so another site can set off a 24-hour ban against real visitors and everyone behind their shared address. A JSON body needs a [CORS preflight](https://fetch.spec.whatwg.org/#cors-safelisted-request-header), so it is harder to forge.
+- A token list does not catch injection without a token, such as `id=2-1`. It traps scanners; the upstream must still use parameterized queries.
+
 ## IP lists
 
 Named lists of addresses, typed or downloaded, that rules match with `client.ip_lists`: see [IP lists](ip-lists.md), including the [default lists](ip-lists.md#default-ip-lists) and the **Banned IPs** a trap rule produces.
@@ -175,7 +297,7 @@ A botnet rotating IPs often keeps one TLS stack and a few networks. A rate limit
 ]
 ```
 
-`per-ip` has the expression `true`; `ja4-network` has `not client.verified_bot`. Many real users share a browser's JA4 and a large ISP's AS number, so set the limit from what Stats shows for the busiest legitimate pair. A request without a JA4, such as plain HTTP, skips the rule.
+`per-ip` has the expression `true`; `ja4-network` has `not client.verified_bot`. Many real users share a browser's JA4 and a large ISP's AS number, so start in `log` and raise the limit until legitimate pairs stop appearing in Stats, which lists only those over the limit. A request without a JA4, such as plain HTTP, skips the rule.
 
 ## 404 sweeps
 
@@ -214,6 +336,8 @@ A password guesser gets 401 or 403 from the login endpoint. With the expression 
   "count_statuses": ["401", "403"]
 }
 ```
+
+A guesser who changes address for every guess isn't stopped by this. To count failures per account, see [Count only failed sign-ins](cases/accounts.md#count-only-failed-sign-ins).
 
 ## Crawl breadth
 

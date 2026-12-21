@@ -317,7 +317,7 @@ The model proposes `add_sensor`, `enforce` or `retire` (of a sensor). Admin chec
 | `not_overlay_shape` | A malformed proposal: a name outside 1 to 40 of `a-z`, `0-9` and `-`, or starting `ap-`, which admin adds, a TTL under 4 × (30s + `min_publish_interval`), the shortest a rule can be renewed within, or `cites` not naming an observing sensor |
 | `site_wide` | An expression of `true` |
 | `fail_mode` | `fail_mode: closed`. A Valkey outage never blocks traffic for an autopilot rule |
-| `key_needs_ip_or_jwt` | A key without `ip` or a `jwt_claim:`, so a client can't choose its own bucket. The key `["ja4"]` alone passes when the expression requires a client signal (a positive `eq` or `in` on `client.signals`, directly or in an `and`); `compile` still refuses it without a site-wide rule keyed on `ip` |
+| `key_needs_ip_or_jwt` | A key without `ip` or a `jwt_claim:`, so a client can't choose its own bucket. So `["ip", "body_json:username"]` passes and `["body_json:username", "asnum"]` doesn't. The key `["ja4"]` alone passes when the expression requires a client signal (a positive `eq` or `in` on `client.signals`, directly or in an `and`); `compile` still refuses it without a site-wide rule keyed on `ip` |
 | `shared_key_penalty` | A `ja4`-only rule with a penalty: the edge checks a penalty before the rule, so it would block every client on the fingerprint |
 | `constant_or_host_key` | A `constant` key, or a key of `host` only |
 | `missing_key_rejects` | `on_missing_key: reject` |

@@ -62,6 +62,7 @@ Then:
 - Every counter is shared by all edges through Valkey, so the limit is exact across the fleet.
 - Start with `"action": "log"` and switch to `block` once **Stats** looks right. See [Before you block](../rate-limiting.md#before-you-block-shadow-mode).
 - For failed logins only, see [Failed logins](../bots.md#failed-logins).
+- An attacker who uses a new address for every guess never reaches this limit. Count by username as well: see [Accounts](accounts.md).
 
 ## Raise the login limit for one host
 
@@ -415,7 +416,7 @@ Then:
 
 **Watch out**
 
-- A key that includes `header`, `cookie`, `query`, `host`, `method` or `ja4` needs `ip` or a `jwt_claim` in the key, or a site-wide rule keyed on `ip`. That is why the key is `["header:x-api-key", "ip"]`. The `ip` part keeps clients apart but doesn't cap one IP: each new key value from it gets its own counter. Add a per-IP rule, such as [Set a site-wide ceiling per IP](#set-a-site-wide-ceiling-per-ip), for a ceiling across keys.
+- A key that includes `header`, `cookie`, `query`, `body_json`, `body_form`, `host`, `method` or `ja4` needs `ip` or a `jwt_claim` in the key, or a site-wide rule keyed on `ip`. That is why the key is `["header:x-api-key", "ip"]`. The `ip` part keeps clients apart but doesn't cap one IP: each new key value from it gets its own counter. Add a per-IP rule, such as [Set a site-wide ceiling per IP](#set-a-site-wide-ceiling-per-ip), for a ceiling across keys.
 - A header value is chosen by the client, so on its own it would let one client use endless fresh keys.
 - `reject` answers 400 `bad_request`. Use `fallback_ip` to count a keyless request under its IP instead.
 
@@ -552,7 +553,7 @@ Then:
 **Watch out**
 
 - At most 2 site-wide rules (expression `true`) are allowed.
-- A site-wide rule keyed on `ip` also satisfies the key check for other rules that key on a header, cookie or query value.
+- A site-wide rule keyed on `ip` also satisfies the key check for other rules that key on a header, cookie or query value, or count by a body field.
 - Start with `"action": "log"` on a site-wide rule, because it touches every request.
 
 ## Protect a fragile search backend with one shared limit

@@ -292,7 +292,7 @@ function ValueEditor(props: ValueEditorProps) {
       </>
     );
   }
-  const wildcard = props.operator.includes('wildcard') && (props.field === 'http.host' ? '*.example.com' : props.field.startsWith('http.request.uri') ? '/v1/*/orders' : undefined);
+  const wildcard = props.operator.includes('wildcard') && (props.field === 'http.host' ? '*.example.com' : props.field.endsWith('.decoded') ? '*pg_sleep*' : props.field.startsWith('http.request.uri') ? '/v1/*/orders' : undefined);
   const example = wildcard || valueExample[props.field];
   const input = <input aria-label="Value" placeholder={example && `such as ${example}`} value={typeof props.value === 'string' ? props.value : ''} onChange={(e) => props.handleOnChange(e.target.value)} />;
   const how = wildcardHow[props.operator];

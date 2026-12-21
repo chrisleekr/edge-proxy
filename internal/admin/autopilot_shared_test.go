@@ -132,6 +132,38 @@ func TestAutopilotSharedKeyPropose(t *testing.T) {
 	})
 }
 
+// A body field is the client's to choose and a network holds many clients, so
+// the agent may count by a field only within one client IP or JWT claim.
+func TestAutopilotBodyKeyPropose(t *testing.T) {
+	h, pub, agent := autopilotHarness(t)
+	c := testConfig()
+	// With this rule every key below compiles, so only the agent's own check
+	// can refuse one.
+	c.RateLimitRules = append(c.RateLimitRules, snapshot.RateLimitRule{ID: "site", Expression: expr.True(), Algorithm: "sliding_window", Limit: 1000,
+		Period: snapshot.Duration(time.Minute), Key: []string{"ip"}, OnMissingKey: "fallback_ip", Action: "block", FailMode: "open"})
+	status(t, pub.save(pub.revision(), c, adminTest), 200)
+	status(t, pub.publishDraft("v2"), 201)
+	_, cs := agentCase(t, h, pub, agent)
+	for _, tc := range []struct {
+		name    string
+		key     []string
+		reasons []string // nil when accepted
+	}{
+		{"body field per client IP is accepted", []string{"ip", "body_json:username"}, nil},
+		{"body field per JWT claim is accepted", []string{"jwt_claim:sub", "body_form:username"}, nil},
+		{"body field per network is refused", []string{"body_json:username", "asnum"}, []string{"key_needs_ip_or_jwt"}},
+		{"body field alone is refused", []string{"body_json:username"}, []string{"key_needs_ip_or_jwt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := agentRule(`http.request.uri.path eq "/login" and http.request.method eq "POST"`, tc.key...)
+			p := propose(t, cs, proposal("add_sensor", "login-accounts", rule))
+			if p.Accepted != (tc.reasons == nil) || !slices.Equal(p.Reasons, tc.reasons) {
+				t.Fatalf("accepted %v, refused for %v, want refused for %v; checks %+v", p.Accepted, p.Reasons, tc.reasons, p.Checks)
+			}
+		})
+	}
+}
+
 func TestAutopilotSharedKeyEnforce(t *testing.T) {
 	t.Run("shared rule enforces when the signal baseline is low", func(t *testing.T) {
 		h, _, id := sharedObserved(t, 5)

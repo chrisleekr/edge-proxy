@@ -1,6 +1,6 @@
 # Use cases
 
-Every case is a goal, a flow diagram, the rule as you enter it in the admin UI, and a policy test that proves it. Copy the rule, run the test, and change the values to fit your site.
+Every case is a goal, the rule as you enter it in the admin UI, and a policy test that proves it, most with a flow diagram. Copy the rule, run the test, and change the values to fit your site.
 
 ## How to use a case
 
@@ -13,6 +13,8 @@ Every case is a goal, a flow diagram, the rule as you enter it in the admin UI, 
 
 Then publish ([Publish and roll back](../publishing.md)). Policy settings such as issuers, Cross-Origin Resource Sharing (CORS) policies, templates, locale and the allowlist are on their own pages (**Issuers**, **CORS policies**, **Templates**, **Settings**).
 
+Many apps, [Express by default](https://expressjs.com/en/5x/api/router/) among them, answer `/Login` and `/login/` with their `/login` route, while `http.request.uri.path eq "/login"` matches only `/login`. If yours does, write `(http.request.uri.path wildcard "/login" or http.request.uri.path wildcard "/login/")` in its place, as the [Accounts](accounts.md) cases do.
+
 Every new rate-limit rule should start with `"action": "log"` (shadow mode, see [Before you block](../rate-limiting.md#before-you-block-shadow-mode)). A few cases show `block` so you can see the final shape.
 
 ## Where each case sits
@@ -24,12 +26,12 @@ flowchart LR
     Config --> Block["Block setting<br/>403 or log<br/>Access cases"]
     Block --> Backstop["Local backstop<br/>per-IP flood limit"]
     Backstop --> Auth["CORS preflight<br/>and JWT<br/>Access and Browsers cases"]
-    Auth --> Rate["rate_limit phase<br/>one Valkey round trip<br/>Rate limit cases"]
+    Auth --> Rate["rate_limit phase<br/>one Valkey round trip<br/>Rate limit and Accounts cases"]
     Rate --> Headers["request_headers phase<br/>shape upstream headers<br/>Header cases"]
     Headers --> Up["Upstream"]
 ```
 
-The pages: [Access](access.md), [Rate limits](rate-limits.md), [Browsers](browsers.md) and [Headers](headers.md).
+The pages: [Access](access.md), [Rate limits](rate-limits.md), [Accounts](accounts.md), [Browsers](browsers.md) and [Headers](headers.md).
 
 ## I want to
 
@@ -48,6 +50,7 @@ The pages: [Access](access.md), [Rate limits](rate-limits.md), [Browsers](browse
 | Allow big uploads or a long wait on some routes | [Give uploads and slow reports their own limits](access.md#give-uploads-and-slow-reports-their-own-limits) |
 | Refuse tools on pages | [Refuse tools on pages](../bots.md#refuse-tools-on-pages) |
 | Ban scanners that hit trap paths | [Trap paths](../bots.md#trap-paths) |
+| Ban scanners that send SQL injection tokens | [Trap injection tokens](../bots.md#trap-injection-tokens) |
 | Limit cloud providers | [IP lists](../ip-lists.md) |
 | Refuse stale browsers | [Stale browsers](../bots.md#stale-browsers) |
 | Answer API paths with JSON errors | [JSON answers on API paths](../bots.md#json-answers-on-api-paths) |
@@ -79,6 +82,22 @@ The pages: [Access](access.md), [Rate limits](rate-limits.md), [Browsers](browse
 | Roll a change out to a share of traffic | [Canary](../publishing.md#canary) |
 | Respond to a flood | [A flood](../../operate/runbooks.md#a-flood) |
 
+### Accounts: sign-in, password reset and one-time codes
+
+| I want to | Case |
+|---|---|
+| See which key stops an attack and who gets locked out | [Choose what to count by](accounts.md#choose-what-to-count-by) |
+| Stop guesses on one account that come from many addresses | [One account from many addresses](accounts.md#one-account-from-many-addresses) |
+| Do that when my CDN sends no network number | [One account, no network number](accounts.md#one-account-no-network-number) |
+| Slow down one address guessing one account | [One account from one address](accounts.md#one-account-from-one-address) |
+| Count only wrong passwords, per account | [Count only failed sign-ins](accounts.md#count-only-failed-sign-ins) |
+| Stop a stolen password list tried once per account | [One network trying many accounts](accounts.md#one-network-trying-many-accounts) |
+| Find accounts used from many networks | [One account used from many networks](accounts.md#one-account-used-from-many-networks) |
+| Stop reset emails or code messages flooding one person | [Messages to one mailbox or phone](accounts.md#messages-to-one-mailbox-or-phone) |
+| Protect a sign-in page that is an HTML form | [A form sign-in page](accounts.md#a-form-sign-in-page) |
+| Count by a field inside another field | [A nested field](accounts.md#a-nested-field) |
+| Refuse sign-in bodies the edge can't read | [Refuse sign-ins the edge can't read](accounts.md#refuse-sign-ins-the-edge-cant-read) |
+
 ### Browsers: CORS, locale and error pages
 
 | I want to | Case |
@@ -101,7 +120,7 @@ The pages: [Access](access.md), [Rate limits](rate-limits.md), [Browsers](browse
 
 These work the same way as the cases above; their reference pages have the details.
 
-- **Key parts** `query:<name>`, `host`, `method`, `country`, `asnum`, `ja4` and `locale`, and `distinct_of` set to `path`, `ip`, `asnum` or `ja4`: [Rate limiting](../rate-limiting.md#a-rule). `host`, `method`, `query` and `ja4` need an `ip` or JSON Web Token (JWT) claim partner, as `cookie` does in [Limit each browser session](rate-limits.md#limit-each-browser-session-with-a-per-ip-partner).
+- **Key parts** `query:<name>`, `host`, `method`, `country`, `ja4` and `locale`, and `distinct_of` set to `path`, `ip` or `ja4`: [Rate limiting](../rate-limiting.md#a-rule). `host`, `method`, `query` and `ja4` need an `ip` or JSON Web Token (JWT) claim partner, as `cookie` does in [Limit each browser session](rate-limits.md#limit-each-browser-session-with-a-per-ip-partner).
 - **The other algorithms' behaviour over time**, with tables: [The algorithms](../rate-limiting.md#the-algorithms).
 - **The local backstop**, each edge's own per-IP flood limit under **Settings → Backstop**: [Local backstop](../rate-limiting.md#local-backstop).
 - **Bans after a trap path**: [Trap paths](../bots.md#trap-paths) and [Banning a client](../policy.md#banning-a-client).

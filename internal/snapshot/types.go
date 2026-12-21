@@ -235,7 +235,7 @@ type RateLimitRule struct {
 	// statuses or classes, such as "404" or "4xx", in each replica's memory.
 	CountStatuses []string `json:"count_statuses,omitempty"`
 	// DistinctOf is what the distinct algorithm counts distinct values of:
-	// path, query:<name>, ip, asnum or ja4.
+	// path, query:<name>, body_json:<path>, body_form:<path>, ip, asnum or ja4.
 	DistinctOf string `json:"distinct_of,omitempty"`
 	// ExpiresAt is when the rule stops running, in RFC 3339; zero means
 	// never. Edges compare it with their own clock.

@@ -136,8 +136,10 @@ var Fields = []FieldDef{
 	{Name: "http.request.uri.path", Label: "URI Path", Type: TypeString, Source: SourceRequest, Slash: true, ListKind: "URL paths"},
 	{Name: "http.request.uri.query", Label: "URI Query String", Type: TypeString, Source: SourceRequest},
 	{Name: "http.request.uri.args", Label: "URI Query Argument", Type: TypeStringList, Keyed: true, Source: SourceRequest, ListKind: "Query values"},
+	{Name: QueryDecodedField, Label: "URI Query Decoded", Type: TypeString, Source: SourceRequest, ListKind: "Decoded query"},
 	{Name: BodyJSONField, Label: "Body JSON field", Type: TypeStringList, Keyed: true, Source: SourceBody, ListKind: "JSON body values"},
 	{Name: BodyFormField, Label: "Body form field", Type: TypeStringList, Keyed: true, Source: SourceBody, ListKind: "Form body values"},
+	{Name: BodyDecodedField, Label: "Body decoded", Type: TypeString, Source: SourceBody, ListKind: "Decoded body"},
 	{Name: BodySizeField, Label: "Body size", Type: TypeInt, Source: SourceBody},
 	{Name: BodyStateField, Label: "Body state", Type: TypeString, Source: SourceBody, Exact: true, Case: CaseLower},
 	{Name: "http.host", Label: "Hostname", Type: TypeString, Source: SourceRequest, Case: CaseLower, ListKind: "Hostnames"},
@@ -165,12 +167,18 @@ var Fields = []FieldDef{
 	{Name: "http.request.jwt.claims", Label: "JWT claim", Type: TypeStringList, Keyed: true, Source: SourceJWT, ListKind: "JWT claim values"},
 }
 
-// Request body fields.
+// QueryDecodedField is the whole query as the upstream's parser reads it, so a
+// token in any argument, decoded once as the upstream decodes it, is one match.
+const QueryDecodedField = "http.request.uri.query.decoded"
+
+// Request body fields. BodyDecodedField is every key and value of the body,
+// decoded once as the upstream decodes it, as one text.
 const (
-	BodyJSONField  = "http.request.body.json"
-	BodyFormField  = "http.request.body.form"
-	BodySizeField  = "http.request.body.size"
-	BodyStateField = "http.request.body.state"
+	BodyJSONField    = "http.request.body.json"
+	BodyFormField    = "http.request.body.form"
+	BodyDecodedField = "http.request.body.decoded"
+	BodySizeField    = "http.request.body.size"
+	BodyStateField   = "http.request.body.state"
 )
 
 // BodyStates are the values http.request.body.state takes.

@@ -222,6 +222,38 @@ test('each mistake in a rate limit shows by its field and keeps Apply off until 
   await confirm('Discard changes');
 });
 
+test('a rate limit counts by a body field and by different body values, and the rule list says so', async () => {
+  const limits = page.getByRole('list', { name: 'Rate limit rules' }).locator('..');
+  await limits.getByRole('button', { name: 'Add rate limit rule' }).click();
+  await page.getByLabel('Rule ID').fill('sign-in-account');
+  const apply = page.getByRole('button', { name: 'Apply to draft' });
+  await page.locator('.ruleGroup-addRule').first().click();
+  await page.locator('.rule .rule-fields').selectOption('http.request.uri.path');
+  await page.locator('.rule').getByLabel('Value').fill('/login');
+
+  await page.getByLabel('Count by, part 1').selectOption({ label: 'Body JSON field' });
+  await expect(page.getByRole('alert').filter({ hasText: 'body_json needs a name of' }).first()).toBeVisible();
+  await page.getByLabel('Body JSON field name, part 1').fill('username');
+  await expect(page.getByRole('alert').filter({ hasText: 'add ip or jwt_claim' }).first()).toBeVisible();
+  await expect(apply).toBeDisabled();
+  await page.getByRole('button', { name: '+ Add a part' }).click();
+  await apply.click();
+  const row = limits.getByRole('listitem').filter({ hasText: 'sign-in-account' });
+  await expect(row).toContainText('by username body field + IP');
+
+  await page.getByRole('link', { name: 'sign-in-account', exact: true }).click();
+  await page.getByLabel('Count by, part 1').selectOption('ip');
+  await page.getByRole('button', { name: 'Remove', exact: true }).last().click();
+  await page.getByRole('combobox', { name: /^Algorithm/ }).selectOption('distinct');
+  await page.getByRole('combobox', { name: /^Count different/ }).selectOption({ label: 'Body form field' });
+  await page.getByLabel('Body form field name').fill('user.email');
+  await apply.click();
+  await expect(row).toContainText('different user.email form values');
+  await expect(row).toContainText('by IP');
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await confirm('Discard changes');
+});
+
 test('switching a rate limit to Distinct drops the statuses it can not count', async () => {
   const limits = page.getByRole('list', { name: 'Rate limit rules' }).locator('..');
   await limits.getByRole('button', { name: 'Add rate limit rule' }).click();

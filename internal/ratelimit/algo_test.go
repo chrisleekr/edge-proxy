@@ -169,6 +169,9 @@ func TestCompileKnowsEveryValidatedName(t *testing.T) {
 	if got := slices.Sorted(maps.Keys(partKinds)); !slices.Equal(got, slices.Sorted(slices.Values(snapshot.KeyKinds))) {
 		t.Errorf("key kinds %v, validation accepts %v", got, snapshot.KeyKinds)
 	}
+	if got := slices.Sorted(maps.Keys(distinctKinds)); !slices.Equal(got, slices.Sorted(slices.Values(snapshot.DistinctOfKinds))) {
+		t.Errorf("distinct_of kinds %v, validation accepts %v", got, snapshot.DistinctOfKinds)
+	}
 	if got := slices.Sorted(maps.Keys(onMissingOf)); !slices.Equal(got, slices.Sorted(slices.Values(snapshot.OnMissingKeys))) {
 		t.Errorf("on_missing_key %v, validation accepts %v", got, snapshot.OnMissingKeys)
 	}

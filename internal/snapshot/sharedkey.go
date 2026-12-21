@@ -10,7 +10,7 @@ import "strings"
 func SharedKey(key []string) bool {
 	for _, k := range key {
 		switch kind, _, _ := strings.Cut(k, ":"); kind {
-		case "ip", "jwt_claim", "header", "cookie", "query":
+		case "ip", "jwt_claim", "header", "cookie", "query", bodyJSONKind, bodyFormKind:
 			return false
 		}
 	}

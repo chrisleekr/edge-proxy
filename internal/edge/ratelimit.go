@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/chrisleekr/edge-proxy/internal/expr"
 	"github.com/chrisleekr/edge-proxy/internal/ratelimit"
 	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 	"go.opentelemetry.io/otel/attribute"
@@ -285,7 +286,7 @@ func (st *reqState) distinctBit(d ratelimit.Part) (int64, bool) {
 	case ratelimit.PartASNum:
 		return ratelimit.DistinctBit(ratelimit.AppendInt(b[:0], st.client.asn)), st.client.hasASN
 	}
-	v, ok := st.partValue(d) // query or ja4
+	v, ok := st.partValue(d) // query, ja4 or a body field
 	return ratelimit.DistinctBit(v), ok
 }
 
@@ -478,7 +479,7 @@ func localParams(p ratelimit.Params, n int64) ratelimit.Params {
 
 // subject writes the rule's characteristic values. ok is false when one is
 // missing: an absent header, cookie, argument, claim, country, AS number or
-// locale.
+// locale, or a body without one value at the path.
 func (st *reqState) subject(r *ratelimit.Rule, b []byte) (_ []byte, ok bool) {
 	c := &st.client
 	b = ratelimit.Subject(b)
@@ -513,6 +514,12 @@ func (st *reqState) partValue(part ratelimit.Part) (string, bool) {
 		return first(f.List("http.request.cookies", part.Name))
 	case ratelimit.PartQuery:
 		return first(f.List("http.request.uri.args", part.Name))
+	case ratelimit.PartBodyJSON:
+		v, ok := f.readBody(expr.BodyJSONField, part.Name).json.one[part.Name]
+		return foldBodyValue(v), ok
+	case ratelimit.PartBodyForm:
+		v, ok := f.readBody(expr.BodyFormField, part.Name).form.one[part.Name]
+		return foldBodyValue(v), ok
 	case ratelimit.PartClaim:
 		return first(f.claims[part.Name])
 	case ratelimit.PartHost:
@@ -527,6 +534,13 @@ func (st *reqState) partValue(part ratelimit.Part) (string, bool) {
 		v := f.localeValue()
 		return v, v != ""
 	}
+}
+
+// foldBodyValue drops the differences most apps ignore in a name, so rewriting
+// Ann@example.com as " ann@example.com" doesn't buy a fresh count. U+FEFF is not
+// a space to Go, but JavaScript's trim drops it.
+func foldBodyValue(v string) string {
+	return strings.ToLower(strings.TrimFunc(v, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }))
 }
 
 // display shows a limited subject in admin without revealing secrets:
@@ -544,7 +558,7 @@ func (st *reqState) display(c *rlCheck) string {
 		case ratelimit.PartASNum:
 			parts = append(parts, "AS"+strconv.FormatInt(st.client.asn, 10))
 		case ratelimit.PartConstant:
-		case ratelimit.PartHeader, ratelimit.PartCookie, ratelimit.PartQuery, ratelimit.PartClaim:
+		case ratelimit.PartHeader, ratelimit.PartCookie, ratelimit.PartQuery, ratelimit.PartBodyJSON, ratelimit.PartBodyForm, ratelimit.PartClaim:
 			v, _ := st.partValue(part) // present: the key was built
 			parts = append(parts, part.Name+"="+mask(v))
 		default:

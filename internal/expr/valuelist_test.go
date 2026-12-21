@@ -305,3 +305,46 @@ func TestListOps(t *testing.T) {
 		t.Errorf("user agent takes %v", got)
 	}
 }
+
+// Each decoded field holds one text for the whole query or body, so it takes
+// in and every pattern operator with a list of its own kind, and never a list
+// of one argument's values.
+func TestDecodedFieldsTakeListsOfTheirOwnKind(t *testing.T) {
+	for _, tc := range []struct{ field, kind string }{
+		{QueryDecodedField, "Decoded query"},
+		{BodyDecodedField, "Decoded body"},
+	} {
+		if f, ok := LookupField(tc.field); !ok || f.ListKind != tc.kind {
+			t.Errorf("%s list kind %q, want %q", tc.field, f.ListKind, tc.kind)
+		}
+	}
+	env := valueListEnv
+	env.Lists = map[string]ValueList{
+		"query": {Field: QueryDecodedField, Values: []string{"*pg_sleep*", "union select"}},
+		"body":  {Field: BodyDecodedField, Values: []string{"*pg_sleep*", "union select"}},
+		"args":  {Field: "http.request.uri.args", Values: []string{"pg_sleep"}},
+	}
+	cases := []struct {
+		name string
+		n    Node
+		msg  string // "" means accepted
+	}{
+		{"decoded query list with in", valueListRule(QueryDecodedField, "in", "query"), ""},
+		{"decoded query list with wildcard", valueListRule(QueryDecodedField, "wildcard", "query"), ""},
+		{"decoded body list with in", valueListRule(BodyDecodedField, "in", "body"), ""},
+		{"decoded body list with wildcard", valueListRule(BodyDecodedField, "wildcard", "body"), ""},
+		{"query values list on the decoded query", valueListRule(QueryDecodedField, "contains", "args"), "holds values for http.request.uri.args, not " + QueryDecodedField},
+		{"decoded query list on the decoded body", valueListRule(BodyDecodedField, "contains", "query"), "holds values for " + QueryDecodedField + ", not " + BodyDecodedField},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			is := Issues(Check(tc.n, env))
+			switch {
+			case tc.msg == "" && len(is) > 0:
+				t.Fatalf("Check = %v, want none", is)
+			case tc.msg != "" && !strings.Contains(is.Error(), tc.msg):
+				t.Fatalf("Check = %q, want %q", is.Error(), tc.msg)
+			}
+		})
+	}
+}

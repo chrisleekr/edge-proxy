@@ -60,6 +60,17 @@ ASN and the TLS fingerprints are opt-in. Add `X-Gclb-Asn: {asn}`, `X-Gclb-Ja4: {
 
 A preset can be extended this way, such as `VIEWER_HEADERS=tls.client.ja4=CloudFront-Viewer-JA4-Fingerprint`, which keeps the preset's other headers.
 
+#### Network number from Cloudflare
+
+The `cloudflare` preset has no source for `ip.src.asnum`, the Autonomous System (AS) number of the client's network, so saving a rule that counts by it fails with `asnum has no trusted source configured in this deployment`, and one that reads it with `field "ip.src.asnum" has no trusted source configured in this deployment`. Have Cloudflare send it in a header of your own, in this order:
+
+1. In Cloudflare, create a [Request Header Transform Rule](https://developers.cloudflare.com/rules/transform/request-header-modification/create-dashboard/) for all incoming requests. Choose **Set dynamic**, header name `X-Viewer-Asn`, value [`to_string(ip.src.asnum)`](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/). Deploy it.
+2. Then set `VIEWER_HEADERS=ip.src.asnum=X-Viewer-Asn` on the edge and on admin, and restart them.
+
+**Keep that order.** **Set dynamic** replaces a header of the same name that the client sent. Until the rule runs, a client could send `X-Viewer-Asn` itself and pick its own network, which gives it a fresh count in every rule that counts by network.
+
+Use a name of your own: Cloudflare [can't modify](https://developers.cloudflare.com/rules/transform/request-header-modification/) headers that start with `cf-` or `x-cf-`, and names that start with `X-Edge-` are for headers the edge sets itself. To check it, open the access log: `client.as.number` is there once the number arrives.
+
 **Which hop goes in `TRUSTED_PROXIES`:** the edge matches it against its own TCP peer, the hop directly in front of it. With CDN → load balancer → edge that is the load balancer (its subnets or addresses), not the CDN. A request from any other peer gets 400. A request from a trusted peer whose client-IP header is missing or unparseable, or, for the single-header sources, sent more than once, also gets 400: the edge never falls back to the peer address, which would count every client as the load balancer.
 
 With `xff`, the same list also tells the edge which `X-Forwarded-For` entries to skip, so it must include every proxy whose address appears in that header. Behind CDN → load balancer → edge, a load balancer that appends to `X-Forwarded-For` adds the CDN's address, so list the CDN's ranges as well, or the edge reads the CDN as the client.

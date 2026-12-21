@@ -54,7 +54,14 @@ const headerOp = (o: HeaderOp) => `${o.op} ${o.from ? `${o.from} to ${o.to ?? ''
 function keyPart(part: string) {
   const i = part.indexOf(':');
   const [kind, name] = i < 0 ? [part, ''] : [part.slice(0, i), part.slice(i + 1)];
-  const named: Record<string, string> = { header: `${name} header`, cookie: `${name} cookie`, query: `${name} query argument`, jwt_claim: `JWT ${name} claim` };
+  const named: Record<string, string> = {
+    header: `${name} header`,
+    cookie: `${name} cookie`,
+    query: `${name} query argument`,
+    body_json: `${name} body field`,
+    body_form: `${name} form field`,
+    jwt_claim: `JWT ${name} claim`,
+  };
   return named[kind] ?? { ip: 'IP', host: 'hostname', method: 'method', country: 'country', asnum: 'AS number', ja4: 'JA4', locale: 'locale', constant: 'one shared count' }[kind] ?? part;
 }
 
@@ -63,6 +70,8 @@ const distinctNames: Record<string, string> = { path: 'paths', ip: 'IPs', asnum:
 const distinct = (d: Json) => {
   if (typeof d !== 'string') return '';
   if (d.startsWith('query:')) return ` different ${d.slice(6)} query arguments`;
+  if (d.startsWith('body_json:')) return ` different ${d.slice(10)} body values`;
+  if (d.startsWith('body_form:')) return ` different ${d.slice(10)} form values`;
   return ` different ${distinctNames[d] ?? d}`;
 };
 const counted = (c: Json) => (Array.isArray(c) && c.length ? ` of ${c.join(', ')} responses` : '');

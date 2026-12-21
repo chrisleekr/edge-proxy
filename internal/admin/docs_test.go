@@ -402,6 +402,7 @@ type recipe struct {
 	rules   []map[string]any
 	phases  []string    // config key of each rule's phase list
 	sets    [][2]string // settings path and its JSON
+	needs   [][2]string // page and anchor of each recipe in docs/use/cases to enter first
 	tests   []string
 	text    string // the section's Markdown, to find a promised warning
 }
@@ -412,6 +413,7 @@ var (
 	setPaths    = map[string]bool{"auth": false, "global.cors_policies": true, "global.responses": true, "global.lists": true, "global.locale": false, "global.client_allowlist": false}
 	ruleMarker  = regexp.MustCompile("^\\*\\*Rule\\*\\* · (.+?), ID `([^`]+)`")
 	setMarker   = regexp.MustCompile("^\\*\\*Also set\\*\\*.*?\\(`([^`]+)`\\)[.:]")
+	needLink    = regexp.MustCompile(`\]\(([a-z-]+\.md)#([a-z0-9-]+)\)`)
 	jsonFence   = regexp.MustCompile("(?s)```json\n(.*?)\n```")
 	proveMarker = regexp.MustCompile(`(?m)^\*\*Prove it\*\*`)
 	ruleCount   = regexp.MustCompile(`(?m)^\*\*Rule\*\*`)
@@ -451,6 +453,14 @@ func parseRecipes(t *testing.T, src string) (recipes []*recipe, rules, proofs in
 		} else if strings.HasPrefix(line, "**Also set**") {
 			// IP lists and monitors have no JSON, the policy test supplies them.
 			pending = "also"
+		} else if strings.HasPrefix(line, "**Also needs**") {
+			links := needLink.FindAllStringSubmatch(line, -1)
+			if links == nil {
+				t.Fatalf("%s: an Also needs line links no recipe as page.md#anchor: %s", cur.heading, line)
+			}
+			for _, m := range links {
+				cur.needs = append(cur.needs, [2]string{m[1], m[2]})
+			}
 		} else if strings.HasPrefix(line, "**Prove it**") {
 			pending = "prove"
 		} else if lang, ok := strings.CutPrefix(line, "```"); ok && lang != "" {
@@ -490,10 +500,32 @@ func parseRecipes(t *testing.T, src string) (recipes []*recipe, rules, proofs in
 	return recipes, rules, proofs
 }
 
-// build applies the recipe to the starter policy the way the admin UI does,
-// then decodes it as admin reads a draft.
+// needed is the recipe a page#anchor link in docs/use/cases leads to.
+func needed(t *testing.T, page, anchor string) *recipe {
+	t.Helper()
+	b, err := os.ReadFile("../../docs/use/cases/" + page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipes, _, _ := parseRecipes(t, string(b))
+	slug := strings.NewReplacer(" ", "-", "'", "")
+	for _, r := range recipes {
+		if slug.Replace(strings.ToLower(r.heading)) == anchor && len(r.rules) > 0 {
+			return r
+		}
+	}
+	t.Fatalf("no recipe at %s#%s", page, anchor)
+	return nil
+}
+
+// build applies the recipe, after those it needs, to the starter policy the
+// way the admin UI does, then decodes it as admin reads a draft.
 func (r *recipe) build(t *testing.T) snapshot.Config {
 	t.Helper()
+	for _, n := range r.needs {
+		first := needed(t, n[0], n[1])
+		r.rules, r.phases, r.sets = append(first.rules, r.rules...), append(first.phases, r.phases...), append(first.sets, r.sets...)
+	}
 	raw, _ := json.Marshal(snapshot.Starter())
 	var root map[string]any
 	if err := json.Unmarshal(raw, &root); err != nil {

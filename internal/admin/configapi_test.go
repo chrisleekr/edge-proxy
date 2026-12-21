@@ -625,7 +625,7 @@ func TestSimulateAndExpressionHelpers(t *testing.T) {
 		field, kind string
 		exact       bool
 		ops         int
-	}{{"http.user_agent", "User agents", false, 11}, {"ip.src.country", "Countries", true, 2}, {"ip.src", "", false, 0}, {"client.ip_lists", "", false, 0}} {
+	}{{"http.user_agent", "User agents", false, 11}, {"ip.src.country", "Countries", true, 2}, {"ip.src", "", false, 0}, {"client.ip_lists", "", false, 0}, {expr.QueryDecodedField, "Decoded query", false, 11}, {expr.BodyDecodedField, "Decoded body", false, 11}} {
 		i := slices.IndexFunc(schema.Fields, func(f struct {
 			Name       string
 			Available  bool
@@ -693,7 +693,14 @@ func TestSimulateAndExpressionHelpers(t *testing.T) {
 	}) bool {
 		return k.Name == "header"
 	})]
-	if !slices.Equal(choices.Algorithms, snapshot.Algorithms) || !header.Named || choices.MaxKeyParts != snapshot.MaxKeyParts ||
+	bodyNamed := true
+	for _, name := range []string{"body_json", "body_form"} {
+		bodyNamed = bodyNamed && slices.Contains(choices.KeyKinds, struct {
+			Name  string
+			Named bool
+		}{name, true})
+	}
+	if !slices.Equal(choices.Algorithms, snapshot.Algorithms) || !header.Named || !bodyNamed || choices.MaxKeyParts != snapshot.MaxKeyParts ||
 		!slices.Contains(choices.ResponseKinds, struct {
 			Name   string
 			Status int

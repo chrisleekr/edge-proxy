@@ -3,13 +3,17 @@ package edge
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net/http"
+	"net/url"
 	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 )
 
 type bodyCase struct {
@@ -117,6 +121,10 @@ func bodyCases() []bodyCase {
 		{name: "form text after an empty group is unparsed", ct: form, body: "role[]x=admin", paths: role, state: bodyUnparsed},
 		{name: "form stray closing bracket is unparsed", ct: form, body: "role[0]]=admin", paths: role, state: bodyUnparsed},
 		{name: "form equals inside a group is unparsed", ct: form, body: "role[x=1]=admin", paths: role, state: bodyUnparsed},
+		{name: "form value that holds ]= is unparsed", ct: form, body: "role=a&role=x[y]=1", paths: role, state: bodyUnparsed},
+		{name: "form value that holds %5D= is unparsed", ct: form, body: "role=a&role=x[y%5D=1", paths: role, state: bodyUnparsed},
+		{name: "form value that holds %5d= is unparsed", ct: form, body: "role=a&role=x[y%5d=1", paths: role, state: bodyUnparsed},
+		{name: "form value with ]= written as a browser does is ok", ct: form, body: "role=x%5By%5D%3D1", paths: role, state: bodyOK, want: m("role", "x[y]=1")},
 		{name: "form text after a group is unparsed", ct: form, body: "user[role]x=admin", paths: []string{"user.role"}, state: bodyUnparsed},
 		{name: "form BOM prefix parses", ct: form, body: "\xEF\xBB\xBFrole=admin", paths: role, state: bodyOK, want: m("role", "admin")},
 		{name: "form key at the deepest readable path is ok", ct: form, body: "a[b][c][d][e][f][g][h]=1", paths: []string{"a.b.c.d.e.f.g.h"}, state: bodyOK, want: m("a.b.c.d.e.f.g.h", "1")},
@@ -124,6 +132,16 @@ func bodyCases() []bodyCase {
 		{name: "form key of thousands of groups is unparsed", ct: form, body: "a" + strings.Repeat("[x]", 20000) + "=1", paths: role, state: bodyUnparsed},
 		{name: "form non numeric bracket group is a name part", ct: form, body: "role[x]=a", paths: []string{"role.x", "role"}, state: bodyOK, want: m("role.x", "a")},
 	}
+}
+
+// reads is a policy whose conditions read these paths.
+func reads(jsonPaths, formPaths []string) *snapshot.Compiled {
+	return &snapshot.Compiled{BodyJSON: jsonPaths, BodyForm: formPaths}
+}
+
+// countsBy is a policy whose rate-limit rules count by these paths.
+func countsBy(jsonPaths, formPaths []string) *snapshot.Compiled {
+	return &snapshot.Compiled{BodyJSONKeys: jsonPaths, BodyFormKeys: formPaths}
 }
 
 func TestParseBody(t *testing.T) {
@@ -136,13 +154,13 @@ func TestParseBody(t *testing.T) {
 			} else {
 				jsonPaths = tc.paths
 			}
-			state, j, f := parseBody(h, []byte(tc.body), jsonPaths, formPaths)
+			state, j, f := parseBody(h, []byte(tc.body), reads(jsonPaths, formPaths))
 			if state != tc.state {
 				t.Fatalf("state = %q, want %q", state, tc.state)
 			}
-			got := j
+			got := j.all
 			if formPaths != nil {
-				got = f
+				got = f.all
 			}
 			if len(tc.want) == 0 && len(got) == 0 {
 				return
@@ -154,11 +172,11 @@ func TestParseBody(t *testing.T) {
 	}
 }
 
-// A body that is not ok never carries values, even when part of it parsed.
-func TestParseBodyReturnsNoValuesUnlessOK(t *testing.T) {
+// A body the edge can't read whole never carries values, even when part of it parsed.
+func TestParseBodyReturnsNoValuesFromAPartlyReadBody(t *testing.T) {
 	h := bodyHeader("application/json", nil)
-	state, j, f := parseBody(h, []byte(`{"role":"a"} x`), role, role)
-	if state != bodyUnparsed || j != nil || f != nil {
+	state, j, f := parseBody(h, []byte(`{"role":"a"} x`), &snapshot.Compiled{BodyJSON: role, BodyForm: role, BodyJSONKeys: role, BodyFormKeys: role})
+	if state != bodyUnparsed || !reflect.DeepEqual([]bodyVals{j, f}, make([]bodyVals, 2)) {
 		t.Fatalf("got %q %v %v", state, j, f)
 	}
 }
@@ -167,25 +185,40 @@ func FuzzParseBody(f *testing.F) {
 	for _, tc := range bodyCases() {
 		f.Add(tc.ct, strings.Join(tc.encodings, ","), []byte(tc.body), strings.Join(tc.paths, ","))
 	}
+	f.Add("application/json", "", []byte(`{"user":"ann","role":[`+strings.TrimSuffix(strings.Repeat(`"",`, maxBodyValues+1), ",")+`]}`), "user,role")
+	f.Add("application/x-www-form-urlencoded", "", []byte("user=ann"+strings.Repeat("&role=", maxBodyValues+1)), "user,role")
 	f.Fuzz(func(t *testing.T, ct, ce string, body []byte, paths string) {
 		h := http.Header{"Content-Type": {ct}, "Content-Encoding": {ce}}
 		p := strings.Split(paths, ",")
-		state, j, form := parseBody(h, body, p, p)
+		state, j, form := parseBody(h, body, &snapshot.Compiled{BodyJSON: p, BodyForm: p, BodyJSONKeys: p, BodyFormKeys: p})
 		if state != bodyOK {
-			if j != nil || form != nil {
+			// A body read whole but over maxBodyValues keeps the single values it
+			// has when no condition reads anything.
+			if s, jAlone, fAlone := parseBody(h, body, countsBy(p, p)); s == bodyOK && reflect.DeepEqual([]bodyVals{{one: j.one}, {one: form.one}}, []bodyVals{jAlone, fAlone}) {
+				j.one, form.one = nil, nil
+			}
+			if !reflect.DeepEqual([]bodyVals{j, form}, make([]bodyVals, 2)) {
 				t.Fatalf("values returned with state %q", state)
 			}
 			return
 		}
-		for _, m := range []map[string][]string{j, form} {
-			for k, v := range m {
-				found := false
-				for _, w := range p {
-					found = found || w == k
-				}
-				if !found || len(v) == 0 {
+		for _, m := range []bodyVals{j, form} {
+			for k, v := range m.all {
+				if !slices.Contains(p, k) || len(v) == 0 {
 					t.Fatalf("unexpected key %q with %v", k, v)
 				}
+			}
+			for k := range m.one {
+				// Conditions see a value wherever a rule can count by one.
+				if !slices.Contains(p, k) || len(m.all[k]) == 0 {
+					t.Fatalf("single value at %q, where conditions see %v", k, m.all[k])
+				}
+			}
+		}
+		// In a form it is the same text. A JSON number is written another way.
+		for k, v := range form.one {
+			if !slices.Contains(form.all[k], v) {
+				t.Fatalf("single form value %q at %q, where conditions see %q", v, k, form.all[k])
 			}
 		}
 	})
@@ -299,9 +332,9 @@ func FuzzParseBodyJSONMatchesReference(f *testing.F) {
 		for _, p := range paths {
 			total += len(refLookup(root, strings.Split(p, ".")))
 		}
-		state, got, _ := parseBody(bodyHeader("application/json", nil), data, paths, nil)
+		state, got, _ := parseBody(bodyHeader("application/json", nil), data, reads(paths, nil))
 		if total > maxBodyValues {
-			if state != bodyUnparsed || len(got) != 0 {
+			if state != bodyUnparsed || len(got.all) != 0 {
 				t.Fatalf("%d values over the cap: state %q, values %v", total, state, got)
 			}
 			return
@@ -311,12 +344,73 @@ func FuzzParseBodyJSONMatchesReference(f *testing.F) {
 		}
 		for _, p := range paths {
 			want := refLookup(root, strings.Split(p, "."))
-			if len(want) == 0 && len(got[p]) == 0 {
+			if len(want) == 0 && len(got.all[p]) == 0 {
 				continue
 			}
-			if !reflect.DeepEqual(got[p], want) {
-				t.Fatalf("path %q = %v, want %v", p, got[p], want)
+			if !reflect.DeepEqual(got.all[p], want) {
+				t.Fatalf("path %q = %v, want %v", p, got.all[p], want)
 			}
+		}
+		var text strings.Builder
+		writeJSONText(&text, data)
+		if want := strings.Join(refFlatten(root, nil), "\n"); text.String() != want {
+			t.Fatalf("decoded text %q, want %q", text.String(), want)
+		}
+		if n := decodedSize(data, true); text.Len() > n {
+			t.Fatalf("decoded text of %d bytes over its reserved %d", text.Len(), n)
+		}
+	})
+}
+
+// refFlatten lists every object key and scalar of n depth first, in body order.
+func refFlatten(n refNode, out []string) []string {
+	if n.scalar != nil {
+		return append(out, *n.scalar)
+	}
+	for _, m := range n.members {
+		out = refFlatten(m.node, append(out, m.key))
+	}
+	for _, e := range n.elems {
+		out = refFlatten(e, out)
+	}
+	return out
+}
+
+// The decoded text of a form the edge reads is every non-empty pair, name and
+// value each decoded as url.QueryUnescape does, in body order; a form it can't
+// read has none.
+func FuzzParseFormBodyDecodedMatchesReference(f *testing.F) {
+	for _, tc := range bodyCases() {
+		f.Add([]byte(tc.body))
+	}
+	f.Add([]byte("q=1+AND+pg%5Fsleep%285%29&&role=admin&"))
+	f.Add([]byte("\xEF\xBB\xBFa=1&=&b"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		// The text is built only for a form the parser reads.
+		if state, _, _ := parseBody(bodyHeader("application/x-www-form-urlencoded", nil), data, &snapshot.Compiled{}); state != bodyOK {
+			return
+		}
+		data = bytes.TrimPrefix(data, bom)
+		var want []string
+		for pair := range strings.SplitSeq(string(data), "&") {
+			if pair == "" {
+				continue
+			}
+			k, v, _ := strings.Cut(pair, "=")
+			k, err1 := url.QueryUnescape(k)
+			v, err2 := url.QueryUnescape(v)
+			if err1 != nil || err2 != nil {
+				t.Fatalf("state ok for a pair QueryUnescape refuses: %q", pair)
+			}
+			want = append(want, k+"="+v)
+		}
+		var text strings.Builder
+		writeFormText(&text, data)
+		if text.String() != strings.Join(want, "&") {
+			t.Fatalf("decoded text %q, want %q", text.String(), strings.Join(want, "&"))
+		}
+		if n := decodedSize(data, false); text.Len() > n {
+			t.Fatalf("decoded text of %d bytes over its reserved %d", text.Len(), n)
 		}
 	})
 }
@@ -415,15 +509,172 @@ func TestParseBodyCapsRecordedValues(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			state, j, f := parseBody(bodyHeader(tc.ct, nil), []byte(tc.body), []string{"r"}, []string{"r"})
+			state, j, f := parseBody(bodyHeader(tc.ct, nil), []byte(tc.body), reads([]string{"r"}, []string{"r"}))
 			if state != tc.state {
 				t.Fatalf("state %q, want %q", state, tc.state)
 			}
-			if state == bodyOK && len(j["r"])+len(f["r"]) != maxBodyValues {
-				t.Fatalf("recorded %d values", len(j["r"])+len(f["r"]))
+			if state == bodyOK && len(j.all["r"])+len(f.all["r"]) != maxBodyValues {
+				t.Fatalf("recorded %d values", len(j.all["r"])+len(f.all["r"]))
 			}
 		})
 	}
+}
+
+// More values than a condition may read hide nothing from a rule that counts by
+// another field: the whole body was read, so its single value is known.
+func TestParseBodyOverTheValueCapKeepsTheSingleValue(t *testing.T) {
+	long := strings.TrimSuffix(strings.Repeat(`"",`, maxBodyValues+1), ",")
+	c := &snapshot.Compiled{BodyJSON: role, BodyJSONKeys: []string{"user"}}
+	for _, body := range []string{`{"user":"ann","role":[` + long + `]}`, `{"role":[` + long + `],"user":"ann"}`} {
+		state, j, _ := parseBody(bodyHeader("application/json", nil), []byte(body), c)
+		if state != bodyUnparsed || !reflect.DeepEqual(j, bodyVals{one: map[string]string{"user": "ann"}}) {
+			t.Fatalf("state %q, values %v", state, j)
+		}
+	}
+	pairs := strings.Repeat("&role=", maxBodyValues+1)
+	c = &snapshot.Compiled{BodyForm: role, BodyFormKeys: []string{"user"}}
+	for _, body := range []string{"user=ann" + pairs, pairs[1:] + "&user=ann"} {
+		state, _, f := parseBody(bodyHeader("application/x-www-form-urlencoded", nil), []byte(body), c)
+		if state != bodyUnparsed || !reflect.DeepEqual(f, bodyVals{one: map[string]string{"user": "ann"}}) {
+			t.Fatalf("form state %q, values %v", state, f)
+		}
+	}
+}
+
+// singleCases pair a body with the one value the app reads at path, or want ""
+// and none where it reads an array, an object, nothing or one of several values.
+func singleCases() []struct {
+	name, ct, body, path, want string
+	none                       bool
+} {
+	const js, form = "application/json", "application/x-www-form-urlencoded"
+	return []struct {
+		name, ct, body, path, want string
+		none                       bool
+	}{
+		{"json string", js, `{"user":"a"}`, "user", "a", false},
+		{"json empty string is a value", js, `{"user":""}`, "user", "", false},
+		{"json bool", js, `{"user":true}`, "user", "true", false},
+		{"json nested string", js, `{"user":{"email":"a"}}`, "user.email", "a", false},
+		{"json last duplicate wins", js, `{"user":"a","user":"b"}`, "user", "b", false},
+		{"json later null clears the value", js, `{"user":"a","user":null}`, "user", "", true},
+		{"json later array clears the value", js, `{"user":"a","user":["b"]}`, "user", "", true},
+		{"json later object clears the value", js, `{"user":"a","user":{"x":"b"}}`, "user", "", true},
+		{"json value after an array wins", js, `{"user":["b"],"user":"a"}`, "user", "a", false},
+		{"json later parent without the child clears the value", js, `{"user":{"name":"a"},"user":{"x":1}}`, "user.name", "", true},
+		{"json later scalar parent clears the value", js, `{"user":{"name":"a"},"user":"b"}`, "user.name", "", true},
+		{"json last parent wins", js, `{"user":{"name":"a"},"user":{"name":"b"}}`, "user.name", "b", false},
+		{"json sibling of the same name elsewhere is ignored", js, `{"user":"a","x":{"user":"b"}}`, "user", "a", false},
+		{"json array in the middle of the path", js, `{"user":[{"name":"a"}]}`, "user.name", "", true},
+		{"json integer", js, `{"id":100}`, "id", "100", false},
+		{"json exponent", js, `{"id":1e2}`, "id", "100", false},
+		{"json trailing zeros", js, `{"id":100.00}`, "id", "100", false},
+		{"json fraction", js, `{"id":1.50}`, "id", "1.5", false},
+		{"json negative zero", js, `{"id":-0}`, "id", "0", false},
+		{"json number beyond a double", js, `{"id":1e999}`, "id", "+Inf", false},
+		{"form value", form, "user=a", "user", "a", false},
+		{"form empty value", form, "user=", "user", "", false},
+		{"form nested value", form, "user[email]=a", "user.email", "a", false},
+		{"form escaped brackets", form, "user%5Bemail%5D=a", "user.email", "a", false},
+		{"form repeated name", form, "user=a&user=a", "user", "", true},
+		{"form empty brackets", form, "user[]=a", "user", "", true},
+		{"form index", form, "user[0]=a", "user", "", true},
+		{"form value and array", form, "user=a&user[]=b", "user", "", true},
+		{"form array then value", form, "user[]=b&user=a", "user", "", true},
+		{"form nested array", form, "user[email][]=a", "user.email", "", true},
+		{"form array of objects is another place", form, "user[0][email]=a", "user.email", "", true},
+		{"form array of objects beside the value hides nothing", form, "user[email]=a&user[0][email]=b", "user.email", "a", false},
+		{"form longer name is another field", form, "user=a&username=b", "user", "a", false},
+	}
+}
+
+// A rule counts by the one value the app reads, so a body can't offer a choice of
+// values or of spellings to get a fresh count.
+func TestParseBodySingleValue(t *testing.T) {
+	for _, tc := range singleCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			state, j, f := parseBody(bodyHeader(tc.ct, nil), []byte(tc.body), countsBy([]string{tc.path}, []string{tc.path}))
+			vals := j
+			if tc.ct != "application/json" {
+				vals = f
+			}
+			got, ok := vals.one[tc.path]
+			if state != bodyOK || ok == tc.none || got != tc.want {
+				t.Fatalf("state %q, value %q present %v; want %q present %v", state, got, ok, tc.want, !tc.none)
+			}
+		})
+	}
+}
+
+// Counting by a path adds nothing to what conditions see: an array longer than
+// maxBodyValues there leaves the body readable, with the conditions' values.
+func TestBodyKeyPathDoesNotChangeWhatConditionsRead(t *testing.T) {
+	long := strings.TrimSuffix(strings.Repeat(`"",`, maxBodyValues+1), ",")
+	c := &snapshot.Compiled{BodyJSON: role, BodyJSONKeys: []string{"role", "tags"}}
+	state, j, _ := parseBody(bodyHeader("application/json", nil), []byte(`{"role":"a","role":"b","tags":[`+long+`]}`), c)
+	if state != bodyOK || !reflect.DeepEqual(j, bodyVals{all: map[string][]string{"role": {"a", "b"}}, one: map[string]string{"role": "b"}}) {
+		t.Fatalf("state %q, values %v", state, j)
+	}
+}
+
+// The single value agrees with a plain decode, where Go keeps the last of a
+// repeated key as JSON.parse does.
+func FuzzBodySingleValueMatchesDecode(f *testing.F) {
+	for _, tc := range singleCases() {
+		f.Add([]byte(tc.body))
+	}
+	for _, tc := range bodyCases() {
+		f.Add([]byte(tc.body))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+		if !json.Valid(data) {
+			return
+		}
+		newDec := func() *json.Decoder {
+			dec := json.NewDecoder(bytes.NewReader(data))
+			dec.UseNumber()
+			return dec
+		}
+		var root any
+		if err := newDec().Decode(&root); err != nil {
+			return // deeper than Decode allows
+		}
+		seen := map[string]bool{}
+		refPaths(refParse(newDec()), "", 0, seen)
+		var paths []string
+		for p := range seen {
+			paths = append(paths, p)
+		}
+		state, got, _ := parseBody(bodyHeader("application/json", nil), data, countsBy(paths, nil))
+		if state != bodyOK || got.all != nil {
+			t.Fatalf("valid json state %q, condition values %v", state, got.all)
+		}
+		for _, p := range paths {
+			v := root
+			for part := range strings.SplitSeq(p, ".") {
+				m, _ := v.(map[string]any)
+				v = m[part]
+			}
+			one, ok := got.one[p]
+			switch want := v.(type) {
+			case string:
+				ok = ok && one == want
+			case bool:
+				ok = ok && one == strconv.FormatBool(want)
+			case json.Number:
+				// Equal numbers share one text, and different ones don't.
+				w, _ := want.Float64()
+				g, err := strconv.ParseFloat(one, 64)
+				ok = ok && err == nil && g == w && !math.Signbit(g) == (w >= 0) && !strings.ContainsAny(one, "eE")
+			default:
+				ok = !ok
+			}
+			if !ok {
+				t.Fatalf("path %q = %q, decode gives %#v", p, one, v)
+			}
+		}
+	})
 }
 
 // A recorded form value must not pin the whole copy of the body.
@@ -432,7 +683,7 @@ func TestParseFormValueDoesNotPinTheBody(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	vals, ok := parseFormBody([]byte("role=x&pad="+strings.Repeat("y", 8<<20)), []string{"role"})
+	vals, ok := parseFormBody([]byte("role=x&pad="+strings.Repeat("y", 8<<20)), role, role)
 	if !ok {
 		t.Fatal("not parsed")
 	}
