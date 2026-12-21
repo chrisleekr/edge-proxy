@@ -27,6 +27,9 @@ interface DraftState {
   at: (field: string) => Issue[];
   setConfig: (f: (c: Config) => Config) => void;
   setTests: (t: Json[]) => void;
+  // pendingNotes are reasons typed but not yet saved with the draft.
+  pendingNotes: { rule: string; text: string }[];
+  addNote: (rule: string, text: string) => void;
   markInvalid: (key: string, bad: boolean) => void;
   save: () => Promise<Saved>;
   discard: () => void;
@@ -39,6 +42,11 @@ export const useOptionalDraft = () => useContext(Ctx);
 
 export const draftKey = ['draft'];
 
+// ruleBodies maps each rule id to its JSON, across phases. Rule ids are
+// unique across phases.
+const ruleBodies = (c: Config) =>
+  new Map([...(c.config_rules ?? []), ...(c.rate_limit_rules ?? []), ...(c.request_header_rules ?? [])].map((r) => [r.id, JSON.stringify(r)]));
+
 export function DraftProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const [edit, setEdit] = useState<{ config: Config; tests: Json[]; revision: number }>();
@@ -47,6 +55,7 @@ export function DraftProvider({ children }: { children: ReactNode }) {
   const q = useQuery({ queryKey: draftKey, queryFn: () => api<Draft>('GET', '/api/draft'), refetchInterval: edit ? 30_000 : false });
   const [bad, setBad] = useState<Set<string>>(new Set());
   const [discards, setDiscards] = useState(0);
+  const [pendingNotes, setPendingNotes] = useState<{ rule: string; text: string }[]>([]);
   const markInvalid = useCallback(
     (key: string, isBad: boolean) =>
       setBad((s) => {
@@ -104,8 +113,15 @@ export function DraftProvider({ children }: { children: ReactNode }) {
     markInvalid,
     setConfig: (f) => change(f(config), tests),
     setTests: (t) => change(config, t),
+    pendingNotes,
+    addNote: (rule, text) => setPendingNotes((n) => [...n.filter((x) => x.rule !== rule), { rule, text }]),
     save: async () => {
-      const saved = await api<Saved>('PUT', '/api/draft', { config, tests }, { 'If-Match': etag(revision) }).catch(async (e: unknown) => {
+      // The server refuses a reason for a rule the save leaves alone, so
+      // only reasons for rules that differ from the saved draft go along.
+      const before = ruleBodies(draft.config);
+      const after = ruleBodies(config);
+      const notes = pendingNotes.filter((n) => before.get(n.rule) !== after.get(n.rule));
+      const saved = await api<Saved>('PUT', '/api/draft', notes.length ? { config, tests, notes } : { config, tests }, { 'If-Match': etag(revision) }).catch(async (e: unknown) => {
         // Someone saved first: fetch their revision so the bar says so.
         if (e instanceof Problem && e.status === 412) await qc.invalidateQueries({ queryKey: draftKey });
         throw e;
@@ -114,11 +130,13 @@ export function DraftProvider({ children }: { children: ReactNode }) {
       // previous revision while the refetch runs.
       qc.setQueryData<Draft>(draftKey, { ...draft, config, tests, revision: saved.revision });
       setEdit(undefined);
+      setPendingNotes([]);
       await qc.invalidateQueries({ queryKey: draftKey });
       return saved;
     },
     discard: () => {
       setEdit(undefined);
+      setPendingNotes([]);
       setBad(new Set());
       setDiscards((n) => n + 1);
     },

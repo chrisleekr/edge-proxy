@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -250,15 +251,61 @@ type draftRow struct {
 	// Adopted lists the overlay rules adopted into the draft since its
 	// last publish.
 	Adopted []string
+	// Notes are the reasons given for rule changes since the last publish.
+	Notes []ruleNote
+}
+
+// ruleNote is why a person changed a rule. It waits in the draft and goes
+// onto the version that publishes the change.
+type ruleNote struct {
+	Rule string    `json:"rule"`
+	Text string    `json:"text"`
+	By   string    `json:"by"`
+	At   time.Time `json:"at"`
+}
+
+// maxNotes and maxNoteLen bound the draft's notes column.
+const (
+	maxNotes   = 100
+	maxNoteLen = 500
+)
+
+// changedRuleIDs returns the ids of rules that differ between a and b, in any
+// phase. A nil config has no rules.
+func changedRuleIDs(a, b *snapshot.Config) map[string]bool {
+	byID := func(c *snapshot.Config) map[string]map[string]any {
+		out := map[string]map[string]any{}
+		if c != nil {
+			for _, rs := range rulesOf(c) {
+				for _, r := range rs {
+					out[r.id] = r.body
+				}
+			}
+		}
+		return out
+	}
+	x, y := byID(a), byID(b)
+	out := map[string]bool{}
+	for id, body := range x {
+		if other, ok := y[id]; !ok || !jsonEqual(body, other) {
+			out[id] = true
+		}
+	}
+	for id := range y {
+		if _, ok := x[id]; !ok {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 func (s *Server) loadDraft(ctx context.Context, q querier, lock bool) (*draftRow, error) {
-	sql := "SELECT config, tests, base_version, revision, updated_by, updated_at, adopted FROM config_draft"
+	sql := "SELECT config, tests, base_version, revision, updated_by, updated_at, adopted, notes FROM config_draft"
 	if lock {
 		sql += " FOR UPDATE"
 	}
 	var d draftRow
-	err := q.QueryRow(ctx, sql).Scan(&d.Config, &d.Tests, &d.BaseVersion, &d.Revision, &d.UpdatedBy, &d.UpdatedAt, &d.Adopted)
+	err := q.QueryRow(ctx, sql).Scan(&d.Config, &d.Tests, &d.BaseVersion, &d.Revision, &d.UpdatedBy, &d.UpdatedAt, &d.Adopted, &d.Notes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -304,7 +351,7 @@ func (s *Server) getDraft(w http.ResponseWriter, r *http.Request, _ *principal) 
 	}
 	w.Header().Set("ETag", etag(d.Revision))
 	return writeJSON(w, http.StatusOK, map[string]any{"config": d.Config, "tests": d.Tests, "base_version": d.BaseVersion,
-		"revision": d.Revision, "updated_by": d.UpdatedBy, "updated_at": d.UpdatedAt, "overlay": overlayOf(active, s.now()), "adopted": d.Adopted})
+		"revision": d.Revision, "updated_by": d.UpdatedBy, "updated_at": d.UpdatedAt, "overlay": overlayOf(active, s.now()), "adopted": d.Adopted, "notes": orEmpty(d.Notes)})
 }
 
 // startDraft is what editing starts from: the active version's own rules,
@@ -324,6 +371,13 @@ func (s *Server) startDraft(ctx context.Context) (*draftRow, error) {
 type draftIn struct {
 	Config *snapshot.Config `json:"config"`
 	Tests  []ConfigTest     `json:"tests"`
+	// Notes are reasons for rule changes made with this save.
+	Notes []struct {
+		Rule string `json:"rule"`
+		Text string `json:"text"`
+	} `json:"notes"`
+	// clearNotes drops the draft's notes: the edits they explain are gone.
+	clearNotes bool
 	// adopted replaces the draft's adopted list when set.
 	adopted []string
 }
@@ -416,14 +470,51 @@ func (s *Server) saveDraft(ctx context.Context, p *principal, rev int64, in draf
 		}
 		var cur int64
 		adopted := in.adopted
+		var notes []ruleNote
 		if old != nil {
 			cur = old.Revision
+			notes = old.Notes
 			if adopted == nil {
 				adopted = old.Adopted
 			}
 		}
 		if cur != rev {
 			return admindb.Event{}, fail(http.StatusPreconditionFailed, fmt.Sprintf("the draft is at revision %d; reload and reapply your change", cur))
+		}
+		if in.clearNotes {
+			notes = nil
+		}
+		var added []map[string]string
+		if len(in.Notes) > 0 {
+			var prior *snapshot.Config
+			if old != nil {
+				prior = &old.Config
+			}
+			changed := changedRuleIDs(prior, in.Config)
+			var errs []expr.Issue
+			for i, n := range in.Notes {
+				text := strings.TrimSpace(n.Text)
+				switch {
+				case text == "" || utf8.RuneCountInString(text) > maxNoteLen:
+					errs = append(errs, expr.Issue{Path: fmt.Sprintf("notes[%d].text", i), Msg: fmt.Sprintf("must be 1 to %d characters", maxNoteLen)})
+				case !changed[n.Rule]:
+					// Nothing changed to explain, so it is dropped. Refusing would let
+					// one reason block every later save, since a client can see a
+					// change where the rule only differs in key order.
+				default:
+					notes = append(notes, ruleNote{Rule: n.Rule, Text: text, By: p.actor, At: s.now()})
+					added = append(added, map[string]string{"rule": n.Rule, "text": text})
+				}
+			}
+			if errs == nil && len(notes) > maxNotes {
+				errs = append(errs, expr.Issue{Path: "notes", Msg: fmt.Sprintf("the draft holds at most %d reasons; publish or discard the draft first", maxNotes)})
+			}
+			if errs != nil {
+				return admindb.Event{}, &problem{Status: http.StatusUnprocessableEntity, Title: "Invalid notes", Errors: errs}
+			}
+		}
+		if notes == nil {
+			notes = []ruleNote{}
 		}
 		compiled, w, err := s.validateDraft(ctx, tx, in.Config, in.Tests, adopted)
 		if err != nil {
@@ -438,11 +529,14 @@ func (s *Server) saveDraft(ctx context.Context, p *principal, rev int64, in draf
 		if adopted == nil {
 			adopted = []string{}
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO config_draft (id, config, tests, base_version, revision, updated_by, updated_at, adopted)
-			VALUES (true, $1, $2, $3, $4, $5, $6, $7)
-			ON CONFLICT (id) DO UPDATE SET config = $1, tests = $2, base_version = $3, revision = $4, updated_by = $5, updated_at = $6, adopted = $7`,
-			in.Config, in.Tests, bv, saved, p.actor, s.now(), adopted)
+		_, err = tx.Exec(ctx, `INSERT INTO config_draft (id, config, tests, base_version, revision, updated_by, updated_at, adopted, notes)
+			VALUES (true, $1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (id) DO UPDATE SET config = $1, tests = $2, base_version = $3, revision = $4, updated_by = $5, updated_at = $6, adopted = $7, notes = $8`,
+			in.Config, in.Tests, bv, saved, p.actor, s.now(), adopted, notes)
 		details := map[string]any{"revision": saved}
+		if added != nil {
+			details["notes"] = added
+		}
 		if old != nil {
 			// Field-level before and after.
 			details["changes"] = semanticDiff(&old.Config, in.Config)
@@ -732,6 +826,10 @@ type publishReq struct {
 	canary   float64 // percent of clients; 0 publishes to everyone
 	guard    *GuardSettings
 	guardWhy string // required with guard
+	// notes are the draft's reasons. Only those for rules this version
+	// changes are kept on it: a rule edited back to the live content has
+	// nothing to explain.
+	notes []ruleNote
 }
 
 // guardIn is the optional per-publish guard override in a request body.
@@ -921,9 +1019,18 @@ func (s *Server) publishTx(ctx context.Context, tx pgx.Tx, p *principal, req pub
 	if req.guard != nil {
 		guardWhy = &req.guardWhy
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO config_versions (version, author, published_at, message, source, based_on, status, config, tests, test_results, change_summary, override_reason, guard_override, guard_override_reason)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-		v, p.actor, now, req.message, req.source, req.basedOn, status, cfg, tests, results, summary, override, req.guard, guardWhy)
+	kept := []ruleNote{}
+	if len(req.notes) > 0 {
+		changed := changedRuleIDs(prevConfig, cfg)
+		for _, n := range req.notes {
+			if changed[n.Rule] {
+				kept = append(kept, n)
+			}
+		}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO config_versions (version, author, published_at, message, source, based_on, status, config, tests, test_results, change_summary, override_reason, guard_override, guard_override_reason, notes)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+		v, p.actor, now, req.message, req.source, req.basedOn, status, cfg, tests, results, summary, override, req.guard, guardWhy, kept)
 	if err != nil {
 		return 0, err
 	}
@@ -1084,12 +1191,12 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request, p *principal) e
 			s.afterBaseCheck()
 		}
 		v, err = s.publishTx(ctx, tx, p, publishReq{config: &d.Config, adopted: d.Adopted, tests: d.Tests, message: in.Message, source: "manual", override: in.OverrideReason, canary: float64(in.CanaryPercent),
-			guard: in.Guard, guardWhy: in.GuardReason})
+			guard: in.Guard, guardWhy: in.GuardReason, notes: d.Notes})
 		if err != nil {
 			return err
 		}
 		d.Config.Version = v
-		_, err = tx.Exec(ctx, "UPDATE config_draft SET base_version = $1, config = $2, adopted = '{}', revision = revision + 1", v, &d.Config)
+		_, err = tx.Exec(ctx, "UPDATE config_draft SET base_version = $1, config = $2, adopted = '{}', notes = '[]', revision = revision + 1", v, &d.Config)
 		return err
 	}))
 	if err != nil {
@@ -1206,7 +1313,7 @@ func (s *Server) copyToDraft(w http.ResponseWriter, r *http.Request, p *principa
 		return err
 	}
 	c := baseOf(&old.Config)
-	saved, warns, results, err := s.saveDraft(ctx, p, rev, draftIn{Config: c, Tests: old.Tests},
+	saved, warns, results, err := s.saveDraft(ctx, p, rev, draftIn{Config: c, Tests: old.Tests, clearNotes: true},
 		func(tx pgx.Tx, _ *draftRow) (*int64, error) { return activeVersion(ctx, tx) }, "config.copy_to_draft", map[string]any{"from_version": k})
 	if err != nil {
 		return err
@@ -1349,7 +1456,7 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request, _ *principal) erro
 // away.
 func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request, _ *principal) error {
 	id := r.PathValue("id")
-	rows, err := s.db.Query(r.Context(), "SELECT version, author, published_at, config FROM config_versions ORDER BY version")
+	rows, err := s.db.Query(r.Context(), "SELECT version, author, published_at, message, source, config, notes FROM config_versions ORDER BY version")
 	if err != nil {
 		return err
 	}
@@ -1359,13 +1466,22 @@ func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request, _ *principa
 		PublishedAt time.Time      `json:"published_at"`
 		Phase       string         `json:"phase,omitempty"`
 		Rule        map[string]any `json:"rule"` // null when removed
+		Message     string         `json:"message"`
+		Source      string         `json:"source"`
+		Notes       []ruleNote     `json:"notes"` // this rule's reasons
 	}
 	out := []entry{}
 	var last map[string]any
 	var e entry
 	var c snapshot.Config
-	_, err = pgx.ForEachRow(rows, []any{&e.Version, &e.Author, &e.PublishedAt, &c}, func() error {
-		cur := entry{Version: e.Version, Author: e.Author, PublishedAt: e.PublishedAt}
+	var notes []ruleNote
+	_, err = pgx.ForEachRow(rows, []any{&e.Version, &e.Author, &e.PublishedAt, &e.Message, &e.Source, &c, &notes}, func() error {
+		cur := entry{Version: e.Version, Author: e.Author, PublishedAt: e.PublishedAt, Message: e.Message, Source: e.Source, Notes: []ruleNote{}}
+		for _, n := range notes {
+			if n.Rule == id {
+				cur.Notes = append(cur.Notes, n)
+			}
+		}
 		for ph, rs := range rulesOf(&c) {
 			for _, rr := range rs {
 				if rr.id == id {
@@ -1377,7 +1493,7 @@ func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request, _ *principa
 			out = append(out, cur)
 			last = cur.Rule
 		}
-		c = snapshot.Config{}
+		c, notes = snapshot.Config{}, nil
 		return nil
 	})
 	if err != nil {

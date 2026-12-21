@@ -125,10 +125,13 @@ function LoginForm({ username: known }: { username?: string }) {
     e.preventDefault();
     login.mutate();
   };
-  // Until providers load the password form shows, so nothing jumps.
-  const passwordForm = providers?.password !== false;
+  // The form waits for providers so a provider-only setup never shows a
+  // password form that then disappears. If providers fail to load, the
+  // password form still shows as the way in.
+  const passwordForm = providers ? providers.password : providersResult.isError;
   return (
     <div className="flex flex-col gap-4">
+      {providersResult.isPending && <Pending error={null} />}
       <ErrorBox error={providersResult.error} />
       {providersResult.error && (
         <Button type="button" className="self-start" disabled={providersResult.isFetching} onClick={() => void providersResult.refetch()}>

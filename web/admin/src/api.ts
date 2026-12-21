@@ -144,6 +144,16 @@ export interface Draft {
   // not hold; adopted lists those adopted since the last publish.
   overlay: Rule[];
   adopted: string[];
+  // notes are the reasons given for rule changes since the last publish.
+  notes: Note[];
+}
+
+// Note is why a person changed a rule.
+export interface Note {
+  rule: string;
+  text: string;
+  by: string;
+  at: string;
 }
 
 export interface Saved {

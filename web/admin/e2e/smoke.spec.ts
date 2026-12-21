@@ -44,6 +44,24 @@ async function publish(message: string, version: number, canary?: string) {
   await expect(page.getByRole('status').filter({ hasText: `Published version ${version}.` })).toBeVisible();
 }
 
+test('sign in shows no password form until it knows the deployment allows one', async () => {
+  // A slow answer from admin: the form waits for it rather than showing fields it may then hide.
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route('**/api/auth/providers', async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Edge Proxy' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Loading' })).toBeVisible();
+  await expect(page.getByLabel('Username')).toHaveCount(0);
+  release();
+  await expect(page.getByLabel('Username')).toBeVisible();
+  await page.unroute('**/api/auth/providers');
+});
+
 test('a wrong password is refused and the right one signs in', async () => {
   await page.goto('/');
   await page.getByLabel('Username').fill(user);
@@ -99,6 +117,15 @@ test('a rule built with And and Or survives a trip through text', async () => {
   await expect(page.locator('.ruleGroup .ruleGroup .rule')).toHaveCount(2);
   await expect(preview).toHaveText(text!);
 
+  // The diagram follows the builder and the form; a new rate limit rule only logs.
+  const diagram = page.getByRole('figure', { name: 'What this rule does' });
+  await expect(diagram).toContainText('All of these');
+  await expect(diagram).toContainText('Any of these');
+  await expect(diagram).toContainText('/login');
+  await expect(diagram).toContainText('Logged as over the limit');
+  await page.getByLabel('Why this change').fill('stop password guessing');
+  await expect(diagram).toContainText('stop password guessing');
+
   await page.getByRole('button', { name: 'Apply to draft' }).click();
   await expect(page.getByRole('link', { name: 'login', exact: true })).toBeVisible();
   await saveDraft(3); // publishing bumped the draft to revision 2
@@ -108,6 +135,13 @@ test('a new rule published to all traffic goes live', async () => {
   await publish('Add login limit', 2);
   await nav('Versions');
   await expect(page.getByRole('row', { name: /Add login limit/ })).toContainText('live');
+
+  // The reason given with the rule stays with the version that published it.
+  await nav('Rules');
+  await page.getByRole('link', { name: 'login', exact: true }).click();
+  await expect(page.getByText('Publish message: Add login limit')).toBeVisible();
+  await expect(page.getByText('Why: stop password guessing')).toBeVisible();
+  await expect(page.getByRole('figure', { name: 'What this rule does' })).toContainText('stop password guessing');
 });
 
 test('invalid JSON stays on screen and blocks saving until discarded', async () => {
@@ -1148,12 +1182,12 @@ test('Cmd or Ctrl+K finds a rule, a version, a route, a user and an IP, and Ente
   await expect(page.getByRole('heading', { name: '198.51.100.7', exact: true })).toBeVisible();
 });
 
-test('a rule page shows its live counts over the range and its published history', async () => {
+test('a rule page shows its live counts over the range and its change log', async () => {
   await page.goto('/rules/rate_limit/login');
   const live = page.getByRole('region', { name: 'Traffic', exact: true });
   await expect(live).toContainText('3,500 matched');
   await expect(live).toContainText('1,120 logged instead of limited');
-  await expect(page.getByRole('heading', { name: 'Published history' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Change log' })).toBeVisible();
 });
 
 test('a client a log only rule found over its limit on Stats opens its subject page, which lists that rule as a sampled estimate', async () => {
@@ -2505,6 +2539,29 @@ test('an always-allow rule asks for an IP list, adds it in one click and shows t
   const rule = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'allow-office', exact: true }) });
   await expect(rule).toContainText('always allow');
   await discardDraft();
+});
+
+test('a reason given on a host rule left as it was never stops the draft from saving', async () => {
+  await page.goto('/rules?host=reasons.example.com');
+  const limits = page.getByRole('list', { name: 'Rate limit rules', exact: true }).locator('..');
+  await limits.getByRole('button', { name: 'Add rate limit rule' }).click();
+  await page.getByLabel('Rule ID').fill('reasons-host');
+  await page.getByRole('button', { name: 'Apply to draft' }).click();
+  const save = page.getByRole('button', { name: 'Save draft' });
+  await save.click();
+  await expect(save).toBeHidden();
+
+  // Only a reason: the rule itself is as saved.
+  await limits.getByRole('link', { name: 'reasons-host', exact: true }).click();
+  await page.getByLabel('Why this change').fill('nothing really changed');
+  await page.getByRole('button', { name: 'Apply to draft' }).click();
+  // A real change elsewhere is saved with it.
+  await limits.getByRole('button', { name: 'Add rate limit rule' }).click();
+  await page.getByLabel('Rule ID').fill('reasons-host-2');
+  await page.getByRole('button', { name: 'Apply to draft' }).click();
+  await save.click();
+  await expect(save).toBeHidden();
+  await expect(limits.getByRole('link', { name: 'reasons-host-2', exact: true })).toBeVisible();
 });
 
 test('when admin stops answering the screen says traffic is unaffected, and Try again recovers', async () => {
