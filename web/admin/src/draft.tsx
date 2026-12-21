@@ -116,7 +116,7 @@ export function DraftProvider({ children }: { children: ReactNode }) {
     pendingNotes,
     addNote: (rule, text) => setPendingNotes((n) => [...n.filter((x) => x.rule !== rule), { rule, text }]),
     save: async () => {
-      // The server refuses a reason for a rule the save leaves alone, so
+      // The server drops a reason for a rule the save leaves alone, so
       // only reasons for rules that differ from the saved draft go along.
       const before = ruleBodies(draft.config);
       const after = ruleBodies(config);
