@@ -3,6 +3,7 @@ package admin
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -247,6 +248,31 @@ func TestHistoryShowsAChangePublishedAgainAfterItsCanaryWasAborted(t *testing.T)
 	}](t, pub.do("GET", "/api/rules/login/history", nil))
 	if len(hist) != 3 || hist[1].Status != "rolled_back" || hist[2].Status != "active" || hist[2].Message != "Try 5 again" || len(hist[2].Notes) != 1 || hist[2].Notes[0].Text != "second try" {
 		t.Fatalf("history %+v", hist)
+	}
+}
+
+func TestHistoryComparesWithTheVersionThatWasLiveNotAnAbortedCanary(t *testing.T) {
+	_, pub := notesHarness(t)
+	canaryLogin(t, pub, noteIn{"login", "first try"})
+	status(t, pub.do("POST", "/api/canary/abort", map[string]string{"reason": "wrong day"}), 204)
+	status(t, pub.do("POST", "/api/draft/rebase", nil, "If-Match", pub.revision()), 200)
+	versions := func() (out []int64) {
+		for _, e := range decode[[]struct{ Version int64 }](t, pub.do("GET", "/api/rules/login/history", nil)) {
+			out = append(out, e.Version)
+		}
+		return out
+	}
+	// Login is still the live 10 here, so this version did not change it.
+	status(t, pub.saveNotes(pub.revision(), 10), 200)
+	status(t, pub.publishDraft("Nothing about login"), 201)
+	if v := versions(); !slices.Equal(v, []int64{1, 2}) {
+		t.Fatalf("after a version that left login alone: %v", v)
+	}
+	// The canary's 5 goes live without a reason.
+	status(t, pub.saveNotes(pub.revision(), 5), 200)
+	status(t, pub.publishDraft("Try 5 again"), 201)
+	if v := versions(); !slices.Equal(v, []int64{1, 2, 4}) {
+		t.Fatalf("after the canary's change went live: %v", v)
 	}
 }
 

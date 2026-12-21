@@ -71,6 +71,18 @@ test('sign in offers the password form when the provider list never comes', asyn
   await page.unroute('**/api/auth/providers');
 });
 
+test('trying again offline brings the password form back', async () => {
+  await page.route('**/api/auth/providers', (route) => route.abort());
+  await page.goto('/');
+  await expect(page.getByLabel('Username')).toBeVisible();
+  await page.context().setOffline(true);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByLabel('Username')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeEnabled();
+  await page.context().setOffline(false);
+  await page.unroute('**/api/auth/providers');
+});
+
 test('sign in offers the password form when the provider list starts and then stalls', async () => {
   const other = await page.context().newPage();
   await other.addInitScript(() => {
@@ -2639,8 +2651,8 @@ test('a half-typed or wrong value in the rule JSON leaves the editor and its dia
   const diagram = page.getByRole('figure', { name: 'What this rule does' });
   const json = page.getByLabel('Rule settings', { exact: true });
   for (const [phase, values] of [
-    ['config', [{ settings: { body_limit: 1.5 } }, { settings: { auth: { mode: 'required', accepted: 'main' } } }, { settings: {}, expires_at: 'tomorrow' }]],
-    ['request_headers', [{ ops: [null] }]],
+    ['config', [{ settings: { body_limit: 1.5 } }, { settings: { auth: { mode: 'required', accepted: 'main' } } }, { settings: {}, expires_at: 'tomorrow' }, { settings: { responses: { blocked: { toString: null } } } }]],
+    ['request_headers', [{ ops: [null] }, { ops: [{ op: { toString: null } }] }]],
   ] as const) {
     await page.goto(`/rules/${phase}/`);
     await page.getByRole('button', { name: 'Edit as JSON' }).click();
@@ -2667,18 +2679,19 @@ test('the diagram has replaced rules stand down only once the rule cannot skip t
 });
 
 test('the change log and the current reason hold up after an aborted canary and a failed history load', async () => {
-  // The two versions below stand in for a live change and a canary aborted after it.
+  // The versions below stand in for a rule added by an aborted canary, added again, then changed by another aborted canary.
   const history = '**/api/rules/reasons-host/history';
   const entry = (version: number, status: string, text: string) => ({
     version, status, author: 'user:smoke', published_at: '2026-01-02T03:04:05Z', rule: { id: 'reasons-host' }, message: '', source: 'manual',
     notes: [{ rule: 'reasons-host', text, by: 'user:smoke', at: '2026-01-02T03:04:05Z' }],
   });
-  await page.route(history, (route) => route.fulfill({ json: [entry(1, 'active', 'the live reason'), entry(999, 'rolled_back', 'the aborted reason')] }));
+  await page.route(history, (route) => route.fulfill({ json: [entry(1, 'rolled_back', 'the first try'), entry(2, 'active', 'the live reason'), entry(999, 'rolled_back', 'the aborted reason')] }));
   await page.goto('/rules/rate_limit/reasons-host');
   const diagram = page.getByRole('figure', { name: 'What this rule does' });
   await expect(diagram).toContainText('the live reason');
   await expect(diagram).not.toContainText('the aborted reason');
-  await expect(page.getByRole('listitem').filter({ hasText: 'Version 999' })).toContainText('then rolled back');
+  await expect(page.getByRole('listitem').filter({ hasText: 'Version 999' })).toContainText('changed, then rolled back');
+  await expect(page.getByRole('listitem').filter({ hasText: 'Version 2' })).toContainText('added');
 
   await page.getByLabel('Limit', { exact: true }).fill('66');
   await page.getByLabel('Why this change').fill('waiting in the draft');

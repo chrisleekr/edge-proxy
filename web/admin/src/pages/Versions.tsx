@@ -515,9 +515,9 @@ export function RuleHistory({ id }: { id: string }) {
             In the draft, not published yet: {n.text} <span className="text-body">by {who(n.by)}, {when(n.at)}</span>
           </li>
         ))}
-        {/* A rule with nothing before it, or after a removal, was added. */}
+        {/* A rule with nothing before it, or after a removal, was added. A version rolled back since does not count as before. */}
         {entries
-          .map((e, i) => ({ e, what: !e.rule ? 'removed' : entries[i - 1]?.rule ? 'changed' : 'added' }))
+          .map((e, i) => ({ e, what: !e.rule ? 'removed' : entries.slice(0, i).findLast((p) => p.status !== 'rolled_back')?.rule ? 'changed' : 'added' }))
           .reverse()
           .map(({ e, what }) => (
             <li key={e.version}>

@@ -1493,7 +1493,7 @@ func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request, _ *principa
 		Notes       []ruleNote     `json:"notes"` // this rule's reasons
 	}
 	out := []entry{}
-	var last map[string]any
+	var live map[string]any // the rule in the last version not rolled back
 	var e entry
 	var c snapshot.Config
 	var notes []ruleNote
@@ -1511,12 +1511,13 @@ func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request, _ *principa
 				}
 			}
 		}
-		// A version keeps reasons only for rules it changed. Publishing an
-		// aborted canary's change again is one, though the canary's version
-		// before it holds the same rule.
-		if !jsonEqual(cur.Rule, last) || len(cur.Notes) > 0 {
+		// A rolled back version was taken back, so the next one changes the rule
+		// only if it differs from the version before that.
+		if !jsonEqual(cur.Rule, live) {
 			out = append(out, cur)
-			last = cur.Rule
+		}
+		if cur.Status != "rolled_back" {
+			live = cur.Rule
 		}
 		c, notes = snapshot.Config{}, nil
 		return nil

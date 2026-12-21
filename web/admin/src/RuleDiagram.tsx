@@ -205,7 +205,7 @@ function settingLines(s: JsonObject): string[] {
   }
   if (typeof s.cors_policy === 'string') lines.push(s.cors_policy === '' ? 'CORS is off' : `CORS policy ${s.cors_policy}`);
   if (typeof s.locale === 'boolean') lines.push(`Locale detection ${s.locale ? 'on' : 'off'}`);
-  for (const [kind, name] of Object.entries((s.responses ?? {}) as Record<string, string>)) lines.push(`Answers ${kind.replaceAll('_', ' ')} with the template ${name}`);
+  for (const [kind, name] of Object.entries((s.responses ?? {}) as JsonObject)) lines.push(`Answers ${kind.replaceAll('_', ' ')} with the template ${str(name) ?? '?'}`);
   if (typeof s.body_limit === 'number') lines.push(`Largest request body: ${bytes(s.body_limit)}`);
   if (str(s.upstream_timeout)) lines.push(`Waits up to ${dur(s.upstream_timeout)} for the upstream to start answering`);
   if (typeof s.ratelimit_headers === 'boolean') lines.push(s.ratelimit_headers ? 'Sends RateLimit headers' : 'Does not send RateLimit headers');
@@ -260,7 +260,7 @@ function headerLine(o: JsonObject): ReactNode {
       if (o.mode === 'denylist') return <>Forward all headers except: {joined(names)}</>;
       return <>Forward all headers</>;
     default:
-      return <>{word(String(o.op))}</>;
+      return <>{word(str(o.op) ?? '?')}</>;
   }
 }
 

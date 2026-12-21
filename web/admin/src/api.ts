@@ -236,8 +236,9 @@ export const etag = (revision: number) => `"${revision}"`;
 
 // meQuery is the signed-in user; App watches it to show sign in.
 // Public: the sign-in page reads it before there is a session.
-// It gives up after a few seconds, since the password form waits for it.
-export const providersQuery = { queryKey: ['providers'], queryFn: () => api<Providers>('GET', '/api/auth/providers', undefined, {}, AbortSignal.timeout(5000)), retry: false };
+// It gives up after a few seconds, and fails rather than pauses offline,
+// since the password form waits for it.
+export const providersQuery = { queryKey: ['providers'], queryFn: () => api<Providers>('GET', '/api/auth/providers', undefined, {}, AbortSignal.timeout(5000)), retry: false, networkMode: 'always' as const };
 export const meQuery = { queryKey: ['me'], queryFn: () => api<Me>('GET', '/api/auth/me'), retry: false };
 
 // useCan says whether the signed-in role holds a permission, from the

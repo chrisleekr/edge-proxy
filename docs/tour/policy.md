@@ -55,7 +55,7 @@ A rule's editor has a **Traffic** card: the same counts over the time range as o
 - A rule's ID must be unique across all phases. **Apply to draft** stays disabled while another rule has it.
 - **What this rule does** draws the rule as steps: the hosts, the conditions, then what happens to a request that matches. It follows every edit before it is applied. While the expression is text, the conditions are left to the preview.
 - **Why this change** is optional. **Apply to draft** keeps it with the change, **Save draft** records it in the audit log, and **Publish** copies it to the version if that version changes the rule. Undoing the change or deleting the rule drops it from the draft. It shows as **Why** in the diagram.
-- **Change log** lists the reasons waiting in the saved draft, then each version that added, changed or removed the rule, newest first, with its publish message and reasons. A version the guard or an aborted canary took back says **then rolled back**.
+- **Change log** lists the reasons waiting in the saved draft, then each version that added, changed or removed the rule compared with the last version not rolled back, newest first, with its publish message and reasons. A version the guard or an aborted canary took back says **then rolled back**.
 - **When incoming requests match** is the rule builder. **Edit expression** switches to text.
 - The preview shows the expression as admin renders it, for the builder and for text as you type. Its problems are listed with the rest of the rule's above it.
 - A header condition's key suggests the names in [`CDN_HEADERS`](../deploy/edge.md#cdn-headers) that rules can read. Any header name can still be typed.
