@@ -2610,6 +2610,23 @@ test('an applied reason shows when the rule is reopened, and goes when its chang
   expect(kept.filter((n) => n.rule.startsWith('reasons-host'))).toEqual([]);
 });
 
+test('a half-typed or wrong value in the rule JSON leaves the editor and its diagram up', async () => {
+  const diagram = page.getByRole('figure', { name: 'What this rule does' });
+  const json = page.getByLabel('Rule settings', { exact: true });
+  for (const [phase, values] of [
+    ['config', [{ settings: { body_limit: 1.5 } }, { settings: { auth: { mode: 'required', accepted: 'main' } } }, { settings: {}, expires_at: 'tomorrow' }]],
+    ['request_headers', [{ ops: [null] }]],
+  ] as const) {
+    await page.goto(`/rules/${phase}/`);
+    await page.getByRole('button', { name: 'Edit as JSON' }).click();
+    for (const v of values) {
+      await json.fill(JSON.stringify(v));
+      await expect(diagram).toBeVisible();
+      await expect(json).toHaveText(JSON.stringify(v));
+    }
+  }
+});
+
 test('when admin stops answering the screen says traffic is unaffected, and Try again recovers', async () => {
   await page.route('**/api/auth/me', (r) => r.fulfill({ status: 502, body: 'Bad Gateway' }));
   await page.goto('/');

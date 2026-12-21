@@ -7,6 +7,8 @@ import { plural, when, who } from './ui';
 // Shows what a rule does to a request, read from the rule the editor holds.
 // It walks the stored expression AST for labels only. It never parses or
 // checks expression text, and a shape it does not know is not guessed at.
+// The JSON editor passes on any value that parses, right or not, so nothing
+// here may throw on one: that would replace the editor and lose the edits.
 
 type Tone = 'plain' | 'stop' | 'go' | 'log';
 // Colour backs up the words in each box; it never carries the meaning.
@@ -39,15 +41,17 @@ function dur(v: unknown): string {
 }
 
 const bytes = (n: number) => {
-  const [, label, size] = sizeUnits.find(([, , s]) => n % s === 0)!;
+  const [, label, size] = sizeUnits.find(([, , s]) => n % s === 0) ?? ['', 'bytes', 1];
   return `${n / size} ${label}`;
 };
+
+const word = (k: string) => (Object.hasOwn(say, k) ? say[k]! : k);
 
 // "body_form:user.login" reads "Body form field user.login".
 function part(p: string) {
   const i = p.indexOf(':');
   const kind = i < 0 ? p : p.slice(0, i);
-  return `${say[kind] ?? kind}${i < 0 ? '' : ` ${p.slice(i + 1)}`}`;
+  return `${word(kind)}${i < 0 ? '' : ` ${p.slice(i + 1)}`}`;
 }
 
 // value is undefined for a shape the stored AST should not hold.
@@ -174,7 +178,7 @@ function rateLimitSteps(r: JsonObject): Step[] {
     node: (
       <Box title="Is it over the limit?">
         {limit} {distinct ? 'different values' : 'requests'} every {dur(r.period) || 'period not set'}.
-        {algo && ` ${(say[algo] ?? algo).split(':')[0]}.`}
+        {algo && ` ${word(algo).split(':')[0]}.`}
         {burst}
       </Box>
     ),
@@ -186,10 +190,11 @@ function rateLimitSteps(r: JsonObject): Step[] {
 
 function settingLines(s: JsonObject): string[] {
   const lines: string[] = [];
-  const auth = s.auth as { mode?: string; accepted?: string[] } | undefined;
+  const auth = s.auth as { mode?: string; accepted?: unknown } | undefined;
+  const accepted = strs(auth?.accepted);
   if (auth?.mode === 'none') lines.push('No token needed');
   if (auth?.mode === 'optional' || auth?.mode === 'required') {
-    const from = auth.accepted?.length ? `issuers ${auth.accepted.join(', ')}` : 'the default issuers';
+    const from = accepted.length > 0 ? `issuers ${accepted.join(', ')}` : 'the default issuers';
     lines.push(auth.mode === 'required' ? `Requires a valid token from ${from}; answers 401 without one` : `Checks a token from ${from} if one is sent; a token that fails gets 401`);
   }
   if (typeof s.cors_policy === 'string') lines.push(s.cors_policy === '' ? 'CORS is off' : `CORS policy ${s.cors_policy}`);
@@ -249,12 +254,12 @@ function headerLine(o: JsonObject): ReactNode {
       if (o.mode === 'denylist') return <>Forward all headers except: {joined(names)}</>;
       return <>Forward all headers</>;
     default:
-      return <>{say[o.op as string] ?? String(o.op)}</>;
+      return <>{word(String(o.op))}</>;
   }
 }
 
 function headerSteps(r: JsonObject): Step[] {
-  const ops = (Array.isArray(r.ops) ? r.ops : []) as JsonObject[];
+  const ops = (Array.isArray(r.ops) ? r.ops : []).filter((o): o is JsonObject => typeof o === 'object' && o !== null);
   return [
     {
       node: (
@@ -366,7 +371,7 @@ export function RuleDiagram({ phase, rule, why, kill }: { phase: Phase; rule: Js
           </li>
         ))}
       </ol>
-      {expires && <p className="mt-3 text-sm text-body">Runs until {when(expires)}; after that the edge skips it.</p>}
+      {expires && !Number.isNaN(Date.parse(expires)) && <p className="mt-3 text-sm text-body">Runs until {when(expires)}; after that the edge skips it.</p>}
       <p className="mt-2 text-sm text-body">{notes[phase]}</p>
     </figure>
   );
