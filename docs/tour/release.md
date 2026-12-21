@@ -61,7 +61,7 @@ Optional:
 - Open one to see what it changed from the previous version and which guard signals tripped.
 - **Revert** to a version (a rolled back version warns that the guard never rolls back a revert) or **Copy to draft**.
 - **Compare versions** diffs any two.
-- A rule's published history is in its rule editor.
+- A rule's change log, with each version's publish message and the reasons given for the rule, is in its rule editor.
 - Once there is a previous version, the banner at the top reverts to it in one step, with a reason: the emergency undo.
 
 Moving config between admins:

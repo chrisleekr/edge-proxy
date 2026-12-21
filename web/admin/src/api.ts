@@ -144,6 +144,16 @@ export interface Draft {
   // not hold; adopted lists those adopted since the last publish.
   overlay: Rule[];
   adopted: string[];
+  // notes are the reasons given for rule changes since the last publish.
+  notes: Note[];
+}
+
+// Note is why a person changed a rule.
+export interface Note {
+  rule: string;
+  text: string;
+  by: string;
+  at: string;
 }
 
 export interface Saved {
@@ -207,14 +217,17 @@ export class Problem extends Error {
   }
 }
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+export async function api<T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, signal: AbortSignal | null = null): Promise<T> {
   const res = await fetch(path, {
     method,
+    signal,
     headers: body === undefined ? headers : { 'Content-Type': 'application/json', ...headers },
     body: body === undefined ? null : JSON.stringify(body),
   });
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => ({}))) as Partial<{ title: string; detail: string; errors: Issue[]; test_results: TestResult[] }>;
+  // A body cut off by the signal is a failure, not an empty answer.
+  signal?.throwIfAborted();
   if (!res.ok) throw new Problem(res.status, data.title || res.statusText || `HTTP ${res.status}`, data.detail, data.errors ?? [], data.test_results ?? []);
   return data as T;
 }
@@ -223,7 +236,9 @@ export const etag = (revision: number) => `"${revision}"`;
 
 // meQuery is the signed-in user; App watches it to show sign in.
 // Public: the sign-in page reads it before there is a session.
-export const providersQuery = { queryKey: ['providers'], queryFn: () => api<Providers>('GET', '/api/auth/providers'), retry: false };
+// It gives up after a few seconds, and fails rather than pauses offline,
+// since the password form waits for it.
+export const providersQuery = { queryKey: ['providers'], queryFn: () => api<Providers>('GET', '/api/auth/providers', undefined, {}, AbortSignal.timeout(5000)), retry: false, networkMode: 'always' as const };
 export const meQuery = { queryKey: ['me'], queryFn: () => api<Me>('GET', '/api/auth/me'), retry: false };
 
 // useCan says whether the signed-in role holds a permission, from the

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { api, type Diff, etag, type Json, Problem, type GuardGate, type Version, type VersionDetail as Detail } from '../api';
+import { api, type Diff, etag, type Json, type Note, Problem, type GuardGate, type Version, type VersionDetail as Detail } from '../api';
 import { draftKey, useDraft } from '../draft';
 import { Link, loc, navigate, toURL } from '../router';
 import { Badge, Button, Card, Check, ConfirmButton, ErrorBox, Hint, Notice, Input, NotFound, Page, Pending, Table, download, statusName, when, who } from '../ui';
@@ -472,25 +472,68 @@ function RawDiff({ a, b }: { a: string; b: string }) {
   );
 }
 
-// RuleHistory lists the published versions where a rule changed.
+interface HistoryEntry {
+  version: number;
+  author: string;
+  published_at: string;
+  rule: Json;
+  message: string;
+  source: string;
+  status: string;
+  notes: Note[];
+}
+
+// Oldest first, as the server sends it.
+// A new rule has no ID yet, so there is nothing to ask for.
+const useRuleHistory = (id: string) => useQuery({ queryKey: ['history', id], queryFn: () => api<HistoryEntry[]>('GET', `/api/rules/${encodeURIComponent(id)}/history`), enabled: id !== '' });
+
+// useLatestReason is why the rule is as it is: a reason waiting in the saved
+// draft, else one given with the version that last changed it. An older
+// reason would explain a state the rule has since left, and so would one from
+// a version that was rolled back, unless the draft is still based on it.
+export function useLatestReason(id: string): Note | undefined {
+  const d = useDraft();
+  const q = useRuleHistory(id);
+  const pending = d.draft.notes?.filter((n) => n.rule === id).at(-1);
+  return pending ?? q.data?.findLast((e) => e.status !== 'rolled_back' || e.version === d.draft.base_version)?.notes.at(-1);
+}
+
+// RuleHistory is a rule's change log: reasons waiting in the draft, then the
+// published versions where it changed, each with its publish message and reasons.
 export function RuleHistory({ id }: { id: string }) {
-  const q = useQuery({
-    queryKey: ['history', id],
-    queryFn: () => api<{ version: number; author: string; published_at: string; rule: Json }[]>('GET', `/api/rules/${encodeURIComponent(id)}/history`),
-  });
-  if (!q.data?.length) return <ErrorBox error={q.error} />;
+  const d = useDraft();
+  const q = useRuleHistory(id);
+  const pending = d.draft.notes?.filter((n) => n.rule === id) ?? [];
+  if (!q.data?.length && !pending.length) return <ErrorBox error={q.error} />;
+  const entries = q.data ?? [];
   return (
-    <Card title="Published history">
-      <ul className="flex flex-col gap-2 text-sm">
-        {/* Oldest first; a rule with nothing before it, or after a removal, was added. */}
-        {q.data.map((e, i) => (
-          <li key={e.version}>
-            <Link to={`/versions/${e.version}`} className="underline">
-              Version {e.version}
-            </Link>{' '}
-            {when(e.published_at)} by {who(e.author)}: {!e.rule ? 'removed' : q.data[i - 1]?.rule ? 'changed' : 'added'}
+    <Card title="Change log">
+      <ErrorBox error={q.error} />
+      <ul className="flex flex-col gap-3 text-sm">
+        {[...pending].reverse().map((n) => (
+          <li key={n.at + n.text}>
+            In the draft, not published yet: {n.text} <span className="text-body">by {who(n.by)}, {when(n.at)}</span>
           </li>
         ))}
+        {/* A rule with nothing before it, or after a removal, was added. A version rolled back since does not count as before. */}
+        {entries
+          .map((e, i) => ({ e, what: !e.rule ? 'removed' : entries.slice(0, i).findLast((p) => p.status !== 'rolled_back')?.rule ? 'changed' : 'added' }))
+          .reverse()
+          .map(({ e, what }) => (
+            <li key={e.version}>
+              <Link to={`/versions/${e.version}`} className="underline">
+                Version {e.version}
+              </Link>{' '}
+              {when(e.published_at)} by {who(e.author)}: {what}
+              {e.status === 'rolled_back' && ', then rolled back'}
+              {e.message && <div className="text-body">Publish message: {e.message}</div>}
+              {e.notes.map((n) => (
+                <div key={n.at + n.text}>
+                  Why: {n.text} <span className="text-body">by {who(n.by)}, {when(n.at)}</span>
+                </div>
+              ))}
+            </li>
+          ))}
       </ul>
     </Card>
   );

@@ -6,11 +6,12 @@ import { useDraft } from '../draft';
 import { phaseOf, phases, ruleLink, rulesOf, withRule } from '../phases';
 import { Link, navigate, useLeaveGuard, useSearch } from '../router';
 import { RuleBuilder, toAST, usePreview } from '../RuleBuilder';
+import { RuleDiagram } from '../RuleDiagram';
 import { Errors, Lines, RuleForm, setField } from '../RuleForms';
 import { ipListsQuery } from './IPLists';
 import { Button, CanWrite, Card, CodeEditor, ConfirmButton, Editable, ErrorBox, Hint, Input, Issues, JsonEditor, NotFound, Notice, Page, Pending, ReadOnlyNote, Reference } from '../ui';
 import { Investigate } from './Autopilot';
-import { RuleHistory } from './Versions';
+import { RuleHistory, useLatestReason } from './Versions';
 import { RangePicker, useRange } from './Fleet';
 import { anomaliesQuery, label, stateWords } from './Notifications';
 import { Live } from './Rules';
@@ -152,6 +153,8 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   const schema = useQuery({ queryKey: ['schema'], queryFn: () => api<Schema>('GET', '/api/expr/schema'), staleTime: Infinity });
   const existing = p && rulesOf(d.config, p.key).find((r) => r.id === id);
   const [ruleID, setRuleID] = useState(existing?.id ?? '');
+  const [why, setWhy] = useState(() => d.pendingNotes.find((n) => n.rule === existing?.id)?.text ?? '');
+  const latest = useLatestReason(existing?.id ?? '');
   const [query, setQuery] = useState<RuleGroupType>(() => asGroup(existing?.expression ?? start ?? { combinator: 'and', rules: [] }));
   const [rest, setRest] = useState<JsonObject>(() => {
     if (!existing) return { ...p?.blank, ...(host ? { hosts: [host] } : {}) };
@@ -243,6 +246,7 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
       }
     }
     const rule: Rule = { id: ruleID, expression, ...rest };
+    d.setNote(ruleID, why.trim());
     d.setConfig((c) => {
       const at = existing ? rulesOf(c, p.key).findIndex((r) => r.id === existing.id) : -1;
       const next = { ...c, [p.key]: withRule(p.key, rulesOf(c, p.key), at < 0 ? Infinity : at, rule).list };
@@ -314,6 +318,15 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
       <ReadOnlyNote />
       {canWrite && <p className="text-sm text-body">Apply to draft keeps this change in your unsaved draft. Save draft, then Publish, puts it live.</p>}
       {existing && stats && <LiveCard id={existing.id} />}
+      <Card>
+        {/* While the expression is text, only the server can read it, so the diagram leaves the conditions to the preview. */}
+        <RuleDiagram
+          phase={p.phase}
+          rule={{ ...rest, ...(text === undefined ? { expression: toAST(query) } : {}) }}
+          why={why.trim() ? { text: why.trim(), by: '' } : latest}
+          kill={d.config.kill_switch}
+        />
+      </Card>
       <Editable>
         {from && (
           <Notice tone="green">
@@ -333,6 +346,13 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
           <Hint>{canWrite && ruleID && blocked}</Hint>
           {!taken && <Errors issues={at('id')} />}
         </div>
+        {canWrite && (
+          <label className="flex max-w-xl flex-col gap-1 text-sm">
+            <span className="font-medium text-heading">Why this change</span>
+            <textarea rows={2} maxLength={500} value={why} onChange={(e) => setWhy(e.target.value)} placeholder="such as: too many sign-in attempts from one account" />
+            <span className="text-body">Optional. Kept in this rule's change log once the change is saved and published. A reason with nothing changed is not kept.</span>
+          </label>
+        )}
         {/* Every problem is listed here too, so none hides under a closed section. */}
         <Issues issues={errors.map((i) => ({ ...i, path: i.path || 'rule' }))} />
         {/* The fix follows the problem it fixes. */}
