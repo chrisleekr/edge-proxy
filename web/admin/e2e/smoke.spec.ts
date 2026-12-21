@@ -71,6 +71,22 @@ test('sign in offers the password form when the provider list never comes', asyn
   await page.unroute('**/api/auth/providers');
 });
 
+test('sign in offers the password form when the provider list starts and then stalls', async () => {
+  const other = await page.context().newPage();
+  await other.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = (url, init) =>
+      url === '/api/auth/providers'
+        ? Promise.resolve(new Response(new ReadableStream({ start: (c) => init?.signal?.addEventListener('abort', () => c.error(init.signal?.reason)) })))
+        : real(url, init);
+  });
+  await other.goto('/');
+  await expect(other.getByRole('status').filter({ hasText: 'Loading' })).toBeVisible();
+  await expect(other.getByLabel('Username')).toBeVisible({ timeout: 10_000 });
+  await expect(other.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await other.close();
+});
+
 test('a wrong password is refused and the right one signs in', async () => {
   await page.goto('/');
   await page.getByLabel('Username').fill(user);

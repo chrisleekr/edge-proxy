@@ -226,6 +226,8 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   });
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => ({}))) as Partial<{ title: string; detail: string; errors: Issue[]; test_results: TestResult[] }>;
+  // A body cut off by the signal is a failure, not an empty answer.
+  signal?.throwIfAborted();
   if (!res.ok) throw new Problem(res.status, data.title || res.statusText || `HTTP ${res.status}`, data.detail, data.errors ?? [], data.test_results ?? []);
   return data as T;
 }
