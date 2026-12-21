@@ -62,6 +62,15 @@ test('sign in shows no password form until it knows the deployment allows one', 
   await page.unroute('**/api/auth/providers');
 });
 
+test('sign in offers the password form when the provider list never comes', async () => {
+  await page.route('**/api/auth/providers', () => {}); // never answered
+  await page.goto('/');
+  await expect(page.getByRole('status').filter({ hasText: 'Loading' })).toBeVisible();
+  await expect(page.getByLabel('Username')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await page.unroute('**/api/auth/providers');
+});
+
 test('a wrong password is refused and the right one signs in', async () => {
   await page.goto('/');
   await page.getByLabel('Username').fill(user);
@@ -2627,6 +2636,47 @@ test('a half-typed or wrong value in the rule JSON leaves the editor and its dia
   }
 });
 
+test('the diagram has replaced rules stand down only once the rule cannot skip the request', async () => {
+  await page.goto('/rules/rate_limit/');
+  await page.getByRole('button', { name: 'Edit as JSON' }).click();
+  const rule = { hosts: ['a.example.com'], replaces: ['login'], algorithm: 'distinct', distinct_of: 'query:q', limit: 5, period: '1m', key: ['ip', 'header:x-tenant'], on_missing_key: 'skip', action: 'block', fail_mode: 'open' };
+  const json = page.getByLabel('Rule settings', { exact: true });
+  const diagram = page.getByRole('figure', { name: 'What this rule does' });
+  await json.fill(JSON.stringify(rule));
+  await expect(diagram).toContainText(/The value is missing.*A part is missing.*Other rules stand down/s);
+  // Every request has a path and a client IP, so there is nothing to skip.
+  await json.fill(JSON.stringify({ ...rule, distinct_of: 'path', key: ['ip'] }));
+  await expect(diagram).toContainText('Other rules stand down');
+  await expect(diagram).not.toContainText('is missing');
+});
+
+test('the change log and the current reason hold up after an aborted canary and a failed history load', async () => {
+  // The two versions below stand in for a live change and a canary aborted after it.
+  const history = '**/api/rules/reasons-host/history';
+  const entry = (version: number, status: string, text: string) => ({
+    version, status, author: 'user:smoke', published_at: '2026-01-02T03:04:05Z', rule: { id: 'reasons-host' }, message: '', source: 'manual',
+    notes: [{ rule: 'reasons-host', text, by: 'user:smoke', at: '2026-01-02T03:04:05Z' }],
+  });
+  await page.route(history, (route) => route.fulfill({ json: [entry(1, 'active', 'the live reason'), entry(999, 'rolled_back', 'the aborted reason')] }));
+  await page.goto('/rules/rate_limit/reasons-host');
+  const diagram = page.getByRole('figure', { name: 'What this rule does' });
+  await expect(diagram).toContainText('the live reason');
+  await expect(diagram).not.toContainText('the aborted reason');
+  await expect(page.getByRole('listitem').filter({ hasText: 'Version 999' })).toContainText('then rolled back');
+
+  await page.getByLabel('Limit', { exact: true }).fill('66');
+  await page.getByLabel('Why this change').fill('waiting in the draft');
+  await page.getByRole('button', { name: 'Apply to draft' }).click();
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  await expect(page.getByRole('button', { name: 'Save draft' })).toBeHidden();
+  await page.unroute(history);
+  await page.route(history, (route) => route.fulfill({ status: 500, contentType: 'application/problem+json', body: '{"title":"History is unavailable"}' }));
+  await page.goto('/rules/rate_limit/reasons-host');
+  await expect(page.getByText('In the draft, not published yet: waiting in the draft')).toBeVisible();
+  await expect(page.getByText('History is unavailable')).toBeVisible();
+  await page.unroute(history);
+});
+
 test('when admin stops answering the screen says traffic is unaffected, and Try again recovers', async () => {
   await page.route('**/api/auth/me', (r) => r.fulfill({ status: 502, body: 'Bad Gateway' }));
   await page.goto('/');
@@ -2654,4 +2704,6 @@ test('an expired session goes back to sign in', async () => {
   await page.context().clearCookies();
   await nav('Versions');
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  // The dialog opens before the provider list, and so the form, has loaded.
+  await expect(page.getByLabel('Password')).toBeFocused();
 });

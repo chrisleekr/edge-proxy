@@ -479,6 +479,7 @@ interface HistoryEntry {
   rule: Json;
   message: string;
   source: string;
+  status: string;
   notes: Note[];
 }
 
@@ -488,12 +489,13 @@ const useRuleHistory = (id: string) => useQuery({ queryKey: ['history', id], que
 
 // useLatestReason is why the rule is as it is: a reason waiting in the saved
 // draft, else one given with the version that last changed it. An older
-// reason would explain a state the rule has since left.
+// reason would explain a state the rule has since left, and so would one from
+// a version that was rolled back, unless the draft is still based on it.
 export function useLatestReason(id: string): Note | undefined {
   const d = useDraft();
   const q = useRuleHistory(id);
   const pending = d.draft.notes?.filter((n) => n.rule === id).at(-1);
-  return pending ?? q.data?.at(-1)?.notes.at(-1);
+  return pending ?? q.data?.findLast((e) => e.status !== 'rolled_back' || e.version === d.draft.base_version)?.notes.at(-1);
 }
 
 // RuleHistory is a rule's change log: reasons waiting in the draft, then the
@@ -506,6 +508,7 @@ export function RuleHistory({ id }: { id: string }) {
   const entries = q.data ?? [];
   return (
     <Card title="Change log">
+      <ErrorBox error={q.error} />
       <ul className="flex flex-col gap-3 text-sm">
         {[...pending].reverse().map((n) => (
           <li key={n.at + n.text}>
@@ -522,6 +525,7 @@ export function RuleHistory({ id }: { id: string }) {
                 Version {e.version}
               </Link>{' '}
               {when(e.published_at)} by {who(e.author)}: {what}
+              {e.status === 'rolled_back' && ', then rolled back'}
               {e.message && <div className="text-body">Publish message: {e.message}</div>}
               {e.notes.map((n) => (
                 <div key={n.at + n.text}>

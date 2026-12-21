@@ -217,9 +217,10 @@ export class Problem extends Error {
   }
 }
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+export async function api<T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, signal: AbortSignal | null = null): Promise<T> {
   const res = await fetch(path, {
     method,
+    signal,
     headers: body === undefined ? headers : { 'Content-Type': 'application/json', ...headers },
     body: body === undefined ? null : JSON.stringify(body),
   });
@@ -233,7 +234,8 @@ export const etag = (revision: number) => `"${revision}"`;
 
 // meQuery is the signed-in user; App watches it to show sign in.
 // Public: the sign-in page reads it before there is a session.
-export const providersQuery = { queryKey: ['providers'], queryFn: () => api<Providers>('GET', '/api/auth/providers'), retry: false };
+// It gives up after a few seconds, since the password form waits for it.
+export const providersQuery = { queryKey: ['providers'], queryFn: () => api<Providers>('GET', '/api/auth/providers', undefined, {}, AbortSignal.timeout(5000)), retry: false };
 export const meQuery = { queryKey: ['me'], queryFn: () => api<Me>('GET', '/api/auth/me'), retry: false };
 
 // useCan says whether the signed-in role holds a permission, from the

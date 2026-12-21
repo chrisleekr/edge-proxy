@@ -484,13 +484,23 @@ func (s *Server) saveDraft(ctx context.Context, p *principal, rev int64, in draf
 		if in.clearNotes {
 			notes = nil
 		}
-		// The draft holds only reasons for changes a publish would make, so an
-		// old reason can't end up on a later change to the same rule.
-		live, err := s.activeConfig(ctx, tx)
+		bv, err := base(tx, old)
 		if err != nil {
 			return admindb.Event{}, err
 		}
-		unpublished := changedRuleIDs(live, in.Config)
+		// The draft holds only reasons for changes a publish would make, so an
+		// old reason can't end up on a later change to the same rule. A publish
+		// needs the draft's base to be active, and the base can be a canary that
+		// is not active yet, so the base is what counts here.
+		var from *snapshot.Config
+		if bv != nil {
+			v, err := s.loadVersion(ctx, tx, *bv)
+			if err != nil {
+				return admindb.Event{}, err
+			}
+			from = &v.Config
+		}
+		unpublished := changedRuleIDs(from, in.Config)
 		if len(notes) > 0 {
 			// Adding or removing a rule also replaces the change its earlier
 			// reasons were for.
@@ -536,10 +546,6 @@ func (s *Server) saveDraft(ctx context.Context, p *principal, rev int64, in draf
 			return admindb.Event{}, err
 		}
 		warns, results = w, runTests(compiled, in.Tests)
-		bv, err := base(tx, old)
-		if err != nil {
-			return admindb.Event{}, err
-		}
 		saved = cur + 1
 		if adopted == nil {
 			adopted = []string{}
@@ -1471,7 +1477,7 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request, _ *principal) erro
 // away.
 func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request, _ *principal) error {
 	id := r.PathValue("id")
-	rows, err := s.db.Query(r.Context(), "SELECT version, author, published_at, message, source, config, notes FROM config_versions ORDER BY version")
+	rows, err := s.db.Query(r.Context(), "SELECT version, author, published_at, message, source, status, config, notes FROM config_versions ORDER BY version")
 	if err != nil {
 		return err
 	}
@@ -1483,6 +1489,7 @@ func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request, _ *principa
 		Rule        map[string]any `json:"rule"` // null when removed
 		Message     string         `json:"message"`
 		Source      string         `json:"source"`
+		Status      string         `json:"status"`
 		Notes       []ruleNote     `json:"notes"` // this rule's reasons
 	}
 	out := []entry{}
@@ -1490,8 +1497,8 @@ func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request, _ *principa
 	var e entry
 	var c snapshot.Config
 	var notes []ruleNote
-	_, err = pgx.ForEachRow(rows, []any{&e.Version, &e.Author, &e.PublishedAt, &e.Message, &e.Source, &c, &notes}, func() error {
-		cur := entry{Version: e.Version, Author: e.Author, PublishedAt: e.PublishedAt, Message: e.Message, Source: e.Source, Notes: []ruleNote{}}
+	_, err = pgx.ForEachRow(rows, []any{&e.Version, &e.Author, &e.PublishedAt, &e.Message, &e.Source, &e.Status, &c, &notes}, func() error {
+		cur := entry{Version: e.Version, Author: e.Author, PublishedAt: e.PublishedAt, Message: e.Message, Source: e.Source, Status: e.Status, Notes: []ruleNote{}}
 		for _, n := range notes {
 			if n.Rule == id {
 				cur.Notes = append(cur.Notes, n)
@@ -1504,7 +1511,10 @@ func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request, _ *principa
 				}
 			}
 		}
-		if !jsonEqual(cur.Rule, last) {
+		// A version keeps reasons only for rules it changed. Publishing an
+		// aborted canary's change again is one, though the canary's version
+		// before it holds the same rule.
+		if !jsonEqual(cur.Rule, last) || len(cur.Notes) > 0 {
 			out = append(out, cur)
 			last = cur.Rule
 		}

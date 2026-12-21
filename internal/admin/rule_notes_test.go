@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 )
@@ -204,6 +205,48 @@ func TestReasonsOutliveSavesThatLeaveTheirChangeInPlace(t *testing.T) {
 				t.Fatalf("version carries %+v", n)
 			}
 		})
+	}
+}
+
+// canaryLogin publishes a login limit of 5 to 5% of clients, over a live 10.
+func canaryLogin(t *testing.T, pub *client, notes ...noteIn) {
+	t.Helper()
+	status(t, pub.saveNotes(pub.revision(), 5, notes...), 200)
+	status(t, pub.do("POST", "/api/publish", map[string]any{"message": "Try 5", "canary_percent": 5}, "If-Match", pub.revision()), 201)
+}
+
+func TestAReasonForUndoingACanarysChangeIsPublishedOnceItIsPromoted(t *testing.T) {
+	h, pub := notesHarness(t)
+	canaryLogin(t, pub)
+	// Back to the active version's 10, but the draft starts from the canary's 5.
+	status(t, pub.saveNotes(pub.revision(), 10, noteIn{"login", "5 was too strict"}), 200)
+	if n := draftNotes(t, pub); len(n) != 1 {
+		t.Fatalf("draft holds %+v", n)
+	}
+	h.advance(5 * time.Minute)
+	h.putStats(2, 3, 400, 0, 0, []int64{400}, "[]", "[]")
+	status(t, pub.do("POST", "/api/canary/promote", nil), 204)
+	status(t, pub.publishDraft("Back to 10"), 201)
+	if n := lastReasons(t, pub); len(n) != 1 || n[0].Text != "5 was too strict" {
+		t.Fatalf("version carries %+v", n)
+	}
+}
+
+func TestHistoryShowsAChangePublishedAgainAfterItsCanaryWasAborted(t *testing.T) {
+	_, pub := notesHarness(t)
+	canaryLogin(t, pub, noteIn{"login", "first try"})
+	status(t, pub.do("POST", "/api/canary/abort", map[string]string{"reason": "wrong day"}), 204)
+	status(t, pub.do("POST", "/api/draft/rebase", nil, "If-Match", pub.revision()), 200)
+	status(t, pub.saveNotes(pub.revision(), 5, noteIn{"login", "second try"}), 200)
+	status(t, pub.publishDraft("Try 5 again"), 201)
+	hist := decode[[]struct {
+		Version int64
+		Status  string
+		Message string
+		Notes   []noteOut
+	}](t, pub.do("GET", "/api/rules/login/history", nil))
+	if len(hist) != 3 || hist[1].Status != "rolled_back" || hist[2].Status != "active" || hist[2].Message != "Try 5 again" || len(hist[2].Notes) != 1 || hist[2].Notes[0].Text != "second try" {
+		t.Fatalf("history %+v", hist)
 	}
 }
 

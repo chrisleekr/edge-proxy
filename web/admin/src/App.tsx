@@ -126,8 +126,8 @@ function LoginForm({ username: known }: { username?: string }) {
     login.mutate();
   };
   // The form waits for providers so a provider-only setup never shows a
-  // password form that then disappears. If providers fail to load, the
-  // password form still shows as the way in.
+  // password form that then disappears. If providers fail to load or take
+  // too long, the password form still shows as the way in.
   const passwordForm = providers ? providers.password : providersResult.isError;
   return (
     <div className="flex flex-col gap-4">
@@ -151,6 +151,8 @@ function LoginForm({ username: known }: { username?: string }) {
             onChange={(e) => setPassword(e.target.value)}
             required
             data-autofocus={known ? true : undefined}
+            // The dialog looks for data-autofocus once, as it opens, which can be before providers load.
+            autoFocus={!!known}
           />
           <ErrorBox error={login.error} />
           <Button type="submit" variant="primary" disabled={login.isPending}>

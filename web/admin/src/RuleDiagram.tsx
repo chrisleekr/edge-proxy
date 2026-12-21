@@ -109,9 +109,12 @@ interface Step {
   exit?: { when: string; tone: Tone; text: string };
 }
 
-// Steps follow the edge's order: replaced rules stand down, the key is built,
-// a penalty already running is read from the edge's own copy, then Valkey
-// counts and the limit decides.
+// Parts every request has.
+const always = ['ip', 'constant', 'host', 'method', 'path'];
+
+// Steps follow the edge's order: the value a distinct rule counts and the key
+// are read, only then do replaced rules stand down, a penalty already running
+// is read from the edge's own copy, then Valkey counts and the limit decides.
 function rateLimitSteps(r: JsonObject): Step[] {
   const algo = str(r.algorithm);
   const distinct = algo === 'distinct';
@@ -121,10 +124,15 @@ function rateLimitSteps(r: JsonObject): Step[] {
   const replaces = strs(r.replaces);
   const penalty = str(r.penalty);
   const out: Step[] = [];
-  if (replaces.length > 0) out.push({ node: <Box title="Other rules stand down">Rules for every host that stand down for these requests: {joined(replaces)}.</Box> });
+  if (distinct) {
+    const of = str(r.distinct_of);
+    out.push({
+      node: <Box title="Counts different values of">{of ? part(of) : 'a value that is not set yet'}.</Box>,
+      ...(of && !always.includes(of) ? { exit: { when: 'The value is missing', tone: 'plain', text: 'This rule skips the request, uncounted' } } : {}),
+    });
+  }
 
-  // Client IP is always there and "all requests together" needs nothing.
-  const canMiss = key.some((k) => k !== 'ip' && k !== 'constant');
+  const canMiss = key.some((k) => !always.includes(k));
   const missing = canMiss ? r.on_missing_key : undefined;
   out.push({
     node: (
@@ -141,9 +149,7 @@ function rateLimitSteps(r: JsonObject): Step[] {
     // A log only rule has nothing to count without its key, so it lets the request go on.
     ...(missing === 'reject' ? { exit: { when: 'A part is missing', tone: block ? 'stop' : 'plain', text: block ? 'Blocked: answers 400' : 'Not counted; the request goes on' } } : {}),
   });
-  if (distinct) {
-    out.push({ node: <Box title="Counts different values of">{str(r.distinct_of) ? part(r.distinct_of as string) : 'a value that is not set yet'}. A request without that value adds nothing to the count.</Box> });
-  }
+  if (replaces.length > 0) out.push({ node: <Box title="Other rules stand down">Rules for every host that stand down for these requests: {joined(replaces)}.</Box> });
   if (penalty && block) {
     out.push({
       node: <Box title="Already in a penalty?">A client that went over the limit stays blocked for {dur(penalty)}. The edge checks its own copy first, so this costs no Valkey call.</Box>,
