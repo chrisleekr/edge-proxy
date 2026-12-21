@@ -153,7 +153,7 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   const schema = useQuery({ queryKey: ['schema'], queryFn: () => api<Schema>('GET', '/api/expr/schema'), staleTime: Infinity });
   const existing = p && rulesOf(d.config, p.key).find((r) => r.id === id);
   const [ruleID, setRuleID] = useState(existing?.id ?? '');
-  const [why, setWhy] = useState('');
+  const [why, setWhy] = useState(() => d.pendingNotes.find((n) => n.rule === existing?.id)?.text ?? '');
   const latest = useLatestReason(existing?.id ?? '');
   const [query, setQuery] = useState<RuleGroupType>(() => asGroup(existing?.expression ?? start ?? { combinator: 'and', rules: [] }));
   const [rest, setRest] = useState<JsonObject>(() => {
@@ -246,7 +246,7 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
       }
     }
     const rule: Rule = { id: ruleID, expression, ...rest };
-    if (why.trim()) d.addNote(ruleID, why.trim());
+    d.setNote(ruleID, why.trim());
     d.setConfig((c) => {
       const at = existing ? rulesOf(c, p.key).findIndex((r) => r.id === existing.id) : -1;
       const next = { ...c, [p.key]: withRule(p.key, rulesOf(c, p.key), at < 0 ? Infinity : at, rule).list };

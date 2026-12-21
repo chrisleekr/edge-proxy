@@ -2564,6 +2564,52 @@ test('a reason given on a host rule left as it was never stops the draft from sa
   await expect(limits.getByRole('link', { name: 'reasons-host-2', exact: true })).toBeVisible();
 });
 
+test('an applied reason shows when the rule is reopened, and goes when its change is undone or its rule is deleted', async () => {
+  await page.goto('/rules?host=reasons.example.com');
+  const open = (id = 'reasons-host') => page.getByRole('link', { name: id, exact: true }).click();
+  const apply = () => page.getByRole('button', { name: 'Apply to draft' }).click();
+  const limit = page.getByLabel('Limit', { exact: true });
+  const why = page.getByLabel('Why this change');
+  const diagram = page.getByRole('figure', { name: 'What this rule does' });
+  const save = page.getByRole('button', { name: 'Save draft' });
+  await open();
+  const saved = await limit.inputValue();
+  await limit.fill('77');
+  await why.fill('raise it for the sale');
+  await apply();
+  await expect(save).toBeVisible();
+
+  await open();
+  await expect(why).toHaveValue('raise it for the sale');
+  await expect(diagram).toContainText('raise it for the sale');
+  await limit.fill(saved);
+  await apply();
+  await expect(save).toBeHidden();
+
+  // A later change says nothing about the sale.
+  await open();
+  await expect(why).toHaveValue('');
+  await limit.fill('88');
+  await why.fill('typed by mistake');
+  await apply();
+  await open();
+  await why.fill('');
+  await apply();
+
+  // Nor does deleting a rule keep the reason for the edit before it.
+  await open('reasons-host-2');
+  await limit.fill('55');
+  await why.fill('raise it a little');
+  await apply();
+  await open('reasons-host-2');
+  await page.getByRole('button', { name: 'Delete rule' }).click();
+  await confirm('Delete rule');
+  await save.click();
+  await expect(save).toBeHidden();
+  const kept = await page.evaluate(async () => ((await (await fetch('/api/draft')).json()) as { notes: { rule: string; text: string }[] }).notes);
+  expect(kept.filter((n) => n.rule.startsWith('reasons-host'))).toEqual([]);
+});
+
 test('when admin stops answering the screen says traffic is unaffected, and Try again recovers', async () => {
   await page.route('**/api/auth/me', (r) => r.fulfill({ status: 502, body: 'Bad Gateway' }));
   await page.goto('/');

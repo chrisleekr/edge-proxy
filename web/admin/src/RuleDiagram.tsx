@@ -334,7 +334,7 @@ export function RuleDiagram({ phase, rule, why, kill }: { phase: Phase; rule: Js
         <div className="mb-3">
           <Box title="Why">
             <p className="whitespace-pre-wrap">{why.text}</p>
-            <p className="text-muted">{why.at ? `By ${who(why.by)}, ${when(why.at)}` : 'Not saved yet. It goes with this change when you apply it.'}</p>
+            <p className="text-muted">{why.at ? `By ${who(why.by)}, ${when(why.at)}` : 'Not saved yet. It goes with this change.'}</p>
           </Box>
         </div>
       )}
