@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/chrisleekr/edge-proxy/internal/edge"
+	"github.com/chrisleekr/edge-proxy/internal/expr"
 	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 )
 
@@ -461,6 +462,74 @@ func TestPublishWithCDNTrustWaitsForEdgesThatReadIt(t *testing.T) {
 	}
 	status(t, e.do("POST", "/v1/edge/report", edge.StatsReport{Instance: "schema-7-edge", MaxSchema: snapshot.SupportedSchema, Deployment: h.s.cfg.Deployment.Fingerprint()}), 200)
 	status(t, pub.publishDraft("trust the bot headers"), 201)
+}
+
+// Counting by a body field came with schema 17. A schema 16 edge would refuse the
+// whole policy and keep its old one, so the publish waits for it.
+func TestPublishCountingByABodyFieldWaitsForEdgesThatReadIt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(r *snapshot.RateLimitRule)
+	}{
+		{"key part", func(r *snapshot.RateLimitRule) { r.Key = []string{"ip", "body_json:username"} }},
+		{"distinct_of", func(r *snapshot.RateLimitRule) { r.Algorithm, r.DistinctOf = "distinct", "body_form:username" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.user("pub", "admin")
+			pub := h.signedIn("pub")
+			c := testConfig()
+			c.Schema = 16
+			status(t, pub.save(`"0"`, c, adminTest), 200)
+			status(t, pub.publishDraft("v1"), 201)
+			e := h.client()
+			e.token = h.edgeToken(pub)
+			status(t, e.do("POST", "/v1/edge/report", edge.StatsReport{Instance: "schema-16-edge", MaxSchema: 16, Deployment: h.s.cfg.Deployment.Fingerprint()}), 200)
+			tc.change(&c.RateLimitRules[0])
+			status(t, pub.save(pub.revision(), c, adminTest), 200)
+			if p := decode[problem](t, pub.publishDraft("per account")); p.Status != 409 || !strings.Contains(p.Detail, "edge schema-16-edge reads config schema up to 16") {
+				t.Fatalf("publish: %+v", p)
+			}
+			status(t, e.do("POST", "/v1/edge/report", edge.StatsReport{Instance: "schema-16-edge", MaxSchema: 17, Deployment: h.s.cfg.Deployment.Fingerprint()}), 200)
+			status(t, pub.publishDraft("per account"), 201)
+		})
+	}
+}
+
+// The decoded query and body fields came with schema 18. A schema 17 edge would
+// refuse the whole policy and keep its old one, so the publish waits for it.
+func TestPublishReadingADecodedFieldWaitsForEdgesThatReadIt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(c *snapshot.Config)
+	}{
+		{"access rule on the decoded query", func(c *snapshot.Config) {
+			c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "sqli", Expression: mustParse(`http.request.uri.query.decoded contains "pg_sleep"`), Settings: snapshot.Settings{Block: new("log")}})
+		}},
+		{"value list on the decoded body", func(c *snapshot.Config) {
+			c.Global.Lists = map[string]expr.ValueList{"sqli": {Field: expr.BodyDecodedField, Values: []string{"pg_sleep"}}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.user("pub", "admin")
+			pub := h.signedIn("pub")
+			c := testConfig()
+			c.Schema = 17
+			status(t, pub.save(`"0"`, c, adminTest), 200)
+			status(t, pub.publishDraft("v1"), 201)
+			e := h.client()
+			e.token = h.edgeToken(pub)
+			status(t, e.do("POST", "/v1/edge/report", edge.StatsReport{Instance: "schema-17-edge", MaxSchema: 17, Deployment: h.s.cfg.Deployment.Fingerprint()}), 200)
+			tc.change(c)
+			status(t, pub.save(pub.revision(), c, adminTest), 200)
+			if p := decode[problem](t, pub.publishDraft("decoded injection")); p.Status != 409 || !strings.Contains(p.Detail, "edge schema-17-edge reads config schema up to 17") {
+				t.Fatalf("publish: %+v", p)
+			}
+			status(t, e.do("POST", "/v1/edge/report", edge.StatsReport{Instance: "schema-17-edge", MaxSchema: 18, Deployment: h.s.cfg.Deployment.Fingerprint()}), 200)
+			status(t, pub.publishDraft("decoded injection"), 201)
+		})
+	}
 }
 
 // Admin validates against its own copy of the deployment variables. If a

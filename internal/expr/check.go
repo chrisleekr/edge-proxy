@@ -189,25 +189,35 @@ func (c *checker) key(f FieldDef, key, path string) {
 	case f.TokenKey && !IsToken(key):
 		c.add(path, "%q can never match: header and cookie names contain only letters, digits and !#$%%&'*+-.^_`|~", key)
 	case f.Name == BodyJSONField || f.Name == BodyFormField:
-		parts := strings.Split(key, ".")
-		if slices.Contains(parts, "") {
-			c.add(path, "%q has an empty part; write a dotted path such as user.role", key)
-		} else if len(parts) > MaxBodyPathDepth {
-			c.add(path, "%q has %d parts; at most %d are allowed", key, len(parts), MaxBodyPathDepth)
-		} else if f.Name == BodyFormField {
-			// The edge reads brackets and index groups itself, so these paths can never match.
-			for i, part := range parts {
-				if strings.ContainsAny(part, "[]") {
-					c.add(path, "%q has a bracket; write nested form fields as a dotted path such as user.role", part)
-					break
-				}
-				if i > 0 && strings.Trim(part, "0123456789") == "" {
-					c.add(path, "%q names an array index; form arrays match by their name, such as items", part)
-					break
-				}
+		if msg := BodyPathProblem(f.Name, key); msg != "" {
+			c.add(path, "%s", msg)
+		}
+	}
+}
+
+// BodyPathProblem says why key can't name a value in field, BodyJSONField or
+// BodyFormField, or "" when it can. Rate-limit keys use it too, so a condition
+// and a key take the same paths.
+func BodyPathProblem(field, key string) string {
+	parts := strings.Split(key, ".")
+	if slices.Contains(parts, "") {
+		return fmt.Sprintf("%q has an empty part; write a dotted path such as user.role", key)
+	}
+	if len(parts) > MaxBodyPathDepth {
+		return fmt.Sprintf("%q has %d parts; at most %d are allowed", key, len(parts), MaxBodyPathDepth)
+	}
+	if field == BodyFormField {
+		// The edge reads brackets and index groups itself, so these paths can never match.
+		for i, part := range parts {
+			if strings.ContainsAny(part, "[]") {
+				return fmt.Sprintf("%q has a bracket; write nested form fields as a dotted path such as user.role", part)
+			}
+			if i > 0 && strings.Trim(part, "0123456789") == "" {
+				return fmt.Sprintf("%q names an array index; form arrays match by their name, such as items", part)
 			}
 		}
 	}
+	return ""
 }
 
 func (c *checker) value(f FieldDef, op OpDef, v Value, path string) {

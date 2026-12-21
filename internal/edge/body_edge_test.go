@@ -209,6 +209,34 @@ func TestBufferedBodyOutlivesTheReadDeadlineWhileTheUpstreamIsSlow(t *testing.T)
 	}
 }
 
+// A body read whole whose values the budget can't hold beside it reports oversize,
+// yet the edge still holds all of it, so a slow upstream gets it all too.
+func TestBodyReadWholeButOverTheBudgetOutlivesTheReadDeadlineWhileTheUpstreamIsSlow(t *testing.T) {
+	h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "1"})
+	const payload = `{"role":"other"}`
+	// Exactly the buffer: the body and the byte that lets the read see EOF, so
+	// the recorded value does not fit.
+	h.srv.edge.bodies.max = int64(len(payload)) + 1
+	h.load(envelope(bodyConfig(jsonOnlyRule))) // body_read_timeout is 1s, the minimum
+	got := make(chan string, 1)
+	h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(1500 * time.Millisecond)
+		b, _ := io.ReadAll(r.Body)
+		got <- string(b)
+		_, _ = io.WriteString(w, "upstream ok")
+	}
+	resp := h.do("POST", "/login", strings.NewReader(payload), "Content-Type", "application/json", "Expect", "100-continue")
+	if body := readBody(t, resp); resp.StatusCode != 200 || body != "upstream ok" {
+		t.Fatalf("status %d body %q, want the upstream's answer", resp.StatusCode, body)
+	}
+	if b := <-got; b != payload {
+		t.Fatalf("upstream body %q, want %q", b, payload)
+	}
+	if state := h.accessLines(1)[0]["edge.body_state"]; state != "oversize" {
+		t.Fatalf("body state %v, want oversize", state)
+	}
+}
+
 // The edge holds only so many bytes of buffered bodies at once. A body that finds
 // the budget full is not read: rules see it as oversize, and without a rule that
 // refuses it, it is streamed to the upstream as before.
@@ -672,6 +700,326 @@ func TestBodyBudgetStaysChargedWhenTheUpstreamAnswersBeforeReadingTheBody(t *tes
 	if held := h.srv.edge.bodies.held.Load(); held < int64(len(payload)) {
 		t.Fatalf("%d bytes held while the unread body is still referenced, want at least %d", held, len(payload))
 	}
+	unblock()
+	if got := readBody(t, resp); got != "chunk" {
+		t.Fatalf("body %q", got)
+	}
+	waitHeld(t, h, func(n int64) bool { return n == 0 }, "budget not returned after the response")
+}
+
+const (
+	// decodedQueryRule blocks a SQL injection token anywhere in the query, in any
+	// argument name or value, however the client percent-encoded or cased it once.
+	decodedQueryRule = `http.request.uri.query.decoded wildcard "*pg_sleep*"`
+	// decodedBodyRule blocks the same token anywhere in a login body, or a body the
+	// edge cannot read as the upstream would.
+	decodedBodyRule = `http.request.uri.path eq "/login" and (http.request.body.decoded wildcard "*pg_sleep*" or http.request.body.state in {"oversize" "unparsed"})`
+)
+
+// The decoded query is judged as the upstream's parser reads it: an encoded or
+// upper-case token in an argument no rule names is seen, and a pair the upstream
+// never reads, or a token it never decodes, is not.
+func TestDecodedQueryRuleBlocksWhatTheUpstreamWouldRead(t *testing.T) {
+	cases := []struct {
+		name, target string
+		status       int
+		upstream     string // the query the upstream receives
+	}{
+		{"encoded upper-case token in an argument no rule names", "/search?sort=1%20AND%20PG%5FSLEEP%285%29", 403, ""},
+		{"token in an argument name", "/search?q=1&pg%5Fsleep%285%29=1", 403, ""},
+		{"token after a plus-encoded space", "/search?q=1+or+pg_sleep(5)", 403, ""},
+		{"double-encoded token the upstream decodes once", "/search?q=%2570g_sleep%285%29", 200, "q=%2570g_sleep%285%29"},
+		{"token in a pair with a semicolon", "/search?q=pg_sleep(5);x=1", 200, ""},
+		{"token in a pair with a malformed escape", "/search?q=pg_sleep(5)%zz", 200, ""},
+		{"token in a query over the pair limit", "/search?q=pg_sleep(5)" + strings.Repeat("&a=1", 10000), 200, ""},
+		{"query without the token", "/search?q=shoes&page=2", 200, "q=shoes&page=2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.load(envelope(bodyConfig(decodedQueryRule)))
+			resp := h.do("GET", tc.target, nil)
+			if tc.status == 403 {
+				edgeError(t, resp, 403, "forbidden")
+				if h.lastApp != nil {
+					t.Fatal("a blocked query reached the upstream")
+				}
+				return
+			}
+			if got := readBody(t, resp); resp.StatusCode != tc.status || got != "upstream ok" {
+				t.Fatalf("status %d body %q, want %d from the upstream", resp.StatusCode, got, tc.status)
+			}
+			h.mu.Lock()
+			got := h.lastApp.URL.RawQuery
+			h.mu.Unlock()
+			if got != tc.upstream {
+				t.Fatalf("upstream query %q, want %q", got, tc.upstream)
+			}
+		})
+	}
+}
+
+// GODEBUG changes how many pairs the proxy forwards. A rule sees a token exactly
+// when the upstream would get it.
+func TestDecodedQueryFollowsGosPairLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, limit string
+		extra       int // pairs after the token
+		status      int
+	}{
+		{"no limit forwards every pair, so the token is blocked", "0", 10000, 403},
+		{"raised limit forwards every pair, so the token is blocked", "20000", 10000, 403},
+		{"lowered limit forwards no pair, so nothing is blocked", "3", 2, 200},
+		{"query within a lowered limit is blocked", "3", 1, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GODEBUG", "urlmaxqueryparams="+tc.limit)
+			h := newHarness(t, nil)
+			h.load(envelope(bodyConfig(decodedQueryRule)))
+			resp := h.do("GET", "/search?q=pg%5Fsleep(5)"+strings.Repeat("&a=1", tc.extra), nil)
+			if tc.status == 403 {
+				edgeError(t, resp, 403, "forbidden")
+				return
+			}
+			if got := readBody(t, resp); resp.StatusCode != tc.status || got != "upstream ok" {
+				t.Fatalf("status %d body %q, want %d from the upstream", resp.StatusCode, got, tc.status)
+			}
+			if got := h.lastApp.URL.RawQuery; got != "" {
+				t.Fatalf("upstream query %q, want none", got)
+			}
+		})
+	}
+}
+
+// The decoded body holds every JSON key and value, unescaped, and every form
+// pair, decoded, so a token anywhere in either is seen. A body the edge does not
+// parse has no decoded text, so only the state term decides it.
+func TestDecodedBodyRuleBlocksWhatTheUpstreamWouldRead(t *testing.T) {
+	const jsonType, formType = "application/json", "application/x-www-form-urlencoded"
+	cases := []struct {
+		name, body, contentType string
+		status                  int
+		state                   string // so a token case can't pass on the state term
+	}{
+		{"JSON escape in a value", `{"q":"\u0070g_sleep(5)"}`, jsonType, 403, "ok"},
+		{"JSON escape in a nested key", `{"a":{"\u0070g_sleep":true}}`, jsonType, 403, "ok"},
+		{"token in an array value", `{"ids":[1,"PG_SLEEP(5)"]}`, jsonType, 403, "ok"},
+		{"encoded form value", `q=1+AND+pg%5Fsleep%285%29`, formType, 403, "ok"},
+		{"form name", `pg_sleep=1`, formType, 403, "ok"},
+		{"JSON without the token", `{"q":"shoes"}`, jsonType, 200, "ok"},
+		{"form without the token", `q=shoes`, formType, 200, "ok"},
+		{"multipart body is unparsed and refused", "--b\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\npg_sleep(5)\r\n--b--\r\n", "multipart/form-data; boundary=b", 403, "unparsed"},
+		{"utf-16 form is not a state the rule refuses", `q=pg_sleep(5)`, formType + "; charset=utf-16", 200, "unsupported_charset"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "1"})
+			h.load(envelope(bodyConfig(decodedBodyRule)))
+			resp := h.do("POST", "/login", strings.NewReader(tc.body), "Content-Type", tc.contentType)
+			if tc.status == 403 {
+				edgeError(t, resp, 403, "forbidden")
+				if h.lastApp != nil {
+					t.Fatal("a blocked body reached the upstream")
+				}
+			} else if got := readBody(t, resp); resp.StatusCode != tc.status || got != "upstream ok" {
+				t.Fatalf("status %d body %q, want %d from the upstream", resp.StatusCode, got, tc.status)
+			}
+			line := h.accessLines(1)[0]
+			if line["edge.body_state"] != tc.state {
+				t.Fatalf("body state %v, want %s", line["edge.body_state"], tc.state)
+			}
+			if fields := fmt.Sprint(line["edge.body_fields"]); !strings.Contains(fields, "http.request.body.decoded") {
+				t.Fatalf("body fields %s, want the decoded body", fields)
+			}
+		})
+	}
+}
+
+// A request header rule on the decoded query sees a token the client encoded, and
+// the upstream gets the header it sets.
+func TestDecodedQueryHeaderRuleSetsTheForwardedHeader(t *testing.T) {
+	h := newHarness(t, nil)
+	c := testConfig(1)
+	c.RequestHeaderRules = []snapshot.HeaderRule{marker("sqli", decodedQueryRule, "X-Sqli-Suspect", "1")}
+	h.load(envelope(c))
+	for target, want := range map[string]string{"/search?q=pg%5Fsleep": "1", "/search?q=shoes": ""} {
+		h.do("GET", target, nil).Body.Close()
+		h.mu.Lock()
+		got := h.lastApp.Header.Get("X-Sqli-Suspect")
+		h.mu.Unlock()
+		if got != want {
+			t.Errorf("X-Sqli-Suspect for %s = %q, want %q", target, got, want)
+		}
+	}
+}
+
+// A request no decoded body condition is reached for is streamed as before: its
+// body is not read, and its access line says nothing about one.
+func TestBodyIsNotReadWhenNoRuleReachesADecodedBodyCondition(t *testing.T) {
+	h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "1"})
+	h.load(envelope(bodyConfig(decodedBodyRule)))
+	got := h.recordBody()
+	resp := h.do("POST", "/other", io.NopCloser(strings.NewReader("q=pg_sleep(5)")), "Content-Type", "application/x-www-form-urlencoded")
+	if body := readBody(t, resp); resp.StatusCode != 200 || body != "upstream ok" {
+		t.Fatalf("status %d body %q", resp.StatusCode, body)
+	}
+	if up := <-got; string(up.data) != "q=pg_sleep(5)" {
+		t.Fatalf("upstream body %q", up.data)
+	}
+	if _, ok := h.accessLines(1)[0]["edge.body_state"]; ok {
+		t.Fatal("access line names a body state for a body no rule read")
+	}
+}
+
+// A config test of either decoded field gives the result live traffic gets.
+func TestSimulateDecodedFieldsAgreeWithTheEdge(t *testing.T) {
+	for _, tc := range []struct {
+		name, rule, method, target, body, contentType string
+		blocked                                       bool
+	}{
+		{"encoded token in the query", decodedQueryRule, "GET", "/search?sort=1%20AND%20PG%5FSLEEP%285%29", "", "", true},
+		{"double-encoded token in the query", decodedQueryRule, "GET", "/search?q=%2570g_sleep%285%29", "", "", false},
+		{"token in a query pair with a semicolon", decodedQueryRule, "GET", "/search?q=pg_sleep(5);x=1", "", "", false},
+		{"JSON escape in the body", decodedBodyRule, "POST", "/login", `{"q":"\u0070g_sleep(5)"}`, "application/json", true},
+		{"encoded form body token", decodedBodyRule, "POST", "/login", `q=pg%5Fsleep(5)`, "application/x-www-form-urlencoded", true},
+		{"body without the token", decodedBodyRule, "POST", "/login", `{"q":"shoes"}`, "application/json", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var headers map[string][]string
+			var hdr []string
+			var rd io.Reader
+			if tc.body != "" {
+				headers = map[string][]string{"Content-Type": {tc.contentType}}
+				hdr = []string{"Content-Type", tc.contentType}
+				rd = strings.NewReader(tc.body)
+			}
+			res, err := Simulate(compiled(t, bodyConfig(tc.rule)), SimRequest{Method: tc.method, Host: "api.example.com", Target: tc.target, IP: "198.51.100.7", Body: tc.body, Headers: headers})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "1"})
+			h.load(envelope(bodyConfig(tc.rule)))
+			resp := h.do(tc.method, tc.target, rd, hdr...)
+			resp.Body.Close()
+			if simBlocked, edgeBlocked := res.Rejected == "blocked", resp.StatusCode == 403; simBlocked != tc.blocked || edgeBlocked != tc.blocked {
+				t.Fatalf("simulation rejected %q, edge status %d, want blocked = %v in both", res.Rejected, resp.StatusCode, tc.blocked)
+			}
+			// The body rule's state term must not be what decided it.
+			if state := h.accessLines(1)[0]["edge.body_state"]; tc.body != "" && state != "ok" {
+				t.Fatalf("edge body state %v, want ok", state)
+			}
+		})
+	}
+}
+
+// Nothing reads the decoded body text once the request is forwarded, so its room
+// is returned before then: while the response streams only the value a rule
+// recorded stays counted. Invalid UTF-8 decodes to 3-byte U+FFFD, so that value
+// is 3 times its bytes.
+func TestBodyBudgetReturnsTheDecodedTextRoomBeforeForwarding(t *testing.T) {
+	const big = 100 << 10
+	for _, tc := range []struct {
+		name, fill string
+		times      int64
+	}{
+		{"ASCII value", "y", 1},
+		{"invalid UTF-8 value", "\xff", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.load(envelope(bodyLimitConfig(`http.request.uri.path eq "/upload" and (http.request.body.decoded wildcard "*pg_sleep*" or http.request.body.json["note"] in {"x"} or http.request.body.state ne "ok")`)))
+			release := make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(unblock)
+			h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				_, _ = io.WriteString(w, "chunk")
+				w.(http.Flusher).Flush()
+				<-release
+			}
+			payload := `{"note":"` + strings.Repeat(tc.fill, big) + `"}`
+			resp := h.do("POST", "/upload", strings.NewReader(payload), "Content-Type", "application/json")
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 {
+				t.Fatalf("status %d", resp.StatusCode)
+			}
+			kept := tc.times * big
+			waitHeld(t, h, func(n int64) bool { return n == kept }, "held other than the note value after the upstream read the body")
+			unblock()
+			if got := readBody(t, resp); got != "chunk" {
+				t.Fatalf("body %q", got)
+			}
+			waitHeld(t, h, func(n int64) bool { return n == 0 }, "budget not returned after the response")
+		})
+	}
+}
+
+// A budget that holds the buffered body but not the room its decoded text and a
+// wildcard's copy of it can need reports oversize with no values, as when it fills mid-read, so a state
+// guard can refuse the body and a rule on the text alone lets it through whole.
+func TestBodyBudgetTooSmallForTheDecodedTextReportsOversize(t *testing.T) {
+	payload := `{"q":"pg_sleep(5)"}`
+	size := int64(len(payload))
+	for _, tc := range []struct {
+		name, rule string
+		room       int64 // budget left once the body is read
+		status     int
+	}{
+		{"a state guard refuses it", decodedBodyRule, 0, 403},
+		{"a rule on the decoded text alone sees no text", `http.request.uri.path eq "/login" and http.request.body.decoded wildcard "*pg_sleep*"`, 0, 200},
+		{"room for the text but not for a copy of it is too small", decodedBodyRule, size, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "1"})
+			// The buffer is the body and the byte that lets the read see EOF.
+			h.srv.edge.bodies.max = size + 1 + tc.room
+			h.load(envelope(bodyConfig(tc.rule)))
+			got := h.recordBody()
+			resp := h.do("POST", "/login", strings.NewReader(payload), "Content-Type", "application/json")
+			if tc.status == 403 {
+				edgeError(t, resp, 403, "forbidden")
+				if h.lastApp != nil {
+					t.Fatal("a refused body reached the upstream")
+				}
+			} else {
+				if body := readBody(t, resp); resp.StatusCode != 200 || body != "upstream ok" {
+					t.Fatalf("status %d body %q, want the upstream's answer", resp.StatusCode, body)
+				}
+				if up := <-got; string(up.data) != payload {
+					t.Fatalf("upstream got %d bytes, want the %d sent", len(up.data), len(payload))
+				}
+			}
+			if state := h.accessLines(1)[0]["edge.body_state"]; state != "oversize" {
+				t.Fatalf("body state %v, want oversize", state)
+			}
+			waitHeld(t, h, func(n int64) bool { return n == 0 }, "budget not returned after the response")
+		})
+	}
+}
+
+// The room for the decoded text is returned before forwarding when no rule built
+// the text either: a policy whose decoded body rule is on another route holds only the
+// values the request's own body rule reads while the response streams.
+func TestBodyBudgetHoldsNoDecodedTextForARequestNoDecodedRuleReads(t *testing.T) {
+	const big = 100 << 10
+	h := newHarness(t, nil)
+	c := bodyLimitConfig(`http.request.uri.path eq "/upload" and http.request.body.json["note"] in {"x"}`)
+	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "sqli", Expression: mustParse(`http.request.uri.path eq "/search" and (http.request.body.decoded wildcard "*pg_sleep*" or http.request.body.state ne "ok")`), Settings: snapshot.Settings{Block: new("block")}})
+	h.load(envelope(c))
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, "chunk")
+		w.(http.Flusher).Flush()
+		<-release
+	}
+	resp := h.do("POST", "/upload", strings.NewReader(`{"note":"`+strings.Repeat("y", big)+`"}`), "Content-Type", "application/json")
+	defer resp.Body.Close()
+	waitHeld(t, h, func(n int64) bool { return n == big }, "more than the note value held after the upstream read the body")
 	unblock()
 	if got := readBody(t, resp); got != "chunk" {
 		t.Fatalf("body %q", got)

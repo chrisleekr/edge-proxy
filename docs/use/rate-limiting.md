@@ -27,9 +27,9 @@ This is the rule's **Then** block in the UI; its expression (here `http.request.
 | `algorithm` | `fixed_window`, `sliding_window`, `token_bucket`, `leaky_bucket`, `distinct` |
 | `limit`, `period` | 1 to 1e9 requests per 1s to 24h (whole seconds). For `distinct`, 1 to 1,000 different values |
 | `burst` | `token_bucket` and `leaky_bucket` only, and required for them |
-| `distinct_of` | `distinct` only, and required for it: what to count different values of, `path`, `query:<name>`, `ip`, `asnum` or `ja4`. See [Distinct](#distinct) |
+| `distinct_of` | `distinct` only, and required for it: what to count different values of, `path`, `query:<name>`, `body_json:<path>`, `body_form:<path>`, `ip`, `asnum` or `ja4`. See [Distinct](#distinct) |
 | `count_statuses` | Optional: count upstream responses with these statuses, such as `"404"` or `"4xx"`, instead of requests. See [Counting responses](#counting-responses) |
-| `key` | 1 to 5 parts: `ip`, `jwt_claim:<name>`, `header:<name>`, `cookie:<name>`, `query:<name>`, `host`, `method`, `country`, `asnum`, `ja4`, `locale`, or `constant` alone (one counter for everyone). IPv6 is keyed per /64. `asnum` and `ja4` need a trusted viewer header |
+| `key` | 1 to 5 parts: `ip`, `jwt_claim:<name>`, `header:<name>`, `cookie:<name>`, `query:<name>`, `body_json:<path>`, `body_form:<path>`, `host`, `method`, `country`, `asnum`, `ja4`, `locale`, or `constant` alone (one counter for everyone). See [Count by a body field](#count-by-a-body-field). IPv6 is keyed per /64. `asnum` and `ja4` need a trusted viewer header |
 | `on_missing_key` | `skip` the rule, `fallback_ip`, or `reject` the request |
 | `action` | `block`, or `log` to count what would have been limited without blocking (shadow mode) |
 | `penalty` | Optional, 1s to 24h: once over the limit, stay blocked this long |
@@ -204,7 +204,7 @@ flowchart TD
 
 - **The count is an estimate.** Each value sets one bit of a 1024-bit map, and the count is estimated from the bits still clear (linear counting). Up to 1000 values it stays within 10% of the exact count (about 4% in tests). The map is 158 bytes per subject in Valkey.
 - **A period starts with the subject's first value,** not on the clock.
-- **`distinct_of` values:** `path` is the normalized path; `query:<name>` the decoded first value of that argument; `ip` the client IP (per /64 for IPv6); `asnum` and `ja4` need their viewer source. A request without the value isn't counted by the rule and isn't refused by it.
+- **`distinct_of` values:** `path` is the normalized path; `query:<name>` the decoded first value of that argument; `body_json:<path>` and `body_form:<path>` a [request body field](#count-by-a-body-field); `ip` the client IP (per /64 for IPv6); `asnum` and `ja4` need their viewer source. A request without the value isn't counted by the rule and isn't refused by it.
 - **`fail_mode: local` is refused,** since one map per subject per edge would outgrow the bounded local store. Use `open` or `closed`.
 - **Count by something other than the value.** `"key": ["ip"], "distinct_of": "path"` limits paths per IP; `"key": ["jwt_claim:sub"], "distinct_of": "ip"` limits IPs per account. Changing `distinct_of` starts every subject fresh.
 
@@ -216,7 +216,7 @@ flowchart TD
 | Path 51 or so | 429, `Retry-After` up to the period end | The estimate is over 50 |
 | Path 1 again | 429 | Over the limit, every request is refused until the period ends |
 
-A browser loading pages and their assets sends tens of paths, so start in `log` and set the limit above what Stats shows for real clients.
+A browser loading pages and their assets sends tens of paths, so start in `log` and raise the limit until real clients stop appearing in Stats, which lists only those over the limit.
 
 ### Choosing an algorithm
 
@@ -255,6 +255,64 @@ A rule with `count_statuses` counts the upstream's **answers** instead of reques
 - **Not with `distinct`.** `fail_mode` has no effect, since Valkey isn't used, and a value other than `open` gets a warning. A count rule isn't a site-wide rule, nor the `ip` partner for attacker-controlled keys.
 - **Up to 5 count rules** apply to a request, in their own cap beside the 5 other matching rules. They send no `RateLimit` headers.
 - **Edge-generated answers aren't counted,** only the upstream's.
+
+## Count by a body field
+
+A sign-in sends the username in the request body. `body_json:<path>` and `body_form:<path>` count by such a field, so guesses on one account share one count whatever address they come from. Use `body_json` for a JSON body and `body_form` for an HTML form body (`application/x-www-form-urlencoded`). The path is the one a [condition](../reference/expressions.md#request-body) uses, with dots between levels.
+
+Either kind works alone or with other key parts, up to 5, with every algorithm, and as `distinct_of`. Only `constant` stands alone. One rule can't take parts that one body never holds together: `body_json` with `body_form` (use a rule for each), or a field with one inside it, such as `body_json:user` with `body_json:user.email`.
+
+| `key` | Add | Keeps one count per | Use it to |
+|---|---|---|---|
+| `["body_json:username"]` | | Account | [Stop guesses from everywhere, with a lockout risk](cases/accounts.md#one-account-no-network-number) |
+| `["body_json:username", "ip"]` | | Account and address | [Slow down one address](cases/accounts.md#one-account-from-one-address) |
+| `["body_json:username", "asnum"]` | | Account and network | [Stop changing addresses and keep the owner signed in](cases/accounts.md#one-account-from-many-addresses) |
+| `["body_json:username", "country"]` | | Account and country | Keep the owner apart from attackers in other countries, when your CDN sends the country but not the network |
+| `["jwt_claim:sub", "body_json:recipient"]` | | Signed-in user and recipient | Limit how often one user messages one person |
+| `["body_form:username", "asnum"]` | | Account and network, from an HTML form | [Protect a form sign-in page](cases/accounts.md#a-form-sign-in-page) |
+| `["body_json:user.email", "asnum"]` | | Nested field and network | [Read a field inside another](cases/accounts.md#a-nested-field) |
+| `["body_json:email"]` | `"period": "24h"` | Mailbox, per day | [Limit reset messages](cases/accounts.md#messages-to-one-mailbox-or-phone) |
+| `["body_json:username", "asnum"]` | `"count_statuses": ["401"]` | Account and network, failed sign-ins only | [Leave successful sign-ins alone](cases/accounts.md#count-only-failed-sign-ins) |
+| `["asnum"]` | `"distinct_of": "body_json:username"` | Network, counting different accounts | [Catch a stolen password list](cases/accounts.md#one-network-trying-many-accounts) |
+| `["body_json:username"]` | `"distinct_of": "asnum"` | Account, counting different networks | [Find shared or attacked accounts](cases/accounts.md#one-account-used-from-many-networks) |
+
+[Accounts](cases/accounts.md) compares these against the same attack and shows who gets stopped.
+
+**What a rule needs**
+
+- **A condition, best on the path.** A rule whose expression is `true` is refused, because the edge would hold every request body in memory. Saving can't spot others that match as much: `starts_with(http.request.uri.path, "/")` saves and reads every body, and `http.request.method eq "POST"` reads every POST body. Name the path, such as `http.request.uri.path eq "/login"`.
+- **A partner.** A client can write any username, so the key needs `ip` or a `jwt_claim`, or the policy needs a site-wide rule keyed on `ip`. `asnum` and `country` don't count as a partner.
+- **An access rule that refuses bodies the edge can't read,** as in [Refuse sign-ins the edge can't read](cases/accounts.md#refuse-sign-ins-the-edge-cant-read), unless the rule blocks and counts by the field in `key` with `"on_missing_key": "reject"`. Those bodies have no value, so a client could send one to avoid the count. With a `distinct_of` the client can leave out, such as `query:<name>`, keep the access rule even then: a request without that value skips the rule before `reject` applies. Saving warns when no access rule checks `http.request.body.state`, but not for a blocking rule with `reject` that reads the body only for its `key`.
+- **A small `body_limit` on those paths,** set with an access rule as in the same case. The edge holds each body in memory while it reads it, and copies the field's value to count by it.
+- **Edges that read schema 17.** Admin refuses the publish while a live edge reads an older schema, naming that edge.
+
+While any rule counts by a body field, header rules can't change `Content-Type` or `Content-Encoding`, as for [conditions that read the body](policy.md#header-rules).
+
+### How the value is read
+
+The edge reads JSON as Express's `json()` does and a form as its `urlencoded({extended: true})` does, and counts by the one value it finds, so a client can't get a fresh count by writing the same body another way.
+
+| The body has | Counted as |
+|---|---|
+| `" Ann "`, `"ANN"` and `"ann"` | One value: letter case and spaces around it are ignored |
+| The same JSON field twice | The last one, as `JSON.parse` keeps |
+| A JSON number, such as `100`, `1e2` or `100.0` | One value, by its amount |
+| `true` or `false` | That word |
+| An empty string | A value of its own |
+| `null`, an object or a list, or no such field | Missing |
+| A form name sent twice, or as `username[]` | Missing |
+| A body the edge can't read: another content type, compressed, another character set, malformed or over `body_limit` | Missing |
+
+For a missing value in `key`, `on_missing_key` decides. For one in `distinct_of`, the rule neither counts nor refuses the request, whatever `on_missing_key` says.
+
+The body reaches your app exactly as the client sent it. Valkey holds only a hash of the value, and **Stats** shows at most its first 4 characters.
+
+**Where your app may read it differently**
+
+- **A list your app turns into text.** If your app accepts `{"username": ["ann"]}` as `ann`, the edge sees no single value. With `fallback_ip` such a guess is counted by IP only. Have the app refuse a username that isn't a string, or use `reject`, which answers 400. Don't use `reject` in a rule that also counts by `asnum`: if your CDN stopped sending the network number, every sign-in would get 400. Add a second blocking rule keyed on the account alone with `reject` and a high limit instead.
+- **Express 5's default form parser.** Express 5 reads forms with `extended: false` [unless told otherwise](https://expressjs.com/en/guide/migrating-5.html#expressurlencoded), and then `username[]` is a field of its own: `username=ann&username[]=x` is the plain text `ann` to the app, while the edge sees a list and no single value. Checking the type in the app changes nothing there. Add a second blocking rule keyed on the account alone, `["body_form:username"]`, with `reject` and a high limit: it answers such a form with 400.
+- **An app that keeps the first repeated field, or ignores the case of field names.** The edge counts by the last one, and by the exact field name.
+- **Spellings that mean the same to your app,** such as `ann@example.com` and `ann+1@example.com`, or names with and without accents, are separate counts.
 
 ## Penalty
 
@@ -301,7 +359,7 @@ A rule with `expires_at` stops running at that time, with no second publish. Fro
 
 ## When the key is missing
 
-A key part can be absent: a missing header, cookie or query argument, no verified token for a `jwt_claim`, no country or ASN from the CDN, or no locale. `on_missing_key` decides what happens.
+A key part can be absent: a missing header, cookie or query argument, a [body field](#how-the-value-is-read) that is missing or can't be read, no verified token for a `jwt_claim`, no country or ASN from the CDN, or no locale. `on_missing_key` decides what happens.
 
 **Scenario:** an API rule keyed on `["jwt_claim:sub"]`, `limit: 1000`, `period: 1h`.
 
@@ -369,9 +427,9 @@ Every rule then follows its `fail_mode`.
 
 ## Rules that keep limits honest
 
-- **Attacker-controlled keys need a partner.** A rule whose key includes `header`, `cookie`, `query`, `host`, `method` or `ja4` is rejected unless the key also has `ip` or `jwt_claim`, or a site-wide rule keyed on `ip` exists that counts requests in Valkey (not `distinct`). Otherwise a client could rotate the value to get a fresh counter.
+- **Attacker-controlled keys need a partner.** A rule whose key includes `header`, `cookie`, `query`, `body_json`, `body_form`, `host`, `method` or `ja4` is rejected unless the key also has `ip` or `jwt_claim`, or a site-wide rule keyed on `ip` exists that counts requests in Valkey (not `distinct`). Otherwise a client could rotate the value to get a fresh counter.
 - **JWT claims count only after the token verified.**
-- **Repeated values use the first one,** so a client can't pick a bucket by reordering duplicate headers or arguments.
+- **Repeated headers, cookies and query arguments use the first value,** so a client can't get a fresh count by adding another after it. Body fields follow [their own rule](#how-the-value-is-read).
 
 ## Response headers
 

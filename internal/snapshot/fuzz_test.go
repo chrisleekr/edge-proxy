@@ -139,6 +139,22 @@ func FuzzDecodeAndCompile(f *testing.F) {
 		f.Fatalf("hosts seed doesn't compile: %v", expr.Issues(errs))
 	}
 	f.Add(hb)
+	// A rule keyed on body fields and one counting different values of one.
+	withBodyKeys := validEnvelope()
+	withRateRules(withBodyKeys.Active, signInRule("body_json:user.email", "body_json:username", "asnum"), distinctRule("body_form:username", "asnum"))
+	withBodyKeys.Active.RateLimitRules[2].ID = "distinct"
+	kb, err := json.Marshal(withBodyKeys)
+	if err != nil {
+		f.Fatal(err)
+	}
+	ke, err := Decode(bytes.NewReader(kb))
+	if err != nil {
+		f.Fatalf("body keys seed doesn't decode: %v", err)
+	}
+	if _, errs := CompileEnvelope(ke, testDeployment); errs != nil {
+		f.Fatalf("body keys seed doesn't compile: %v", expr.Issues(errs))
+	}
+	f.Add(kb)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		e, err := Decode(bytes.NewReader(data))
 		if err != nil {

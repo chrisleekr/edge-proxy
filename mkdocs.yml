@@ -79,6 +79,7 @@ nav:
           - use/cases/index.md
           - Access: use/cases/access.md
           - Rate limits: use/cases/rate-limits.md
+          - Accounts: use/cases/accounts.md
           - Browsers: use/cases/browsers.md
           - Headers: use/cases/headers.md
       - Rules: use/policy.md

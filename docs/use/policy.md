@@ -76,6 +76,7 @@ A rule with `"block": "block"` may also set `"ban": "24h"`, a whole number of se
 - **A ban follows its rule.** It applies only while the client's version still has a rule with that ID that sets `ban`. Removing the rule or its `ban`, a revert, or a [canary](publishing.md#canary) the client is not in sets the ban aside at once; if a rule with that ID that sets `ban` returns before the ban ends, it applies again. **Lift ban** on the [IP lists](ip-lists.md) page ends it.
 - **Trusted clients and the kill switch.** A client on the [allowlist](#trusted-clients) is never banned or refused as banned, and `kill_switch.block` stops refusals as banned.
 - **A late request never replaces a newer ban.** A request that arrived before the edge recorded the current ban does not replace it, so a slow request cannot shorten or swap a ban.
+- **Another site can set off a ban on content.** Any web page can make a visitor's browser send a request with the path, query or form body it chooses, so a rule that bans on request content can ban that visitor and everyone behind their shared address. Ban on content only where that cost is acceptable.
 - **`log` never bans.** Start with `"block": "log"` to see who the rule matches, then switch to `block` and add `ban`.
 - **Later rules win.** If a later matching rule sets `block` without `ban`, it overrides the trap for that request and no ban is recorded. A banned client whose request also matches a blocking rule is refused as `blocked`, and the ban is renewed when that rule sets `ban`. A renewal is reported to admin at most once a minute.
 - **About 100,000 bans per edge.** The table is 64 shards of 1,563 bans each, and a new ban is refused when its own shard is full even if others have room, so drops can start well below 100,000. When a shard is full a new ban is not stored and the client is not banned (fail open); each drop counts in `edge_ban_dropped_total`.
@@ -227,7 +228,7 @@ A `request_headers` rule changes the headers the upstream receives when its expr
 
 `copy` and `rename` read the headers as forwarded, after the filter and earlier ops. **When the source header is missing, the target is removed**, so a client can't supply its own value for the target by leaving the source out. Validation warns when a forward filter can drop the source.
 
-While any rule reads a [body field](../reference/expressions.md#request-body), validation refuses a `set`, `append`, `copy` or `rename` whose target is `Content-Type` or `Content-Encoding`, a `remove` or `rename` away from either, and a forward filter (global or a `forward` op) that drops either, because the upstream would parse a different body than the rules read.
+While any rule reads a [body field](../reference/expressions.md#request-body) or [counts by one](rate-limiting.md#count-by-a-body-field), validation refuses a `set`, `append`, `copy` or `rename` whose target is `Content-Type` or `Content-Encoding`, a `remove` or `rename` away from either, and a forward filter (global or a `forward` op) that drops either, because the upstream would parse a different body than the rules read.
 
 A `value` is at most 4096 bytes with no control characters, and can hold placeholders:
 
@@ -314,7 +315,7 @@ A test states the trusted values directly, because trust depends on the deployme
 | `verified_bot` | `true` to put `ip` in the verified crawler ranges |
 | `jwt_claims` | Claim name to one value, standing in for a verified token |
 | `ip_lists` | Names of the [IP lists](ip-lists.md) that hold `ip`, standing in for the lists edges get from admin |
-| `body` | The request body as text, read as the edge reads it when a rule reads a [body field](../reference/expressions.md#request-body). Set `content-type` (and `content-encoding`, if any) in `headers`. A test reads the body with its length known and the edge's body budget never full, so it can't show the `oversize` state a busy edge reports |
+| `body` | The request body as text, read as the edge reads it when a rule reads or counts by a [body field](../reference/expressions.md#request-body). Set `content-type` (and `content-encoding`, if any) in `headers`. A test reads the body with its length known and the edge's body budget never full, so it can't show the `oversize` state a busy edge reports |
 
 `expect` checks only what it lists:
 

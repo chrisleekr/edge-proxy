@@ -5,6 +5,8 @@ export const valueExample: Record<string, string> = {
   'http.request.uri': '/v1/orders?page=2',
   'http.request.uri.path': '/v1/orders',
   'http.request.uri.query': 'page=2',
+  'http.request.uri.query.decoded': 'pg_sleep',
+  'http.request.body.decoded': 'pg_sleep',
   'http.host': 'api.example.com',
   'http.request.method': 'POST',
   'http.cookie': 'session=abc',

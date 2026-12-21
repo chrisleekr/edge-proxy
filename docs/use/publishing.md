@@ -106,7 +106,7 @@ Rollback signals are ones only a config change causes. Signals an attack can als
     - **An edited block rule** is judged against the larger of its logged share and its blocked share in the active version, times `max_vs_shadow`.
     - **With neither a log run nor blocks in the active version**, `max_ratio` (5%) applies, which is why the [bot recipes](bots.md) log first.
     - **Rate limits:** clients hammering one rule (each holding at least 5% of its limited requests) are left out of the counts, so a single attacker can't trip it.
-    - **A rate-limit key with no per-client part** (no `ip`, `jwt_claim`, `header`, `cookie` or `query`, such as `ja4` or `constant`) is judged on its raw limited count, since its one bucket holds many clients.
+    - **A rate-limit key with no per-client part** (no `ip`, `jwt_claim`, `header`, `cookie`, `query`, `body_json` or `body_form`, such as `ja4` or `constant`) is judged on its raw limited count, since its one bucket holds many clients.
     - **Access rules** count every block, since stats keep no per-client config counts, so log a new block rule first.
 
 A rollback publishes the previous version again as a new version. By default it happens at most once per publish (`max_auto_rollbacks_per_publish`), and never for a revert or a rollback, which only alert. Every decision is stored on the version; alerts, rollbacks and canary aborts are also written to the audit log, and admin logs `guard tripped`.

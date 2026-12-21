@@ -43,6 +43,8 @@ not starts_with(http.request.uri.path, $public-paths)
 | Cookie values | `http.request.cookies` | `in` and the pattern operators |
 | Query values | `http.request.uri.args` | `in` and the pattern operators |
 | JSON Web Token (JWT) claim values | `http.request.jwt.claims` | `in` and the pattern operators |
+| Decoded query | `http.request.uri.query.decoded` | `in` and the pattern operators |
+| Decoded body | `http.request.body.decoded` | `in` and the pattern operators |
 | Countries | `ip.src.country` | `in`, `not_in` |
 | Continents | `ip.src.continent` | `in`, `not_in` |
 | Autonomous System (AS) numbers | `ip.src.asnum` | `in`, `not_in` |

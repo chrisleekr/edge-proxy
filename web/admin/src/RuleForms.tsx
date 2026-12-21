@@ -24,6 +24,8 @@ export const say: Record<string, string> = {
   header: 'Request header',
   cookie: 'Cookie',
   query: 'Query argument',
+  body_json: 'Body JSON field',
+  body_form: 'Body form field',
   host: 'Hostname',
   method: 'Request method',
   country: 'Country',
@@ -67,7 +69,14 @@ export const kindWhen: Record<string, string> = {
   overloaded: 'The edge already has as many requests or streams in flight as the deployment allows.',
   gateway_timeout: 'The upstream did not answer within the upstream timeout.',
 };
-const named: Record<string, string> = { header: 'such as x-api-key', cookie: 'such as session', query: 'such as user_id', jwt_claim: 'such as sub' };
+const named: Record<string, string> = {
+  header: 'such as x-api-key',
+  cookie: 'such as session',
+  query: 'such as user_id',
+  body_json: 'such as username or user.email',
+  body_form: 'such as username or user.email',
+  jwt_claim: 'such as sub',
+};
 
 // Errors shows the server's problems for one field, next to it.
 // name starts each message when one place shows several fields' issues.
@@ -318,8 +327,8 @@ function RateLimitForm({ value: v, onChange, choices, at }: { value: JsonObject;
         <span className="flex items-center gap-1.5">
           <span className="font-medium text-heading">Count separately for each</span>
           <Info label="Count separately for each">
-            What makes one client different from another. A header, cookie or query value is chosen by the client, who could change it to dodge the limit, so it
-            needs Client IP or a JWT claim with it. IPv6 addresses are counted per /64.
+            What makes one client different from another. A header, cookie, query or body value is chosen by the client, who could change it to dodge the limit,
+            so it needs Client IP or a JWT claim with it, or a site-wide rule that counts by Client IP. IPv6 addresses are counted per /64.
           </Info>
         </span>
         {key.map((part, i) => {
@@ -349,7 +358,8 @@ function RateLimitForm({ value: v, onChange, choices, at }: { value: JsonObject;
           </div>
         )}
         <span className="text-body">
-          Each different value gets its own count. Client IP is the usual choice; a header, cookie or query argument needs Client IP or a JWT claim with it.
+          Each different value gets its own count. Client IP is the usual choice; a header, cookie, query argument or body field needs Client IP or a JWT claim with it, or a
+          site-wide rule that counts by Client IP.
         </span>
         <Errors issues={at('key').filter((i) => i.path === 'key')} />
       </div>
@@ -357,7 +367,7 @@ function RateLimitForm({ value: v, onChange, choices, at }: { value: JsonObject;
       {(key.some((p) => p !== 'ip' && p !== 'constant') || at('on_missing_key').length > 0) && (
         <Labeled
           label="When a part is missing from the request"
-          info="Such as a header the client did not send. Skip lets the request through unchecked by this rule. Count by client IP keeps it limited. Reject answers 400."
+          info="Such as a header the client did not send, or a body the edge could not read. Skip lets the request through unchecked by this rule. Count by client IP keeps it limited. Reject answers 400."
           issues={at('on_missing_key')}>
           <Choice value={v.on_missing_key as string | undefined} options={choices.on_missing_keys} onChange={(x) => set('on_missing_key', x)} />
         </Labeled>
@@ -397,7 +407,7 @@ function RateLimitForm({ value: v, onChange, choices, at }: { value: JsonObject;
   );
 }
 
-// DistinctOf picks what a distinct rule counts; query takes an argument name.
+// DistinctOf picks what a distinct rule counts; some kinds take a name.
 function DistinctOf({ value, kinds, onChange, issues }: { value: Json; kinds: string[]; onChange: (v: string | undefined) => void; issues: Issue[] }) {
   const v = typeof value === 'string' ? value : '';
   const i = v.indexOf(':');
@@ -405,8 +415,8 @@ function DistinctOf({ value, kinds, onChange, issues }: { value: Json; kinds: st
   return (
     <Labeled label="Count different" hint="Each different value counts once per period." issues={issues}>
       <span className="flex flex-wrap items-center gap-2">
-        <Choice value={kind} options={kinds} onChange={(k) => onChange(k === 'query' ? `query:${name}` : k)} />
-        {kind === 'query' && <input aria-label="Query argument name" placeholder="such as id" value={name} onChange={(e) => onChange(`query:${e.target.value}`)} />}
+        <Choice value={kind} options={kinds} onChange={(k) => onChange(k && k in named ? `${k}:${name}` : k)} />
+        {kind && kind in named && <input aria-label={`${say[kind]} name`} placeholder={named[kind]} value={name} onChange={(e) => onChange(`${kind}:${e.target.value}`)} />}
       </span>
     </Labeled>
   );

@@ -13,6 +13,8 @@ func TestSharedKey(t *testing.T) {
 		{"header is per client", []string{"header:x-api-key"}, false},
 		{"cookie is per client", []string{"cookie:sid"}, false},
 		{"query is per client", []string{"query:user"}, false},
+		{"body JSON field is per client", []string{"body_json:username"}, false},
+		{"body form field is per client", []string{"body_form:username", "asnum"}, false},
 		{"ja4 is a population", []string{"ja4"}, true},
 		{"constant is a population", []string{"constant"}, true},
 		{"host is a population", []string{"host"}, true},

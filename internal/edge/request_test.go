@@ -3,6 +3,7 @@ package edge
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -175,7 +176,7 @@ func TestFieldsCoverTheSchema(t *testing.T) {
 	c := client{ip: netip.MustParseAddr("198.51.100.1"), country: "AU", continent: "OC", version: "2.0", asn: 64500, hasASN: true, ssl: true, certVerified: true,
 		ja4: chromeJA4, ja3: chromeJA3}
 	f := newFields(r, &c, "/v1/admin")
-	f.st = &reqState{ver: &version{c: &snapshot.Compiled{Config: &snapshot.Config{Global: testConfig(1).Global}, BodyJSON: []string{"role"}, BodyForm: []string{"role"}}}}
+	f.st = &reqState{ver: &version{c: &snapshot.Compiled{Config: &snapshot.Config{Global: testConfig(1).Global}, BodyJSON: []string{"role"}, BodyForm: []string{"role"}, BodyDecoded: true}}}
 	bots := expr.NewIPSet([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")})
 	f.bots = &bots
 	ipLists, err := expr.NewIPLists([]string{"aws"}, [][]netip.Prefix{{netip.MustParsePrefix("198.51.100.0/24")}})
@@ -191,19 +192,22 @@ func TestFieldsCoverTheSchema(t *testing.T) {
 		"http.request.uri":       "/v1/%61dmin?a=1&a=2&b=%zz&c=3",
 		"http.request.uri.path":  "/v1/admin",
 		"http.request.uri.query": "a=1&a=2&b=%zz&c=3",
-		"http.host":              "api.example.com",
-		"http.request.method":    "POST",
-		"http.cookie":            "sid=s1; theme=dark; sid=s2",
-		"http.referer":           "https://ref.example.com/",
-		"http.user_agent":        "curl/8",
-		"http.x_forwarded_for":   "1.1.1.1, 2.2.2.2",
-		"ip.src.country":         "AU",
-		"ip.src.continent":       "OC",
-		"http.request.version":   "2.0",
-		"tls.client.ja4":         chromeJA4,
-		"tls.client.ja3":         chromeJA3,
-		"edge.locale":            "ko",
-		expr.BodyStateField:      "ok",
+		// The malformed pair is left out, as the upstream's parser drops it.
+		expr.QueryDecodedField: "a=1&a=2&c=3",
+		expr.BodyDecodedField:  "role\nadmin",
+		"http.host":            "api.example.com",
+		"http.request.method":  "POST",
+		"http.cookie":          "sid=s1; theme=dark; sid=s2",
+		"http.referer":         "https://ref.example.com/",
+		"http.user_agent":      "curl/8",
+		"http.x_forwarded_for": "1.1.1.1, 2.2.2.2",
+		"ip.src.country":       "AU",
+		"ip.src.continent":     "OC",
+		"http.request.version": "2.0",
+		"tls.client.ja4":       chromeJA4,
+		"tls.client.ja3":       chromeJA3,
+		"edge.locale":          "ko",
+		expr.BodyStateField:    "ok",
 	}
 	lists := map[string]struct {
 		key  string
@@ -270,6 +274,138 @@ func TestFieldsCoverTheSchema(t *testing.T) {
 	}
 	if g.host != "2001:db8::1" || g.String("http.request.full_uri") != "http://[2001:db8::1]/" || g.Bool("ssl") || g.Bool("client_cert.verified") || g.Bool("client.verified_bot") || g.List("client.ip_lists", "") != nil {
 		t.Errorf("plain request fields wrong: host %q", g.host)
+	}
+}
+
+// The decoded query is what the upstream's url.ParseQuery keeps, each name and
+// value decoded once, so an encoding can't hide a token from a rule.
+func TestDecodedQueryIsWhatTheUpstreamParses(t *testing.T) {
+	cases := []struct{ name, query, want string }{
+		{"a query that needs no decoding is unchanged", "a=1&b=2", "a=1&b=2"},
+		{"no query", "", ""},
+		{"a bare name has an empty value", "a&b=2", "a=&b=2"},
+		{"plus is a space", "q=union+select", "q=union select"},
+		{"a percent escape is decoded", "sort=1%20AND%20PG_SLEEP%285%29", "sort=1 AND PG_SLEEP(5)"},
+		{"an encoded name is decoded", "pg%5Fsleep=1", "pg_sleep=1"},
+		// Clients write escapes in either case and the upstream reads both.
+		{"a lowercase escape is decoded", "q=pg%5fsleep", "q=pg_sleep"},
+		{"a double escape is decoded once", "q=%2570g_sleep", "q=%70g_sleep"},
+		{"a pair with a semicolon is left out", "a=1;b=2&c=3", "c=3"},
+		{"a pair with a malformed escape is left out", "a=%zz&c=3", "c=3"},
+		{"an empty pair is left out", "a=1&&b=2", "a=1&b=2"},
+		{"leading and trailing ampersands are left out", "&a=1&", "a=1"},
+		{"repeated names keep request order", "b=2&a=1&b=3", "b=2&a=1&b=3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := "/"
+			if tc.query != "" {
+				target += "?" + tc.query
+			}
+			f := newFields(rawTarget(t, target), &client{}, "/")
+			if got := f.String(expr.QueryDecodedField); got != tc.want {
+				t.Fatalf("decoded query %q = %q, want %q", tc.query, got, tc.want)
+			}
+		})
+	}
+	// url.ParseQuery refuses a query of more than 10,000 pairs, so the upstream
+	// sees none of them.
+	for _, tc := range []struct {
+		name  string
+		pairs int
+		want  string
+	}{
+		{"10,000 pairs are kept", 10000, strings.Repeat("a=1&", 9999) + "b=A"},
+		{"10,001 pairs give nothing", 10001, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := strings.Repeat("a=1&", tc.pairs-1) + "b=%41"
+			f := newFields(rawTarget(t, "/?"+query), &client{}, "/")
+			if got := f.String(expr.QueryDecodedField); got != tc.want {
+				t.Fatalf("decoded query of %d pairs has %d bytes, want %d", tc.pairs, len(got), len(tc.want))
+			}
+		})
+	}
+}
+
+// The decoded query agrees with url.ParseQuery read pair by pair, so the field
+// shows rules every pair the upstream keeps, decoded as the upstream decodes it.
+func FuzzDecodedQueryMatchesReference(f *testing.F) {
+	for _, q := range []string{"", "a=1&b=2", "a&b=2", "q=union+select", "sort=1%20AND%20PG_SLEEP%285%29", "q=%2570g_sleep", "a=1;b=2&c=3", "a=%zz&c=3", "a=1&&b=2", "&a=1&", "=&=x", "a=b=c", "%", "a=%e2%82"} {
+		f.Add(q)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		var want []string
+		// Over the pair limit, or with no pair kept, the upstream reads nothing.
+		if all, err := url.ParseQuery(raw); err == nil || len(all) > 0 {
+			for pair := range strings.SplitSeq(raw, "&") {
+				if pair == "" {
+					continue
+				}
+				one, err := url.ParseQuery(pair)
+				if err != nil {
+					continue
+				}
+				for k, vs := range one {
+					want = append(want, k+"="+vs[0])
+				}
+			}
+		}
+		if got := decodedQuery(raw); got != strings.Join(want, "&") {
+			t.Fatalf("decodedQuery(%q) = %q, want %q", raw, got, strings.Join(want, "&"))
+		}
+	})
+}
+
+// Most queries need no decoding, and every rule reads the cached text, so the
+// common case and every read after the first cost no allocation.
+func TestDecodedFieldsAllocateNothingAfterTheFirstRead(t *testing.T) {
+	if n := testing.AllocsPerRun(100, func() { decodedQuery("page=2&sort=price&q=shoes") }); n != 0 {
+		t.Fatalf("%v allocations for a query that needs no decoding", n)
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://api.example.com/search?q=1%20OR%20pg_sleep(5)", strings.NewReader(`{"q":"\u0070g_sleep"}`))
+	r.Header.Set("Content-Type", "application/json")
+	f := newFields(r, &client{}, "/search")
+	f.st = &reqState{ver: &version{c: &snapshot.Compiled{Config: &snapshot.Config{Global: testConfig(1).Global}, BodyDecoded: true}}}
+	if q, b := f.String(expr.QueryDecodedField), f.String(expr.BodyDecodedField); q != "q=1 OR pg_sleep(5)" || b != "q\npg_sleep" {
+		t.Fatalf("decoded query %q, body %q", q, b)
+	}
+	n := testing.AllocsPerRun(100, func() {
+		f.String(expr.QueryDecodedField)
+		f.String(expr.BodyDecodedField)
+	})
+	if n != 0 {
+		t.Fatalf("%v allocations per read after the first", n)
+	}
+}
+
+// BenchmarkDecodedQueryWildcardList is a 2 KB encoded query against a rule with
+// a 32-token wildcard list, the shape of an injection trap rule: the cost is the
+// one decode plus the 32 matches.
+func BenchmarkDecodedQueryWildcardList(b *testing.B) {
+	tokens := make([]string, 32)
+	for i := range tokens {
+		tokens[i] = fmt.Sprintf("*token%02d_sleep*", i)
+	}
+	c := testConfig(1)
+	c.Global.Lists = map[string]expr.ValueList{"sqli": {Field: expr.QueryDecodedField, Values: tokens}}
+	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "sqli", Expression: mustParse(`http.request.uri.query.decoded wildcard $sqli`), Settings: snapshot.Settings{Block: new("block")}})
+	cc, _, errs := snapshot.Compile(c, snapshot.Deployment{})
+	if errs != nil {
+		b.Fatal(expr.Issues(errs))
+	}
+	var q strings.Builder
+	for i := 0; q.Len() < 2048; i++ {
+		fmt.Fprintf(&q, "f%d=some%%20value%%20with%%20spaces+and+plus&", i)
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://api.example.com/search?"+q.String(), nil)
+	rule := cc.ConfigRules[len(cc.ConfigRules)-1]
+	b.ReportAllocs()
+	for b.Loop() {
+		f := newFields(r, &client{}, "/search")
+		if rule(&f) {
+			b.Fatal("a query without a token matched")
+		}
 	}
 }
 

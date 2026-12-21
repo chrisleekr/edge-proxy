@@ -119,6 +119,13 @@ type Compiled struct {
 	// http.request.body.json and http.request.body.form, so the edge parses
 	// the body once for all of them.
 	BodyJSON, BodyForm []string
+	// BodyJSONKeys and BodyFormKeys are the distinct paths rate-limit rules
+	// count by. Apart from BodyJSON and BodyForm, so adding a key can't change
+	// what a condition reads.
+	BodyJSONKeys, BodyFormKeys []string
+	// BodyDecoded is whether any rule reads http.request.body.decoded, so the
+	// edge reserves room for the decoded text only then.
+	BodyDecoded bool
 }
 
 // CDNTrust is which of the headers the CDN signals read the policy trusts.
@@ -157,7 +164,7 @@ const (
 	// so an edge upgraded first still loads versions saved under older
 	// schemas. Raising MinSchema needs admin to upgrade stored versions.
 	MinSchema       = 1
-	SupportedSchema = 16
+	SupportedSchema = 18
 	// MaxInflightSchema is the first schema whose edges read
 	// global.max_inflight. A config of any schema may set it; admin then
 	// publishes it only once every live edge reads that schema.
@@ -215,6 +222,12 @@ const (
 	// HostsSchema is the first schema whose edges read a rule's hosts and
 	// replaces. An older edge would run a host rule on every host.
 	HostsSchema = 16
+	// BodyKeySchema is the first schema whose edges count by a request body
+	// field, as a key part or distinct_of. An older edge refuses the kinds.
+	BodyKeySchema = 17
+	// DecodedSchema is the first schema whose edges know the decoded query and
+	// body fields. An older edge refuses the fields.
+	DecodedSchema = 18
 	// MaxListValues bounds one value list.
 	MaxListValues = 10_000
 	// MaxListUses bounds the value list values compiled across every rule: each
@@ -279,12 +292,18 @@ func ResponseStatuses() map[string]int { return maps.Clone(statusOf) }
 var Algorithms = []string{"fixed_window", "sliding_window", "token_bucket", "leaky_bucket", "distinct"}
 
 // KeyKinds are the rate-limit key characteristics validation accepts.
-// header, cookie, query and jwt_claim take a name; the rest take none.
+// NamedKeyKinds take a name; the rest take none.
 // ratelimit keeps its part table in agreement, checked by its tests.
-var KeyKinds = []string{"ip", "header", "cookie", "query", "jwt_claim", "host", "method", "country", "asnum", "ja4", "locale", "constant"}
+var KeyKinds = []string{"ip", "header", "cookie", "query", bodyJSONKind, bodyFormKind, "jwt_claim", "host", "method", "country", "asnum", "ja4", "locale", "constant"}
 
 // NamedKeyKinds are the KeyKinds written kind:name.
-var NamedKeyKinds = []string{"header", "cookie", "query", "jwt_claim"}
+var NamedKeyKinds = []string{"header", "cookie", "query", bodyJSONKind, bodyFormKind, "jwt_claim"}
+
+// The kinds that count by a request body field, named by its dotted path.
+const (
+	bodyJSONKind = "body_json"
+	bodyFormKind = "body_form"
+)
 
 // The other names validation accepts, in the order its errors list them.
 // Each consumer's tests check it handles every one, so a name added here
@@ -293,8 +312,8 @@ var (
 	OnMissingKeys = []string{"skip", "fallback_ip", "reject"}
 	Actions       = []string{"block", "log"}
 	BlockModes    = []string{"block", "log"}
-	// DistinctOfKinds are what distinct counts; query takes a name.
-	DistinctOfKinds  = []string{"path", "query", "ip", "asnum", "ja4"}
+	// DistinctOfKinds are what distinct counts; those in NamedKeyKinds take a name.
+	DistinctOfKinds  = []string{"path", "query", bodyJSONKind, bodyFormKind, "ip", "asnum", "ja4"}
 	FailModes        = []string{"open", "closed", "local"}
 	AuthModes        = []string{"none", "optional", "required"}
 	ForwardModes     = []string{"all", "allowlist", "denylist"}
@@ -340,17 +359,17 @@ func AlwaysForwarded() []string {
 // must not rely on them to exclude traffic or to switch a block off.
 var clientControlled = map[string]bool{
 	"http.request.headers": true, "http.request.cookies": true, "http.cookie": true,
-	"http.request.uri.args": true, "http.request.uri.query": true,
+	"http.request.uri.args": true, "http.request.uri.query": true, expr.QueryDecodedField: true,
 	"http.x_forwarded_for": true, "http.user_agent": true, "http.referer": true,
 	// A client picks its own ClientHello and request headers, which the
 	// fingerprints and signals are computed from.
 	"tls.client.ja4": true, "tls.client.ja3": true, expr.SignalsField: true,
 	// A client writes its own body.
-	expr.BodyJSONField: true, expr.BodyFormField: true, expr.BodySizeField: true, expr.BodyStateField: true,
+	expr.BodyJSONField: true, expr.BodyFormField: true, expr.BodyDecodedField: true, expr.BodySizeField: true, expr.BodyStateField: true,
 }
 
 // bodyFields are the fields read from the request body.
-var bodyFields = []string{expr.BodyJSONField, expr.BodyFormField, expr.BodySizeField, expr.BodyStateField}
+var bodyFields = []string{expr.BodyJSONField, expr.BodyFormField, expr.BodyDecodedField, expr.BodySizeField, expr.BodyStateField}
 
 // readsBody reports whether n reads any request body field.
 func readsBody(n expr.Node) bool {
@@ -370,6 +389,33 @@ func bodyKeys(c *Config, field string) []string {
 	})
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// countedBy is what r counts by: its key parts and its distinct_of.
+func countedBy(r RateLimitRule) []string { return append(slices.Clone(r.Key), r.DistinctOf) }
+
+// bodyKeyPaths returns the sorted, distinct paths rate-limit rules of c count
+// by under kind, as a key part or distinct_of.
+func bodyKeyPaths(c *Config, kind string) []string {
+	var out []string
+	for _, r := range c.RateLimitRules {
+		for _, k := range countedBy(r) {
+			if path, ok := strings.CutPrefix(k, kind+":"); ok {
+				out = append(out, path)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// countsByBody reports whether r counts by a request body field.
+func countsByBody(r RateLimitRule) bool { return slices.ContainsFunc(countedBy(r), isBodyPart) }
+
+// isBodyPart reports whether part, a key part or distinct_of, is a request body field.
+func isBodyPart(part string) bool {
+	kind, _, _ := strings.Cut(part, ":")
+	return kind == bodyJSONKind || kind == bodyFormKind
 }
 
 // botFields came with BotSchema.
@@ -445,6 +491,20 @@ func Compile(c *Config, d Deployment) (*Compiled, []expr.Issue, []expr.Issue) {
 	if usesHosts(c) {
 		needs = max(needs, HostsSchema)
 	}
+	if slices.ContainsFunc(c.RateLimitRules, countsByBody) {
+		needs = max(needs, BodyKeySchema)
+	}
+	decoded := func(f string) bool { return f == expr.QueryDecodedField || f == expr.BodyDecodedField }
+	if readsAny(c, func(r expr.Node) bool { return decoded(r.Field) }) {
+		needs = max(needs, DecodedSchema)
+	}
+	// A stored list on a decoded field needs edges that know the field even
+	// before a rule uses it.
+	for _, g := range c.Global.Lists {
+		if decoded(g.Field) {
+			needs = max(needs, DecodedSchema)
+		}
+	}
 	templates := len(c.Global.Responses)
 	c = upgrade(c)
 	v := &validator{
@@ -462,6 +522,8 @@ func Compile(c *Config, d Deployment) (*Compiled, []expr.Issue, []expr.Issue) {
 	}
 	ready := func(h string) bool { return v.cdnSignalNeed(h) == "" }
 	v.out.BodyJSON, v.out.BodyForm = bodyKeys(c, expr.BodyJSONField), bodyKeys(c, expr.BodyFormField)
+	v.out.BodyJSONKeys, v.out.BodyFormKeys = bodyKeyPaths(c, bodyJSONKind), bodyKeyPaths(c, bodyFormKind)
+	v.out.BodyDecoded = ReadsField(c, expr.BodyDecodedField)
 	v.out.CDN = CDNTrust{BotScore: ready("cf-bot-score"), VerifiedBot: ready("cf-verified-bot"), TLS: ready("cloudfront-viewer-tls"), Country: ready("cf-ipcountry")}
 	return v.out, v.warns, nil
 }
@@ -1372,6 +1434,10 @@ func (v *validator) rateLimitRules() {
 		v.err("rate_limit_rules", "has %d rules matching all requests; at most %d are allowed", len(v.out.SiteWide), MaxSiteWide)
 	}
 	v.replaces(rs)
+	stateChecked := false
+	for _, r := range v.c.ConfigRules {
+		walk(r.Expression, false, func(n expr.Node, _ bool) { stateChecked = stateChecked || n.Field == expr.BodyStateField })
+	}
 	for i, r := range rs {
 		p := fmt.Sprintf("rate_limit_rules[%d]", i)
 		v.ruleID(p, r.ID)
@@ -1401,6 +1467,9 @@ func (v *validator) rateLimitRules() {
 			v.err(p+".burst", "applies only to token_bucket and leaky_bucket")
 		}
 		v.key(p+".key", r.Key)
+		if countsByBody(r) {
+			v.bodyParts(p, r, stateChecked)
+		}
 		if !slices.Contains(OnMissingKeys, r.OnMissingKey) {
 			v.err(p+".on_missing_key", "must be %s", orList(OnMissingKeys))
 		}
@@ -1416,6 +1485,60 @@ func (v *validator) rateLimitRules() {
 	}
 }
 
+// bodyParts checks a rule that counts by request body fields. stateChecked is
+// whether an access rule reads the body's state.
+func (v *validator) bodyParts(p string, r RateLimitRule, stateChecked bool) {
+	if expr.Normalize(r.Expression).IsTrue() {
+		v.err(p+".expression", `matches every request while the rule counts by a request body field, so the edge would hold every request body in memory; add a path condition such as http.request.uri.path eq "/login"`)
+	}
+	parts := countedBy(r)
+	if len(r.Key) > MaxKeyParts {
+		parts = nil // already refused, and each bad pair of a long key would store an error
+	}
+	for i, a := range parts {
+		at := fmt.Sprintf("%s.key[%d]", p, i)
+		if i == len(r.Key) {
+			at = p + ".distinct_of"
+		}
+		for _, b := range parts[:i] {
+			if why := neverTogether(a, b); why != "" {
+				v.err(at, "%s can't be in one rule with %s: %s", a, b, why)
+			}
+		}
+	}
+	if stateChecked {
+		return
+	}
+	at := ""
+	if isBodyPart(r.DistinctOf) {
+		at = ".distinct_of"
+	}
+	// A rule that only logs never refuses, whatever on_missing_key says.
+	if (r.OnMissingKey != "reject" || r.Action == "log") && slices.ContainsFunc(r.Key, isBodyPart) {
+		at = ".key"
+	}
+	if at != "" {
+		v.warn(p+at, `counts by a request body field while no access rule checks http.request.body.state; a body the edge forwards with no values (unparsed, unsupported_encoding, unsupported_charset, or oversize when the edge's body budget is full) isn't counted by that field, so a client can avoid the limit; add an access rule that blocks those bodies, as in <path condition> and http.request.body.state in {"oversize" "unparsed" "unsupported_encoding" "unsupported_charset"}`)
+	}
+}
+
+// neverTogether says why no request has both a and b, or "" when one can. A
+// rule counting by both would never count by them.
+func neverTogether(a, b string) string {
+	if !isBodyPart(a) || !isBodyPart(b) {
+		return ""
+	}
+	kindA, pathA, _ := strings.Cut(a, ":")
+	kindB, pathB, _ := strings.Cut(b, ":")
+	switch {
+	case kindA != kindB:
+		return "one body is never both; use one rule for each"
+	case strings.HasPrefix(pathA, pathB+"."), strings.HasPrefix(pathB, pathA+"."):
+		return "a field holds a value or other fields, never both"
+	}
+	return ""
+}
+
 // key checks rate-limit key characteristics.
 func (v *validator) key(p string, parts []string) {
 	if len(parts) < 1 || len(parts) > MaxKeyParts {
@@ -1426,12 +1549,12 @@ func (v *validator) key(p string, parts []string) {
 	v.list(p, parts, caseSensitive, func(k string) string {
 		kind, arg, hasArg := strings.Cut(k, ":")
 		if !slices.Contains(KeyKinds, kind) {
-			return "must be ip, header:<n>, cookie:<n>, query:<n>, jwt_claim:<n>, host, method, country, asnum, ja4, locale or constant"
+			return "must be ip, header:<n>, cookie:<n>, query:<n>, body_json:<path>, body_form:<path>, jwt_claim:<n>, host, method, country, asnum, ja4, locale or constant"
 		}
 		switch kind {
 		case "ip", "jwt_claim":
 			partner = true
-		case "header", "cookie", "query", "host", "method", "ja4":
+		case "header", "cookie", "query", bodyJSONKind, bodyFormKind, "host", "method", "ja4":
 			// Any uppercase token is a valid method, and the edge forwards
 			// any Host to the one upstream, so clients choose both. A client
 			// picks its own ClientHello, and many real users share one JA4.
@@ -1447,9 +1570,9 @@ func (v *validator) key(p string, parts []string) {
 					return msg
 				}
 			}
-		case "query", "jwt_claim":
-			if arg == "" || len(arg) > MaxNameArg || expr.HasControl(arg) || !utf8.ValidString(arg) {
-				return fmt.Sprintf("%s needs a name of 1 to %d characters, e.g. %s:user_id", kind, MaxNameArg, kind)
+		case "query", "jwt_claim", bodyJSONKind, bodyFormKind:
+			if msg := nameProblem(kind, arg); msg != "" {
+				return msg
 			}
 		default:
 			if hasArg {
@@ -1466,10 +1589,24 @@ func (v *validator) key(p string, parts []string) {
 		}
 		return ""
 	})
-	// Clients rotate header, cookie and query values to get fresh buckets.
+	// Clients rotate header, cookie, query and body values to get fresh buckets.
 	if attacker && !partner && !v.siteWideIP {
 		v.err(p, "keys only on client-controlled values; add ip or jwt_claim, or add a rule matching all requests keyed on ip")
 	}
+}
+
+// nameProblem says why arg can't name a kind value, or "" when it can.
+func nameProblem(kind, arg string) string {
+	if arg == "" || len(arg) > MaxNameArg || expr.HasControl(arg) || !utf8.ValidString(arg) {
+		return fmt.Sprintf("%s needs a name of 1 to %d characters, e.g. %s:user_id", kind, MaxNameArg, kind)
+	}
+	switch kind {
+	case bodyJSONKind:
+		return expr.BodyPathProblem(expr.BodyJSONField, arg)
+	case bodyFormKind:
+		return expr.BodyPathProblem(expr.BodyFormField, arg)
+	}
+	return ""
 }
 
 func (v *validator) headerRules() {
@@ -1477,7 +1614,7 @@ func (v *validator) headerRules() {
 	v.ruleCount("request_header_rules", len(rs))
 	v.out.HeaderRules = make([]expr.Matcher, len(rs))
 	v.out.HeaderValues = make([][]Template, len(rs))
-	bodyRead := readsAny(v.c, func(r expr.Node) bool { return slices.Contains(bodyFields, r.Field) })
+	bodyRead := readsAny(v.c, func(r expr.Node) bool { return slices.Contains(bodyFields, r.Field) }) || slices.ContainsFunc(v.c.RateLimitRules, countsByBody)
 	v.hostsLast("request_header_rules", ruleHosts(rs, func(r HeaderRule) []string { return r.Hosts }))
 	for i, r := range rs {
 		p := fmt.Sprintf("request_header_rules[%d]", i)
@@ -1737,7 +1874,7 @@ func (v *validator) expression(p string, n expr.Node, phase expr.Phase) expr.Mat
 	})
 	hasValues, hasState := false, false
 	walk(n, false, func(r expr.Node, _ bool) {
-		hasValues = hasValues || r.Field == expr.BodyJSONField || r.Field == expr.BodyFormField
+		hasValues = hasValues || r.Field == expr.BodyJSONField || r.Field == expr.BodyFormField || r.Field == expr.BodyDecodedField
 		hasState = hasState || r.Field == expr.BodyStateField
 	})
 	if hasValues && !hasState {
@@ -1967,10 +2104,10 @@ func (v *validator) distinct(p string, r RateLimitRule) {
 	kind, arg, hasArg := strings.Cut(r.DistinctOf, ":")
 	switch {
 	case !slices.Contains(DistinctOfKinds, kind):
-		v.err(p+".distinct_of", "must be path, query:<name>, ip, asnum or ja4")
-	case kind == "query":
-		if arg == "" || len(arg) > MaxNameArg || expr.HasControl(arg) || !utf8.ValidString(arg) {
-			v.err(p+".distinct_of", "query needs a name of 1 to %d characters, e.g. query:id", MaxNameArg)
+		v.err(p+".distinct_of", "must be path, query:<name>, body_json:<path>, body_form:<path>, ip, asnum or ja4")
+	case slices.Contains(NamedKeyKinds, kind):
+		if msg := nameProblem(kind, arg); msg != "" {
+			v.err(p+".distinct_of", "%s", msg)
 		}
 	case hasArg:
 		v.err(p+".distinct_of", "%s takes no name", kind)

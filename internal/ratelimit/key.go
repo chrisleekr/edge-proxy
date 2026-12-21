@@ -23,6 +23,8 @@ const (
 	PartHeader
 	PartCookie
 	PartQuery
+	PartBodyJSON
+	PartBodyForm
 	PartClaim
 	PartHost
 	PartMethod
@@ -39,12 +41,17 @@ const (
 // client IP, so a test checks it matches snapshot.KeyKinds.
 var partKinds = map[string]PartKind{
 	"ip": PartIP, "header": PartHeader, "cookie": PartCookie, "query": PartQuery,
+	"body_json": PartBodyJSON, "body_form": PartBodyForm,
 	"jwt_claim": PartClaim, "host": PartHost, "method": PartMethod, "country": PartCountry,
 	"asnum": PartASNum, "locale": PartLocale, "constant": PartConstant, "ja4": PartJA4,
 }
 
-// distinctKinds maps a validated distinct_of kind; query takes a name.
-var distinctKinds = map[string]PartKind{"path": PartPath, "query": PartQuery, "ip": PartIP, "asnum": PartASNum, "ja4": PartJA4}
+// distinctKinds maps a validated distinct_of kind. A kind missing here would
+// count client IPs, so a test checks it matches snapshot.DistinctOfKinds.
+var distinctKinds = map[string]PartKind{
+	"path": PartPath, "query": PartQuery, "body_json": PartBodyJSON, "body_form": PartBodyForm,
+	"ip": PartIP, "asnum": PartASNum, "ja4": PartJA4,
+}
 
 // OnMissing is what a rule does when a key characteristic is absent.
 type OnMissing uint8
@@ -75,8 +82,8 @@ var (
 	failModeOf  = map[string]FailMode{"local": FailLocal, "open": FailOpen, "closed": FailClosed}
 )
 
-// Part is a parsed characteristic. Name is set for header, cookie, query and
-// jwt_claim; header names are canonical, so a lookup is a map read.
+// Part is a parsed characteristic. Name is set for snapshot.NamedKeyKinds;
+// header names are canonical, so a lookup is a map read.
 type Part struct {
 	Kind PartKind
 	Name string
@@ -131,7 +138,7 @@ func Compile(rs []snapshot.RateLimitRule) []Rule {
 			kind, name, _ := strings.Cut(r.DistinctOf, ":")
 			rule.DistinctOf = Part{Kind: distinctKinds[kind], Name: name}
 			// A hash, not the name: a changed distinct_of starts fresh state,
-			// and a query name can't add a brace to the key.
+			// and a name in it can't add a brace to the key.
 			rule.prefix = base + strconv.FormatUint(fnv1a(r.DistinctOf), 16) + ":{"
 		}
 		for _, k := range r.Key {

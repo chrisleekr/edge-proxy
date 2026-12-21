@@ -122,7 +122,7 @@ With `autopilot.manage`, each open traffic or rule anomaly on **Notifications** 
 | `rule_block_spike` | rate limit, config | The rule blocks over 3 times its baseline share of the requests it checks, and over 1%. An access rule checks every request, and blocks with its `block` setting | warning |
 | `rule_logged` | rate limit, config | A rule that isn't blocking (set to log only, or under the rate-limit or block kill switch) would have refused at least one request | info |
 | `rule_fail_mode` | rate limit | Shown as **Valkey down**: at least `min_requests` requests took the rule's `fail_mode` because Valkey did not answer | critical |
-| `rule_subject_dominates` | rate limit | One client got over half of the rule's blocks, with at least 100 blocks: a targeted flood, or one client misbehaving. Never for a rule whose key has no per-client part (no `ip`, `jwt_claim`, `header`, `cookie` or `query`), since its bucket holds many clients | warning |
+| `rule_subject_dominates` | rate limit | One client got over half of the rule's blocks, with at least 100 blocks: a targeted flood, or one client misbehaving. Never for a rule whose key has no per-client part (no `ip`, `jwt_claim`, `header`, `cookie`, `query`, `body_json` or `body_form`), since its bucket holds many clients | warning |
 
 **Autopilot**, from [autopilot](../use/autopilot.md)'s own state while it is on. They have no thresholds: each holds while its condition does.
 

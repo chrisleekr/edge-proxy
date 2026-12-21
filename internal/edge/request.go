@@ -42,6 +42,8 @@ type fields struct {
 	cookies                   []*http.Cookie
 	cookieVals                []string
 	uri, fullURI, cookie, xff string
+	query                     string // http.request.uri.query.decoded
+	bodyText                  string // http.request.body.decoded
 	parsed                    uint16 // bit set of what has been parsed
 
 	// st is the request's state, for the lazy body read.
@@ -63,6 +65,8 @@ const (
 	parsedSignals
 	parsedIPLists
 	parsedBody
+	parsedQuery
+	parsedBodyText
 )
 
 // once returns *v, computing it on the first call for bit. Every rule in
@@ -103,6 +107,8 @@ func (f *fields) String(name string) string {
 		return f.path
 	case "http.request.uri.query":
 		return r.URL.RawQuery
+	case expr.QueryDecodedField:
+		return f.once(parsedQuery, &f.query, buildDecodedQuery)
 	case "http.host":
 		return f.host
 	case "http.request.method":
@@ -131,9 +137,118 @@ func (f *fields) String(name string) string {
 		return f.c.ja3
 	case expr.BodyStateField:
 		return f.readBody(name, "").state
+	case expr.BodyDecodedField:
+		// The read records the field for the access line on every call.
+		f.readBody(name, "")
+		return f.once(parsedBodyText, &f.bodyText, buildDecodedBody)
 	default: // edge.locale; expr only passes string fields
 		return f.localeValue()
 	}
+}
+
+func buildDecodedQuery(f *fields) string { return decodedQuery(f.r.URL.RawQuery) }
+
+// emptyPairs is Go's default limit of 10,000 pairs, which spares pairsAllowed a
+// copy for any query within it.
+var emptyPairs = strings.Repeat("&", 10000-1)
+
+// pairsAllowed reports whether url.ParseQuery reads a query with this many "&".
+// Past its limit, which GODEBUG=urlmaxqueryparams changes, the reverse proxy
+// forwards no argument at all. Empty pairs can fail only on their number.
+func pairsAllowed(separators int) bool {
+	pairs := emptyPairs
+	if separators > len(pairs) {
+		pairs = strings.Repeat("&", separators)
+	}
+	_, err := url.ParseQuery(pairs[:separators])
+	return err == nil
+}
+
+// decodedQuery is every pair url.ParseQuery keeps from raw, in request order,
+// name and value each decoded once, joined as name=value by &. Pairs with a
+// semicolon or a malformed escape are left out, as the reverse proxy drops them
+// from the forwarded query.
+func decodedQuery(raw string) string {
+	if !pairsAllowed(strings.Count(raw, "&")) {
+		return ""
+	}
+	if !queryNeedsDecoding(raw) {
+		return raw
+	}
+	// Decoding only shrinks a pair, so one buffer holds it unless bare names add "=".
+	var b strings.Builder
+	b.Grow(len(raw))
+	for pair := range strings.SplitSeq(raw, "&") {
+		if pair == "" || strings.Contains(pair, ";") || !validEscapes(pair) {
+			continue
+		}
+		k, v, _ := strings.Cut(pair, "=")
+		if b.Len() > 0 {
+			b.WriteByte('&')
+		}
+		writeUnescaped(&b, k)
+		b.WriteByte('=')
+		writeUnescaped(&b, v)
+	}
+	return b.String()
+}
+
+// validEscapes reports whether every % in s starts a two-digit hex escape, the
+// only check url.QueryUnescape makes. "=" is not a hex digit, so checking the
+// whole pair checks its name and value.
+func validEscapes(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' {
+			if i+2 >= len(s) || unhex(s[i+1]) > 15 || unhex(s[i+2]) > 15 {
+				return false
+			}
+			i += 2
+		}
+	}
+	return true
+}
+
+// writeUnescaped writes s as url.QueryUnescape decodes it, without the copy
+// QueryUnescape makes per name and value. s has only valid escapes.
+func writeUnescaped(b *strings.Builder, s string) {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '+':
+			b.WriteByte(' ')
+		case '%':
+			b.WriteByte(unhex(s[i+1])<<4 | unhex(s[i+2]))
+			i += 2
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+}
+
+// unhex is the value of hex digit c, or 16 when c is not one.
+func unhex(c byte) byte {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0'
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10
+	}
+	return 16
+}
+
+// queryNeedsDecoding reports whether decodedQuery would differ from raw: an
+// escape, a plus, a semicolon, or a pair without "=" (an empty pair included).
+func queryNeedsDecoding(raw string) bool {
+	if strings.ContainsAny(raw, "%+;") {
+		return true
+	}
+	for pair := range strings.SplitSeq(raw, "&") {
+		if !strings.Contains(pair, "=") {
+			return true
+		}
+	}
+	return false
 }
 
 func buildFullURI(f *fields) string {
@@ -192,9 +307,9 @@ func (f *fields) List(name, key string) []string {
 	case expr.IPListsField:
 		return f.ipListNames()
 	case expr.BodyJSONField:
-		return f.readBody(name, key).json[key]
+		return f.readBody(name, key).json.all[key]
 	case expr.BodyFormField:
-		return f.readBody(name, key).form[key]
+		return f.readBody(name, key).form.all[key]
 	default: // http.request.jwt.claims; expr only passes list fields
 		return f.claims[key]
 	}

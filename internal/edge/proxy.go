@@ -75,8 +75,24 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 	// A body the rules already buffered is in memory: net/http's background read
 	// would hit a re-armed deadline while the upstream is slow to take the body,
 	// and cancel the request. The limit and deadline were enforced during that read.
-	// An oversize state here means the budget was full and the body is unread.
-	buffered := st.fields.parsed&parsedBody != 0 && st.fields.body.state != bodyOversize
+	// Only a held body with an unread rest still comes from the client; an oversize
+	// state alone does not say so, as a body read whole can be oversize too.
+	hb, buffered := r.Body.(*heldBody)
+	buffered = buffered && hb.rest == nil
+	// The rules are done: drop the second reference to the buffer, so it is freed
+	// once the upstream has read it, when its budget share is returned.
+	st.fields.body.data = nil
+	// Header rules can't read body fields and the access line names only the
+	// fields read, so nothing reads the decoded text from here on: drop it and
+	// return its room before the transport can release the buffer's share. With
+	// textRoom 0 a later build returns "" too.
+	if b := &st.fields.body; b.textRoom > 0 {
+		st.fields.bodyText = ""
+		st.bodyKeep -= b.textRoom
+		st.bodyReserved.Add(-b.textRoom)
+		st.bodies.held.Add(-b.textRoom)
+		b.textRoom = 0
+	}
 	if r.ContentLength != 0 && !buffered {
 		// A slow-body client can't hold a connection forever, and the
 		// deadline is cleared at EOF so it never cuts a response stream.

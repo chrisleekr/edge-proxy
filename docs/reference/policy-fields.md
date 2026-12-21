@@ -70,13 +70,13 @@ Every setting in a policy version and in the admin settings, by its JSON path. `
 | `rate_limit_rules[].limit` | int | Requests allowed per period, 1 to 1,000,000,000. At most 1000 for `distinct`. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].period` | duration | Window length, whole seconds from 1s to 24h. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].burst` | int | Bucket size, only for `token_bucket` and `leaky_bucket`. | [Rate limiting](../use/rate-limiting.md) |
-| `rate_limit_rules[].key` | list of strings | What counts separately, 1 to 5 characteristics. A key of only client-controlled values needs an `ip` or `jwt_claim` partner. | [Rate limiting](../use/rate-limiting.md) |
+| `rate_limit_rules[].key` | list of strings | What counts separately, 1 to 5 characteristics, such as `ip`, `header:<name>` or `body_json:<path>`. A key of only client-controlled values needs an `ip` or `jwt_claim` partner. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].on_missing_key` | string | What to do when a key value is missing: `skip`, `fallback_ip` or `reject`. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].action` | string | `block` or `log`. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].penalty` | duration | How long a client stays blocked after going over, whole seconds up to 24h. 0 for none. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].fail_mode` | string | What happens when Valkey is unavailable: `open`, `closed` or `local`. `local` cannot be used with `distinct`. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].count_statuses` | list of strings | Upstream statuses or classes such as `404` or `4xx` to count, in each replica's memory. Not with `distinct`. | [Rate limiting](../use/rate-limiting.md) |
-| `rate_limit_rules[].distinct_of` | string | What `distinct` counts distinct values of: `path`, `query:<name>`, `ip`, `asnum` or `ja4`. Only for `distinct`. | [Rate limiting](../use/rate-limiting.md) |
+| `rate_limit_rules[].distinct_of` | string | What `distinct` counts distinct values of: `path`, `query:<name>`, `body_json:<path>`, `body_form:<path>`, `ip`, `asnum` or `ja4`. Only for `distinct`. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].expires_at` | timestamp | When the rule stops running, in RFC 3339. Zero means never. | [Rate limiting](../use/rate-limiting.md) |
 | `request_header_rules[].id` | string | Rule identifier, unique, 1 to 64 lowercase letters, digits, `-` or `_`. | [Policy](../use/policy.md) |
 | `request_header_rules[].hosts` | list of strings | Hosts the rule is for, in the same form as `config_rules[].hosts`. Empty means every host. Rules with hosts must come after every rule for all hosts. | [Rules for one host](../use/policy.md#rules-for-one-host) |
