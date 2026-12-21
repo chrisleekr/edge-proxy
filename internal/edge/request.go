@@ -148,21 +148,29 @@ func (f *fields) String(name string) string {
 
 func buildDecodedQuery(f *fields) string { return decodedQuery(f.r.URL.RawQuery) }
 
-// maxQueryPairs is url.ParseQuery's default pair limit: past it the reverse
-// proxy forwards no argument at all.
-const maxQueryPairs = 10000
+// emptyPairs is Go's default limit of 10,000 pairs, which spares pairsAllowed a
+// copy for any query within it.
+var emptyPairs = strings.Repeat("&", 10000-1)
+
+// pairsAllowed reports whether url.ParseQuery reads a query with this many "&".
+// Past its limit, which GODEBUG=urlmaxqueryparams changes, the reverse proxy
+// forwards no argument at all. Empty pairs can fail only on their number.
+func pairsAllowed(separators int) bool {
+	pairs := emptyPairs
+	if separators > len(pairs) {
+		pairs = strings.Repeat("&", separators)
+	}
+	_, err := url.ParseQuery(pairs[:separators])
+	return err == nil
+}
 
 // decodedQuery is every pair url.ParseQuery keeps from raw, in request order,
 // name and value each decoded once, joined as name=value by &. Pairs with a
 // semicolon or a malformed escape are left out, as the reverse proxy drops them
 // from the forwarded query.
 func decodedQuery(raw string) string {
-	if n := strings.Count(raw, "&"); n+1 > maxQueryPairs {
-		// GODEBUG can raise the limit, and the proxy then forwards pairs a rule must
-		// see. Empty pairs can fail only on their number, so this asks for the limit.
-		if _, err := url.ParseQuery(strings.Repeat("&", n)); err != nil {
-			return ""
-		}
+	if !pairsAllowed(strings.Count(raw, "&")) {
+		return ""
 	}
 	if !queryNeedsDecoding(raw) {
 		return raw

@@ -759,19 +759,35 @@ func TestDecodedQueryRuleBlocksWhatTheUpstreamWouldRead(t *testing.T) {
 	}
 }
 
-// An operator can lift Go's pair limit with GODEBUG. The upstream then gets every
-// pair, so a rule must still see a token in one.
-func TestDecodedQueryFollowsARaisedPairLimit(t *testing.T) {
-	t.Setenv("GODEBUG", "urlmaxqueryparams=0")
-	h := newHarness(t, nil)
-	h.load(envelope(bodyConfig(decodedQueryRule)))
-	pad := strings.Repeat("&a=1", 10000)
-	edgeError(t, h.do("GET", "/search?q=pg%5Fsleep(5)"+pad, nil), 403, "forbidden")
-	if resp := h.do("GET", "/search?q=shoes"+pad, nil); resp.StatusCode != 200 {
-		t.Fatalf("status %d, want 200", resp.StatusCode)
-	}
-	if got := len(h.lastApp.URL.Query()["a"]); got != 10000 {
-		t.Fatalf("upstream got %d pairs of a, want 10000", got)
+// GODEBUG changes how many pairs the proxy forwards. A rule sees a token exactly
+// when the upstream would get it.
+func TestDecodedQueryFollowsGosPairLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, limit string
+		extra       int // pairs after the token
+		status      int
+	}{
+		{"no limit forwards every pair, so the token is blocked", "0", 10000, 403},
+		{"raised limit forwards every pair, so the token is blocked", "20000", 10000, 403},
+		{"lowered limit forwards no pair, so nothing is blocked", "3", 2, 200},
+		{"query within a lowered limit is blocked", "3", 1, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GODEBUG", "urlmaxqueryparams="+tc.limit)
+			h := newHarness(t, nil)
+			h.load(envelope(bodyConfig(decodedQueryRule)))
+			resp := h.do("GET", "/search?q=pg%5Fsleep(5)"+strings.Repeat("&a=1", tc.extra), nil)
+			if tc.status == 403 {
+				edgeError(t, resp, 403, "forbidden")
+				return
+			}
+			if got := readBody(t, resp); resp.StatusCode != tc.status || got != "upstream ok" {
+				t.Fatalf("status %d body %q, want %d from the upstream", resp.StatusCode, got, tc.status)
+			}
+			if got := h.lastApp.URL.RawQuery; got != "" {
+				t.Fatalf("upstream query %q, want none", got)
+			}
+		})
 	}
 }
 
