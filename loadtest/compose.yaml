@@ -206,7 +206,7 @@ services:
   # make demo only: Routes in admin is built from these lines. It reads
   # Docker's socket to find edge-1's output, which a load test never needs.
   log-shipper:
-    image: timberio/vector:0.63.0-distroless-libc@sha256:5f46b23416108245581f8b87550ca1c1b23be78fb7dac9c4f51207ad03afc904
+    image: timberio/vector:0.64.0-distroless-libc@sha256:f75f686abdee401e65ea3c09f8d7cb404ee26b06716ff205b83c2835ceba1ad3
     profiles: [demo]
     command: [--config, /etc/vector/vector.yaml]
     configs: [{ source: vector, target: /etc/vector/vector.yaml }]
