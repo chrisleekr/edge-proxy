@@ -972,7 +972,7 @@ function Prices({ canManage }: { canManage: boolean }) {
               <Choice value={p.provider} options={['claude', 'openai']} labels={{}} onChange={(x) => setP({ ...p, provider: x ?? '' })} />
             </Labeled>
             <Labeled label="Model ID" issues={at('model')}>
-              <input value={p.model} onChange={(e) => setP({ ...p, model: e.target.value })} placeholder="such as claude-opus-5-5" />
+              <input value={p.model} onChange={(e) => setP({ ...p, model: e.target.value })} placeholder="such as claude-opus-5-6" />
             </Labeled>
             {priceFields.map(([k, l]) => (
               <Labeled key={k} label={l} issues={at(k)}>

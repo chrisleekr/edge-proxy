@@ -186,7 +186,7 @@ func TestAutopilotSettings(t *testing.T) {
 	t.Run("a viewer reads the defaults", func(t *testing.T) {
 		s := vera.autopilotSettings()
 		if s["mode"] != "auto" || s["max_enforcing"] != float64(10) || s["max_sensors"] != float64(10) || s["max_block_share"] != 0.02 ||
-			s["cases_per_hour"] != float64(20) || s["model"] != "claude-opus-5-5" || s["sweep_model"] != "claude-opus-5-5" {
+			s["cases_per_hour"] != float64(20) || s["model"] != "claude-opus-5-6" || s["sweep_model"] != "claude-opus-5-6" {
 			t.Fatalf("defaults %v", s)
 		}
 		for field, want := range map[string]time.Duration{"observe_for": 5 * time.Minute, "default_ttl": time.Hour, "max_ttl": 24 * time.Hour,
@@ -381,7 +381,7 @@ func TestAutopilotClaim(t *testing.T) {
 	t.Run("a claim takes the case with a lease, a run and what the runner needs", func(t *testing.T) {
 		h, pub, agent := autopilotHarness(t)
 		c := openAndClaim(t, pub, agent)
-		if c.Kind != "investigate" || c.Attempt != 1 || c.Provider != "claude" || c.Model != "claude-opus-5-5" || c.RunID == 0 ||
+		if c.Kind != "investigate" || c.Attempt != 1 || c.Provider != "claude" || c.Model != "claude-opus-5-6" || c.RunID == 0 ||
 			c.LeaseUntil.Sub(h.now().Add(10*time.Minute)).Abs() > time.Second {
 			t.Fatalf("claim %+v", c)
 		}
@@ -406,7 +406,7 @@ func TestAutopilotClaim(t *testing.T) {
 		var runner, version, provider, model, promptSHA string
 		if err := h.db.QueryRow(t.Context(), "SELECT runner, runner_version, provider, model, encode(prompt_sha256, 'hex') FROM autopilot_runs WHERE id = $1", c.RunID).
 			Scan(&runner, &version, &provider, &model, &promptSHA); err != nil || runner != "runner-a" || version != "0.1.0" || provider != "claude" ||
-			model != "claude-opus-5-5" || promptSHA != c.PromptSHA256 {
+			model != "claude-opus-5-6" || promptSHA != c.PromptSHA256 {
 			t.Fatalf("run %s %s %s %s %s, err %v", runner, version, provider, model, promptSHA, err)
 		}
 	})
@@ -782,8 +782,8 @@ func TestAutopilotCost(t *testing.T) {
 		h, pub, _ := autopilotHarness(t)
 		h.user("vera", "viewer")
 		vera := h.signedIn("vera")
-		status(t, vera.do("POST", "/api/autopilot/prices", price("claude-opus-5-5", 5, 25, 0.5, 6.25, h.now())), 403)
-		id := pub.addPrice(price("claude-opus-5-5", 5, 25, 0.5, 6.25, h.now()))
+		status(t, vera.do("POST", "/api/autopilot/prices", price("claude-opus-5-6", 5, 25, 0.5, 6.25, h.now())), 403)
+		id := pub.addPrice(price("claude-opus-5-6", 5, 25, 0.5, 6.25, h.now()))
 		list := decode[[]map[string]any](t, vera.do("GET", "/api/autopilot/prices", nil))
 		if len(list) != 1 || list[0]["id"] != float64(id) || list[0]["input_usd_per_mtok"] != float64(5) || list[0]["author"] != "user:pub" {
 			t.Fatalf("prices %v", list)
@@ -796,10 +796,10 @@ func TestAutopilotCost(t *testing.T) {
 		name  string
 		price map[string]any
 	}{
-		{"a negative price", price("claude-opus-5-5", -1, 25, 0.5, 6.25, time.Now())},
-		{"a price over $1000 per million tokens", price("claude-opus-5-5", 5, 1001, 0.5, 6.25, time.Now())},
+		{"a negative price", price("claude-opus-5-6", -1, 25, 0.5, 6.25, time.Now())},
+		{"a price over $1000 per million tokens", price("claude-opus-5-6", 5, 1001, 0.5, 6.25, time.Now())},
 		{"a price with no cache write rate, which would cost those tokens $0", func() map[string]any {
-			p := price("claude-opus-5-5", 5, 25, 0.5, 6.25, time.Now())
+			p := price("claude-opus-5-6", 5, 25, 0.5, 6.25, time.Now())
 			delete(p, "cache_write_usd_per_mtok")
 			return p
 		}()},
@@ -816,10 +816,10 @@ func TestAutopilotCost(t *testing.T) {
 	}
 	t.Run("a run is priced at the rate in effect when it started", func(t *testing.T) {
 		h, pub, agent := autopilotHarness(t)
-		then := pub.addPrice(price("claude-opus-5-5", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
+		then := pub.addPrice(price("claude-opus-5-6", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
 		c := openAndClaim(t, pub, agent)
 		h.advance(time.Minute)
-		pub.addPrice(price("claude-opus-5-5", 10, 50, 1, 12.5, h.now())) // raised after the run started
+		pub.addPrice(price("claude-opus-5-6", 10, 50, 1, 12.5, h.now())) // raised after the run started
 		providerCost := 10.5
 		status(t, agent.result(c.CaseID, resultBody(c.RunID, "attack", costUsage, &providerCost, 0)), 204)
 		var priceID, configured, provider *int64
@@ -833,10 +833,10 @@ func TestAutopilotCost(t *testing.T) {
 	})
 	t.Run("a model with no price still runs, and its cost is left unknown", func(t *testing.T) {
 		h, pub, agent := autopilotHarness(t)
-		pub.addPrice(price("claude-opus-5-5", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
-		pub.setAutopilot(map[string]any{"model": "claude-sonnet-5"})
+		pub.addPrice(price("claude-opus-5-6", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
+		pub.setAutopilot(map[string]any{"model": "claude-sonnet-5-6"})
 		c := openAndClaim(t, pub, agent)
-		if c.Model != "claude-sonnet-5" || c.Provider != "claude" {
+		if c.Model != "claude-sonnet-5-6" || c.Provider != "claude" {
 			t.Fatalf("claim %+v", c)
 		}
 		status(t, agent.result(c.CaseID, resultBody(c.RunID, "benign", costUsage, nil, 0)), 204)
@@ -854,7 +854,7 @@ func TestAutopilotCost(t *testing.T) {
 			Provider     int64 `json:"provider_usd_micros"`
 		}
 		h, pub, agent := autopilotHarness(t)
-		pub.addPrice(price("claude-opus-5-5", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
+		pub.addPrice(price("claude-opus-5-6", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
 		providerCost := 10.5
 		old := openAndClaim(t, pub, agent)
 		status(t, agent.result(old.CaseID, resultBody(old.RunID, "benign", costUsage, &providerCost, 0)), 204)
@@ -862,7 +862,7 @@ func TestAutopilotCost(t *testing.T) {
 		pub = h.signedIn("pub") // the session lapsed after 48h
 		priced := openAndClaim(t, pub, agent)
 		status(t, agent.result(priced.CaseID, resultBody(priced.RunID, "benign", costUsage, &providerCost, 0)), 204)
-		pub.setAutopilot(map[string]any{"model": "claude-sonnet-5"})
+		pub.setAutopilot(map[string]any{"model": "claude-sonnet-5-6"})
 		unpriced := openAndClaim(t, pub, agent)
 		status(t, agent.result(unpriced.CaseID, resultBody(unpriced.RunID, "benign", costUsage, nil, 0)), 204)
 		got := decode[struct {
@@ -899,7 +899,7 @@ func TestAutopilotSpendByDay(t *testing.T) {
 		ProviderUSD  int64  `json:"provider_usd_micros"`
 	}
 	h, pub, agent := autopilotHarness(t)
-	pub.addPrice(price("claude-opus-5-5", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
+	pub.addPrice(price("claude-opus-5-6", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
 	providerCost := 10.5
 	old := openAndClaim(t, pub, agent)
 	status(t, agent.result(old.CaseID, resultBody(old.RunID, "benign", costUsage, &providerCost, 0)), 204)
@@ -922,7 +922,7 @@ func TestAutopilotSpendByDay(t *testing.T) {
 	day2 := h.now().UTC().Format(time.DateOnly)
 	priced := openAndClaim(t, pub, agent)
 	status(t, agent.result(priced.CaseID, resultBody(priced.RunID, "benign", costUsage, &providerCost, 0)), 204)
-	pub.setAutopilot(map[string]any{"model": "claude-sonnet-5"})
+	pub.setAutopilot(map[string]any{"model": "claude-sonnet-5-6"})
 	unpriced := openAndClaim(t, pub, agent)
 	status(t, agent.result(unpriced.CaseID, resultBody(unpriced.RunID, "benign", costUsage, nil, 0)), 204)
 	openAndClaim(t, pub, agent) // still running: no result, so no cost yet
@@ -935,9 +935,9 @@ func TestAutopilotSpendByDay(t *testing.T) {
 	}
 	// Newest day first, then by model; the run 15 days back is outside.
 	want := []spendDay{
-		{Day: day2, Provider: "claude", Model: "claude-opus-5-5", Runs: 1, Cases: 1, Configured: 11_000_000, ProviderUSD: 10_500_000},
-		{Day: day2, Provider: "claude", Model: "claude-sonnet-5", Runs: 1, Cases: 1, UnpricedRuns: 1},
-		{Day: day1, Provider: "claude", Model: "claude-opus-5-5", Runs: 2, Cases: 1, Configured: 22_000_000, ProviderUSD: 21_000_000},
+		{Day: day2, Provider: "claude", Model: "claude-opus-5-6", Runs: 1, Cases: 1, Configured: 11_000_000, ProviderUSD: 10_500_000},
+		{Day: day2, Provider: "claude", Model: "claude-sonnet-5-6", Runs: 1, Cases: 1, UnpricedRuns: 1},
+		{Day: day1, Provider: "claude", Model: "claude-opus-5-6", Runs: 2, Cases: 1, Configured: 22_000_000, ProviderUSD: 21_000_000},
 	}
 	if !slices.Equal(*got, want) {
 		t.Fatalf("spend_days %+v, want %+v", *got, want)
@@ -993,7 +993,7 @@ func TestAutopilotPrecision(t *testing.T) {
 		if st := ruleState(t, h, id); st != "expired" {
 			t.Fatalf("rule %s", st)
 		}
-		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-5 1 correct 0 wrong"}) {
+		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-6 1 correct 0 wrong"}) {
 			t.Fatalf("precision %v", got)
 		}
 	})
@@ -1006,14 +1006,14 @@ func TestAutopilotPrecision(t *testing.T) {
 		if st := ruleState(t, h, id); st != "adopted" {
 			t.Fatalf("rule %s", st)
 		}
-		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-5 1 correct 0 wrong"}) {
+		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-6 1 correct 0 wrong"}) {
 			t.Fatalf("precision %v", got)
 		}
 	})
 	t.Run("a rule retired as a false positive counts as wrong", func(t *testing.T) {
 		h, pub, agent := autopilotHarness(t)
 		falsePositive(t, pub, enforcingRule(t, h, pub, agent))
-		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-5 0 correct 1 wrong"}) {
+		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-6 0 correct 1 wrong"}) {
 			t.Fatalf("precision %v", got)
 		}
 	})
@@ -1026,7 +1026,7 @@ func TestAutopilotPrecision(t *testing.T) {
 		if st := ruleState(t, h, id); st != "rolled_back" {
 			t.Fatalf("rule %s", st)
 		}
-		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-5 0 correct 1 wrong"}) {
+		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-6 0 correct 1 wrong"}) {
 			t.Fatalf("precision %v", got)
 		}
 	})
@@ -1062,7 +1062,7 @@ func TestAutopilotPrecision(t *testing.T) {
 	t.Run("a second model gets its own row", func(t *testing.T) {
 		h, pub, agent := autopilotHarness(t)
 		falsePositive(t, pub, enforcingRule(t, h, pub, agent))
-		pub.setAutopilot(map[string]any{"model": "claude-sonnet-5"})
+		pub.setAutopilot(map[string]any{"model": "claude-sonnet-5-6"})
 		h.advance(time.Minute) // past min_publish_interval, so the next rule goes live
 		id := liveRule(t, h, pub, agent, proposal("enforce", "account-stuffing", agentRule(`http.request.uri.path eq "/account"`, "ip")))
 		h.advance(6 * time.Minute)
@@ -1072,7 +1072,7 @@ func TestAutopilotPrecision(t *testing.T) {
 			t.Fatalf("rule %s", st)
 		}
 		falsePositive(t, pub, id)
-		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-5 0 correct 1 wrong", "claude-sonnet-5 0 correct 1 wrong"}) {
+		if got := tally(pub.precision()); !slices.Equal(got, []string{"claude-opus-5-6 0 correct 1 wrong", "claude-sonnet-5-6 0 correct 1 wrong"}) {
 			t.Fatalf("precision %v", got)
 		}
 	})
@@ -1147,7 +1147,7 @@ func TestAutopilotMetrics(t *testing.T) {
 		}
 		h.wantMetrics(lines...)
 	})
-	pub.addPrice(price("claude-opus-5-5", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
+	pub.addPrice(price("claude-opus-5-6", 5, 25, 0.5, 6.25, h.now().Add(-time.Hour)))
 	c := openAndClaim(t, pub, agent)
 	h.advance(2 * time.Minute)
 	providerCost := 10.5
@@ -1155,24 +1155,24 @@ func TestAutopilotMetrics(t *testing.T) {
 	t.Run("a finished run counts its case, tokens, cost and time", func(t *testing.T) {
 		h.wantMetrics(
 			`admin_autopilot_cases_total{trigger="investigate",verdict="attack"} 1`,
-			`admin_autopilot_llm_runs_total{provider="claude",model="claude-opus-5-5",status="ok"} 1`,
-			`admin_autopilot_llm_tokens_total{provider="claude",model="claude-opus-5-5",kind="input"} 1000000`,
-			`admin_autopilot_llm_tokens_total{provider="claude",model="claude-opus-5-5",kind="output"} 200000`,
-			`admin_autopilot_llm_tokens_total{provider="claude",model="claude-opus-5-5",kind="cache_read"} 2000000`,
-			`admin_autopilot_llm_tokens_total{provider="claude",model="claude-opus-5-5",kind="cache_write"} 0`,
-			`admin_autopilot_llm_cost_usd_total{provider="claude",model="claude-opus-5-5",source="configured"} 11`,
-			`admin_autopilot_llm_cost_usd_total{provider="claude",model="claude-opus-5-5",source="provider"} 10.5`,
+			`admin_autopilot_llm_runs_total{provider="claude",model="claude-opus-5-6",status="ok"} 1`,
+			`admin_autopilot_llm_tokens_total{provider="claude",model="claude-opus-5-6",kind="input"} 1000000`,
+			`admin_autopilot_llm_tokens_total{provider="claude",model="claude-opus-5-6",kind="output"} 200000`,
+			`admin_autopilot_llm_tokens_total{provider="claude",model="claude-opus-5-6",kind="cache_read"} 2000000`,
+			`admin_autopilot_llm_tokens_total{provider="claude",model="claude-opus-5-6",kind="cache_write"} 0`,
+			`admin_autopilot_llm_cost_usd_total{provider="claude",model="claude-opus-5-6",source="configured"} 11`,
+			`admin_autopilot_llm_cost_usd_total{provider="claude",model="claude-opus-5-6",source="provider"} 10.5`,
 			`admin_autopilot_llm_run_seconds_count{provider="claude"} 1`,
 			`admin_autopilot_llm_run_seconds_bucket{provider="claude",le="+Inf"} 1`,
 		)
 	})
 	t.Run("a model with no price is counted as unpriced", func(t *testing.T) {
-		pub.setAutopilot(map[string]any{"model": "claude-sonnet-5"})
+		pub.setAutopilot(map[string]any{"model": "claude-sonnet-5-6"})
 		pub.investigate("admin-route", "Scanning the admin pages?")
 		c := agent.claimCase()
 		status(t, agent.result(c.CaseID, resultBody(c.RunID, "benign", usage{Input: 10}, nil, 0)), 204)
 		h.wantMetrics(`admin_autopilot_llm_runs_total{provider="claude",model="unpriced",status="ok"} 1`)
-		if strings.Contains(h.metrics(), `model="claude-sonnet-5"`) {
+		if strings.Contains(h.metrics(), `model="claude-sonnet-5-6"`) {
 			t.Fatal("an unpriced model got its own label")
 		}
 	})

@@ -70,7 +70,7 @@ function caseRead(runToolsSha: string) {
     case: { id: 7, kind: 'anomaly', rule: 'ap-login-401-17', route_id: null, anomaly_id: 5, question: '', brief, state: 'done', attempts: 1, lease_until: null, run_id: 11, verdict: 'attack', summary: 'One address guessing passwords', needs_you: [], details: '', opened_by: 'system:autopilot', created_at: at, closed_at: at, ablation_of: null },
     runs: [
       {
-        id: 11, attempt: 1, runner: 'runner-a', provider: 'claude', model: 'claude-opus-5-5', prompt_sha256: contract.prompt_sha256, tools_sha256: runToolsSha, started_at: at, finished_at: at,
+        id: 11, attempt: 1, runner: 'runner-a', provider: 'claude', model: 'claude-opus-5-6', prompt_sha256: contract.prompt_sha256, tools_sha256: runToolsSha, started_at: at, finished_at: at,
         status: 'ok', error_category: '', turns: 5, tool_calls: 4, input_tokens: 12000, output_tokens: 900, cache_read_tokens: 30000, cache_write_tokens: 2000,
         configured_cost_usd_micros: 85000, provider_cost_usd_micros: 80000, telemetry_complete: true,
       },
@@ -240,13 +240,13 @@ test('the report names a changed verdict and calls not recorded', async (t) => {
     run: 11,
     recorded: {
       provider: 'claude',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       verdict: 'attack',
       tokens: { input_tokens: 12000, output_tokens: 900, cache_read_tokens: 30000, cache_write_tokens: 2000 },
       configured_usd_micros: 85000,
       provider_usd_micros: 80000,
     },
-    replay: { provider: 'claude', model: 'claude-opus-5-5', verdict: 'benign', turns: 3, tool_calls: 2, tokens: usage, provider_cost_usd: 0.02, seconds: report.replay.seconds },
+    replay: { provider: 'claude', model: 'claude-opus-5-6', verdict: 'benign', turns: 3, tool_calls: 2, tokens: usage, provider_cost_usd: 0.02, seconds: report.replay.seconds },
     differences: {
       verdict: true,
       prompt_changed: false,
@@ -297,7 +297,7 @@ test("the model gets the run's case and model, admin's prompt and tools, from a 
   const claim = seen.input?.claim;
   assert.deepEqual(
     { case_id: claim?.case_id, kind: claim?.kind, brief: claim?.brief, provider: claim?.provider, model: claim?.model, prompt: claim?.prompt, output_schema: claim?.output_schema },
-    { case_id: 7, kind: 'anomaly', brief, provider: 'claude', model: 'claude-opus-5-5', prompt, output_schema: contract.output_schema },
+    { case_id: 7, kind: 'anomaly', brief, provider: 'claude', model: 'claude-opus-5-6', prompt, output_schema: contract.output_schema },
   );
   assert.equal(new URL(seen.input?.mcpURL ?? '').hostname, '127.0.0.1');
   assert.deepEqual(

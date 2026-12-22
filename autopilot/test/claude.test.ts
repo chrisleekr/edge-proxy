@@ -13,7 +13,7 @@ const input: RunInput = {
     attempt: 1,
     lease_until: '2026-10-28T00:10:00Z',
     provider: 'claude',
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6',
     prompt: 'You are the autopilot.',
     prompt_sha256: '',
     tools_sha256: '',
@@ -88,7 +88,7 @@ test('an assistant message adds its text and each tool call', () => {
       id: 'msg_1',
       type: 'message',
       role: 'assistant',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       content: [
         { type: 'text', text: 'Reading the case', citations: null },
         { type: 'tool_use', id: 'tu_1', name: 'mcp__admin__get_case', input: {}, caller: { type: 'direct' } },
@@ -119,7 +119,7 @@ test('a tool_use event carries the tool name and input size, not the input', () 
       id: 'msg_2',
       type: 'message',
       role: 'assistant',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       content: [{ type: 'tool_use', id: 'tu_3', name: 'mcp__admin__record_learning', input, caller: { type: 'direct' } }],
       container: null,
       context_management: null,
@@ -147,7 +147,7 @@ test('the init message records the tools and MCP servers the run has', () => {
     cwd: '/tmp/autopilot-run-x',
     tools: ['mcp__admin__get_case'],
     mcp_servers: [{ name: 'admin', status: 'connected' }],
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6',
     permissionMode: 'dontAsk',
     slash_commands: [],
     output_style: 'default',
@@ -157,7 +157,7 @@ test('the init message records the tools and MCP servers the run has', () => {
     session_id: 's',
   } satisfies SDKSystemMessage;
   assert.deepEqual(claudeEvents(msg), [
-    ['init', { claude_code_version: '2.1.312', model: 'claude-opus-5-5', tools: ['mcp__admin__get_case'], mcp_servers: [{ name: 'admin', status: 'connected' }] }],
+    ['init', { claude_code_version: '2.1.312', model: 'claude-opus-5-6', tools: ['mcp__admin__get_case'], mcp_servers: [{ name: 'admin', status: 'connected' }] }],
   ]);
 });
 

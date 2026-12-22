@@ -259,13 +259,15 @@ Limits on the TTL settings:
 | `sweep_enabled` | `true` | `true`, `false` | Whether admin opens the hourly sweep. See [Cases](#cases) |
 | `review_enabled` | `true` | `true`, `false` | Whether admin opens the daily review. Off, sensors are not retired to make room for the sweep and notes are not merged; admin still re-checks every note's claim daily |
 | `anomaly_investigation_enabled` | `true` | `true`, `false` | Whether admin opens a case for a firing anomaly. Off, no case opens for an anomaly, so a notification waits only for a case already open on it; see [what the autopilot holds back](../operate/notifications.md#what-the-autopilot-holds-back) |
-| `model`, `sweep_model` | `claude-opus-5-5` | a model id | The model for cases, and for sweeps and reviews (see below) |
+| `model`, `sweep_model` | `claude-opus-5-6` | a model id | The model for cases, and for sweeps and reviews (see below) |
 | `protected_subjects` | none | up to 200 IPs, CIDRs or AS numbers | Subjects no autopilot rule may block (see below) |
 
 Notes on the settings above:
 
 - **An unused sensor** has been live at least `max_ttl` and matched no requests over the last `max_ttl`.
 - **`model` and `sweep_model`:** a model id containing `claude` runs on a runner's `claude` credential. Any other runs on `openai`. While `sweep_enabled` and `review_enabled` are both `false` and no sweep or review is queued, a missing credential for `sweep_model` raises no warning.
+- **`claude-opus-5-6` needs data retention:** Anthropic [requires 30-day data retention](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#data-retention) for it, unless your organization is eligible to use it under zero data retention. If yours can't use it, set `model` and `sweep_model` to `claude-opus-5-5`, which has no such requirement.
+- **Before you upgrade admin:** saved settings keep their models, but an installation that never saved any uses the new default models as soon as admin starts. Upgrade the runner first, since an older one may not support them. Then [add a price](#cases) for the new model: a run that finishes without one stays unpriced, even if you add it later. If you can't use the new model, save `model` and `sweep_model` with one you can use before the upgrade.
 - **`protected_subjects`:**
     - Each autopilot rule leaves the networks out of its expression on the edges. Your own rules still apply to them.
     - Together with the active exclusions, as `not ip.src in {...}`, they must fit in half of an expression (2,000 characters).

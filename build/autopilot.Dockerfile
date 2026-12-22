@@ -5,14 +5,14 @@
 # npm runs on the build host and installs the optional packages for the
 # target's OS, CPU and libc, so a multi-platform build needs no emulation
 # and each platform holds only its own glibc Claude Code binary.
-FROM --platform=$BUILDPLATFORM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS deps
+FROM --platform=$BUILDPLATFORM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS deps
 ARG TARGETARCH
 WORKDIR /app
 COPY autopilot/package.json autopilot/package-lock.json ./
 RUN cpu="${TARGETARCH}"; [ "${cpu}" = amd64 ] && cpu=x64; \
     npm ci --omit=dev --ignore-scripts --os=linux --libc=glibc --cpu="${cpu}"
 
-FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:1999add58ac3e8267655ac284abb7a518edd4bc39c2d41fa77beb50844421661
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY autopilot/package.json ./
