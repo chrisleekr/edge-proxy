@@ -34,7 +34,7 @@ variables:
   CACHE_COMPRESSION_LEVEL: fastest
 
 default:
-  image: golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
+  image: golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
   # Lets auto-cancel stop a superseded pipeline.
   interruptible: true
   # One cache per job: race, fuzz and cover builds differ, so a shared key
@@ -55,7 +55,7 @@ lint:
 # Docker for testcontainers: tests and Valkey benchmarks start real Valkey.
 .docker: &docker
   services:
-    - name: docker:29.10.2-dind@sha256:ea4198646b458d9ba65d6d44df09d10552b16f0daf72d19444efbaa0f1c5728e
+    - name: docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
       alias: docker
       # TLS off so dind starts without certificates (testcontainers GitLab guide).
       command: ["--tls=false"]
@@ -119,7 +119,7 @@ commits:
 
 docs:
   stage: check
-  image: ghcr.io/astral-sh/uv:0.13.14-python3.12-alpine@sha256:132220398959c983376f5f4190d7939565c5ef97b2df05561aeeb58fe2211549
+  image: ghcr.io/astral-sh/uv:0.14.0-python3.12-alpine@sha256:4a6eed739e4bd2b1a2f3a8103d8dc09c1132ae391f06f1368a8bfc7de1963943
   cache: []
   script:
     - ./scripts/ci/docs.sh
@@ -155,7 +155,7 @@ autopilot:
 # POSIX sh for it.
 load:
   stage: check
-  image: docker:29.10.2@sha256:ea4198646b458d9ba65d6d44df09d10552b16f0daf72d19444efbaa0f1c5728e
+  image: docker:29.10.2@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
   <<: *docker
   cache: []
   script:
@@ -170,7 +170,7 @@ load:
 # schedule before a release.
 load-full:
   stage: check
-  image: docker:29.10.2@sha256:ea4198646b458d9ba65d6d44df09d10552b16f0daf72d19444efbaa0f1c5728e
+  image: docker:29.10.2@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
   <<: *docker
   timeout: 3h
   cache: []
@@ -189,13 +189,13 @@ load-full:
 # local build and smoke test, so no dev tags are pushed.
 publish-latest:
   stage: publish
-  image: docker:29.10.2@sha256:ea4198646b458d9ba65d6d44df09d10552b16f0daf72d19444efbaa0f1c5728e
+  image: docker:29.10.2@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
   interruptible: false
   cache: []
   # Its own TLS daemon: this job sends registry credentials, unlike the test
   # jobs that share the plain-TCP one.
   services:
-    - name: docker:29.10.2-dind@sha256:ea4198646b458d9ba65d6d44df09d10552b16f0daf72d19444efbaa0f1c5728e
+    - name: docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
       alias: docker
   variables:
     DOCKER_HOST: tcp://docker:2376

@@ -127,7 +127,7 @@ services:
     build:
       context: .
       dockerfile_inline: |
-        FROM postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+        FROM postgres:19.0@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
         COPY postgres-init.sql /docker-entrypoint-initdb.d/init.sql
     environment: { POSTGRES_PASSWORD: postgres }
     healthcheck:
@@ -206,7 +206,7 @@ services:
   # make demo only: Routes in admin is built from these lines. It reads
   # Docker's socket to find edge-1's output, which a load test never needs.
   log-shipper:
-    image: timberio/vector:0.63.0-distroless-libc@sha256:5f46b23416108245581f8b87550ca1c1b23be78fb7dac9c4f51207ad03afc904
+    image: timberio/vector:0.64.0-distroless-libc@sha256:f75f686abdee401e65ea3c09f8d7cb404ee26b06716ff205b83c2835ceba1ad3
     profiles: [demo]
     command: [--config, /etc/vector/vector.yaml]
     configs: [{ source: vector, target: /etc/vector/vector.yaml }]
