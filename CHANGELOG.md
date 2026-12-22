@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.9.0](https://github.com/chrisleekr/edge-proxy/compare/v1.8.0...v1.9.0) (2026-12-22)
+
+
+### Features
+
+* **admin:** record why a rule changed and draw what a rule does ([#72](https://github.com/chrisleekr/edge-proxy/issues/72)) ([37668c2](https://github.com/chrisleekr/edge-proxy/commit/37668c248a0fcc8d03d7ac579e15d0845ebde31d))
+* **autopilot:** default to Claude Opus 5.6 and update dependencies ([#75](https://github.com/chrisleekr/edge-proxy/issues/75)) ([ed0af88](https://github.com/chrisleekr/edge-proxy/commit/ed0af888e574ae347c267bab49ebba16e6e6d78c))
+* count rate limits by body fields and match decoded query and body ([#71](https://github.com/chrisleekr/edge-proxy/issues/71)) ([66d1af4](https://github.com/chrisleekr/edge-proxy/commit/66d1af4330c12b744eecb1807048146df58074af))
+
 ## [1.8.0](https://github.com/chrisleekr/edge-proxy/compare/v1.7.0...v1.8.0) (2026-12-12)
 
 
