@@ -30,7 +30,7 @@
   "run": {
     "id": 6,
     "provider": "claude",
-    "model": "claude-opus-5-5",
+    "model": "claude-opus-5-6",
     "prompt_sha256": "5ce3c0c7a3c44d724ee1a437bec7807355c8743dd1480448d8dab8476f2640c2",
     "tools_sha256": "04a3f51edc9285629edb5459574d903f76b2e3b0f11929d3d8266b093aa68e34",
     "input_tokens": 0,

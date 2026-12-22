@@ -2253,7 +2253,7 @@ func TestNoteAblationDemotesContested(t *testing.T) {
 		if count != 1 || rule != nil || of == nil || *of != last.CaseID || !slices.Equal(withheld, []int64{n}) {
 			t.Fatalf("%d ablation cases; rule %v, ablation_of %v, withheld %v", count, rule, of, withheld)
 		}
-		if !strings.Contains(string(a.Brief), "Is someone guessing passwords?") || a.Model != "claude-opus-5-5" {
+		if !strings.Contains(string(a.Brief), "Is someone guessing passwords?") || a.Model != "claude-opus-5-6" {
 			t.Fatalf("ablation brief %s on %s", a.Brief, a.Model)
 		}
 		if ids := served(t, h.mcpSession(agentToken, a.RunID), scopeGlobal()); slices.Contains(ids, n) {

@@ -1447,7 +1447,7 @@ test("the Autopilot page shows spend by day and model, and a live rule's counts 
   await expect(spend.getByRole('heading', { name: 'By day and model', exact: true })).toBeVisible();
   await expect(spend.getByRole('columnheader')).toHaveText(['Day', 'Model', 'Runs', 'Cases', 'At your prices', 'Per case', "Provider's estimate"]);
   // The smoke has no price for its model, so a case's cost is unknown.
-  const today = spend.getByRole('row').filter({ hasText: new Date().toISOString().slice(0, 10) }).filter({ hasText: 'claude-opus-5-5' });
+  const today = spend.getByRole('row').filter({ hasText: new Date().toISOString().slice(0, 10) }).filter({ hasText: 'claude-opus-5-6' });
   await expect(today.getByRole('cell', { name: /^n\/a: \d+ unpriced$/ })).toBeVisible();
   // The rule Investigate made is logging only, until the next test retires it.
   await tab('Autopilot', 'Overview');

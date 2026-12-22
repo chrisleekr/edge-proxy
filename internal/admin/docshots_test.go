@@ -182,7 +182,7 @@ func TestDocScreenshots(t *testing.T) {
 	agent.token = agentToken
 	var watched string
 	autopilot := func() {
-		pub.addPrice(price("claude-opus-5-5", 5, 25, 0.5, 6.25, shotTime.Add(-4*24*time.Hour)))
+		pub.addPrice(price("claude-opus-5-6", 5, 25, 0.5, 6.25, shotTime.Add(-4*24*time.Hour)))
 		agent.seen()
 		// Each note cites the run's read of its rule's stats.
 		answer := func(rule, question string, in map[string]any, refused map[string]any, u usage, cost float64, notes ...map[string]any) (string, []int64) {

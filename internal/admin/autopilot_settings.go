@@ -54,7 +54,7 @@ func defaultAutopilot() AutopilotSettings {
 	return AutopilotSettings{
 		Mode: "auto", MaxEnforcing: 10, MaxSensors: 10, ObserveFor: 5 * m, DefaultTTL: 60 * m, MaxTTL: snapshot.Duration(maxOverlayTTL),
 		MaxLifetime: 7 * 24 * 60 * m, MaxBlockShare: 0.02, CasesPerHour: 20, MinPublishInterval: m,
-		Model: "claude-opus-5-5", SweepModel: "claude-opus-5-5", ProtectedSubjects: []string{},
+		Model: "claude-opus-5-6", SweepModel: "claude-opus-5-6", ProtectedSubjects: []string{},
 		SweepEnabled: true, ReviewEnabled: true, AnomalyInvestigationEnabled: true,
 	}
 }

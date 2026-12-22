@@ -178,12 +178,12 @@ func autopilotRecords(t *testing.T, owner *pgx.Conn) {
 		into *int64
 	}{
 		{`INSERT INTO autopilot_model_prices (provider, model, input_usd_micros_per_mtok, output_usd_micros_per_mtok, cache_read_usd_micros_per_mtok,
-			cache_write_usd_micros_per_mtok, effective_from, author) VALUES ('claude', 'claude-opus-5-5', 5000000, 25000000, 500000, 6250000, now(), 'user:pub')`,
+			cache_write_usd_micros_per_mtok, effective_from, author) VALUES ('claude', 'claude-opus-5-6', 5000000, 25000000, 500000, 6250000, now(), 'user:pub')`,
 			func() []any { return nil }, nil},
 		{`INSERT INTO autopilot_cases (kind, dedupe_key, state, opened_by) VALUES ('investigate', 'rule:login', 'running', 'user:pub') RETURNING id`,
 			func() []any { return nil }, &caseID},
 		{`INSERT INTO autopilot_runs (case_id, attempt, runner, runner_version, sdk_version, provider, model, prompt_sha256, tools_sha256, started_at)
-			VALUES ($1, 1, 'runner-a', '0.1.0', '1.0.0', 'claude', 'claude-opus-5-5', sha256('prompt'), sha256('tools'), now()) RETURNING id`,
+			VALUES ($1, 1, 'runner-a', '0.1.0', '1.0.0', 'claude', 'claude-opus-5-6', sha256('prompt'), sha256('tools'), now()) RETURNING id`,
 			func() []any { return []any{caseID} }, &runID},
 		{`INSERT INTO autopilot_run_results (run_id, finished_at, status, turns, tool_calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
 			transcript_bytes, transcript_sha256, events_sha256, telemetry_complete) VALUES ($1, now(), 'ok', 1, 0, 0, 0, 0, 0, 0, sha256(''), sha256(''), true)`,
