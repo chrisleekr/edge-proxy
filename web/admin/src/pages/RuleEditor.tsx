@@ -4,7 +4,7 @@ import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import { api, type Checked, type Config, type Issue, type Json, type JsonObject, type Rendered, type Rule, type Schema, useCan } from '../api';
 import { useDraft, useMoved } from '../draft';
 import { phaseOf, phases, ruleLink, rulesOf, withRule } from '../phases';
-import { Link, navigate, useLeaveGuard, useSearch } from '../router';
+import { leaveOK, Link, navigate, useLeaveGuard, useSearch } from '../router';
 import { RuleBuilder, toAST, usePreview } from '../RuleBuilder';
 import { RuleDiagram } from '../RuleDiagram';
 import { Errors, Lines, RuleForm, setField } from '../RuleForms';
@@ -161,7 +161,8 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   // The server prefixes errors with config. but not policy warnings.
   const warnings = quiet(mine(check?.checked?.warnings?.map((i) => ({ ...i, path: i.path.replace(/^(?!config\.)/, 'config.') })), base));
   const at = (f: string) => errors.filter((i) => i.path === f || i.path.startsWith(`${f}.`) || i.path.startsWith(`${f}[`));
-  useLeaveGuard(changed ? 'This rule has changes not applied to the draft. Leave and lose them?' : undefined);
+  const unapplied = changed ? 'This rule has changes not applied to the draft. Leave and lose them?' : undefined;
+  useLeaveGuard(unapplied);
   // Back to the host view this editor was opened from, if the rule is still for that host.
   const backTo = (r?: Rule) => (host && (!r || r.hosts?.includes(host)) ? `/rules?host=${encodeURIComponent(host)}` : '/rules');
   const back: [string, string] = [backTo(), 'Back to rules'];
@@ -221,6 +222,8 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
         return;
       }
     }
+    // The page's other form, which says why the rule is here, saves on its own.
+    if (!leaveOK(unapplied)) return;
     const rule: Rule = { id: ruleID, expression, ...rest };
     d.setNote(ruleID, why.trim());
     if (existing && existing.id !== ruleID) d.rename('rule', existing.id, ruleID);

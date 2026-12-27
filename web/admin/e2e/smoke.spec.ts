@@ -2794,7 +2794,13 @@ test('a rule page says what the rule does, why it is here and what its list cove
     }
     await expect(page.getByText('Not explained yet: 2 of 22.')).toBeVisible();
     await page.getByRole('button', { name: 'Save explanations' }).click();
-    await expect(page.getByRole('button', { name: 'Edit explanations' })).toBeVisible();
+    // Apply is for the list, so it asks before it drops explanations still being written.
+    await page.getByRole('button', { name: 'Edit explanations' }).click();
+    await page.getByRole('group', { name: 'Group 1' }).getByLabel('Heading').fill('Half written');
+    page.once('dialog', (dialog) => void dialog.dismiss());
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await expect(page.getByRole('group', { name: 'Group 1' }).getByLabel('Heading')).toHaveValue('Half written');
+    await page.getByRole('button', { name: 'Save explanations' }).locator('..').getByRole('button', { name: 'Cancel' }).click();
     await page.getByRole('link', { name: 'block-attack-query', exact: true }).click();
     await expect(page.getByText('The list covers: SQL injection (9), Script injection (6), Reading server files (5), not explained yet (2).')).toBeVisible();
 
@@ -2805,6 +2811,11 @@ test('a rule page says what the rule does, why it is here and what its list cove
     await why.getByRole('button', { name: 'Save' }).click();
     await expect(why).toContainText('saved another version');
     await expect(why.getByLabel('Why it is here')).toHaveValue('Mine.');
+    // A later failure shows too, beside the other person's version.
+    await page.route('**/api/rules/block-attack-query/texts', (r) => r.abort(), { times: 1 });
+    await why.getByRole('button', { name: 'Save' }).click();
+    await expect(why.getByRole('alert')).toBeVisible();
+    await expect(why).toContainText('saved another version');
     await why.getByRole('button', { name: 'Save' }).click();
     await expect(why.getByText('Mine.')).toBeVisible();
 
@@ -2818,6 +2829,13 @@ test('a rule page says what the rule does, why it is here and what its list cove
 
     // The text follows the rule to its new name.
     await page.getByLabel('Rule ID').fill('block-attacks');
+    // Apply is for the rule, so it asks before it drops a reason still being written.
+    await why.getByRole('button', { name: 'Edit' }).click();
+    await why.getByLabel('Why it is here').fill('Half written');
+    page.once('dialog', (dialog) => void dialog.dismiss());
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await expect(why.getByLabel('Why it is here')).toHaveValue('Half written');
+    await why.getByRole('button', { name: 'Cancel' }).click();
     await page.getByRole('button', { name: 'Apply to draft' }).click();
     await page.getByRole('link', { name: 'block-attacks', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Stops attack attempts in web addresses' })).toBeVisible();

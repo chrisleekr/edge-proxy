@@ -451,8 +451,15 @@ func sizeWords(n int64) string {
 	return plural(n, "byte")
 }
 
-// every writes a period as "every minute" or "every 5 minutes".
-func every(d snapshot.Duration) string { return "every " + strings.TrimPrefix(durationWords(d), "1 ") }
+// every writes a period as "every minute" or "every 5 minutes". A longer one
+// keeps its 1: "every minute 30 seconds" would read as a limit per minute.
+func every(d snapshot.Duration) string {
+	words := durationWords(d)
+	if unit, one := strings.CutPrefix(words, "1 "); one && !strings.Contains(unit, " ") {
+		words = unit
+	}
+	return "every " + words
+}
 
 // effect is a rule's sentence around the requests it is about.
 type effect struct{ before, after, more string }

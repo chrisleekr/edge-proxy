@@ -226,6 +226,8 @@ func TestDescribeRateLimit(t *testing.T) {
 		"a log only one": {edit: func(r *snapshot.RateLimitRule) { r.Action = "log" }, want: "Counts every request. Each client address may send up to 10 of these every minute. Over that, they are only recorded. It refuses nothing."},
 		"one under the kill switch": {edit: func(*snapshot.RateLimitRule) {}, kill: true,
 			want: "Counts every request. Each client address may send up to 10 of these every minute. Over that, they would be refused. The kill switch for rate limits is on, so they are only recorded."},
+		"a period of more than one unit": {edit: func(r *snapshot.RateLimitRule) { r.Period = snapshot.Duration(90 * time.Second) },
+			want: "Counts every request. Each client address may send up to 10 of these every 1 minute 30 seconds. Over that, they are refused."},
 		"a bucket with a penalty": {edit: func(r *snapshot.RateLimitRule) {
 			r.Algorithm, r.Burst, r.Penalty = "token_bucket", 5, snapshot.Duration(90*time.Second)
 		}, want: "Counts every request. Each client address may send up to 10 of these every minute on average, and at most 5 at once. Over that, they are refused for 1 minute 30 seconds."},

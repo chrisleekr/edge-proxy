@@ -72,7 +72,8 @@ export function useTexts() {
 }
 
 // useSaveTexts saves what a person wrote. When somebody else saved first,
-// theirs is what they saved, and saving again replaces it.
+// theirs is what they saved, and saving again replaces it. error is any other
+// reason the last save failed.
 export function useSaveTexts<K extends 'rules' | 'lists'>(kind: K, name: string, started: number, onSaved: () => void) {
   const qc = useQueryClient();
   const [theirs, setTheirs] = useState<Texts[K][string]>();
@@ -83,7 +84,8 @@ export function useSaveTexts<K extends 'rules' | 'lists'>(kind: K, name: string,
       if (e instanceof Problem && e.status === 409) setTheirs((await qc.fetchQuery({ ...textsQuery, staleTime: 0 }))[kind][name] as Texts[K][string]);
     },
   });
-  return { save, theirs };
+  const error = theirs && save.error instanceof Problem && save.error.status === 409 ? null : save.error;
+  return { save, theirs, error };
 }
 
 // Theirs offers what somebody else saved while this was being edited.
@@ -332,7 +334,7 @@ export function WhyHere({ id, live }: { id: string; live: boolean }) {
 function WhyForm({ id, text, onClose }: { id: string; text: Written<RuleTexts> | undefined; onClose: () => void }) {
   const [start] = useState(text);
   const [body, setBody] = useState<RuleTexts>(start?.body ?? { headline: '', why: '' });
-  const { save, theirs } = useSaveTexts('rules', id, start?.revision ?? 0, onClose);
+  const { save, theirs, error } = useSaveTexts('rules', id, start?.revision ?? 0, onClose);
   const changed = body.headline !== (start?.body.headline ?? '') || body.why !== (start?.body.why ?? '');
   useLeaveGuard(changed ? 'What you wrote about this rule is not saved. Leave and lose it?' : undefined);
   return (
@@ -349,7 +351,8 @@ function WhyForm({ id, text, onClose }: { id: string; text: Written<RuleTexts> |
         <textarea rows={4} maxLength={500} placeholder="such as: Scanners try these on every site. We refuse them before they reach the app." value={body.why} onChange={(e) => setBody({ ...body, why: e.target.value })} />
       </label>
       <p className="text-sm text-body">Everyone who can read the policy sees this. It saves now, without a publish.</p>
-      {theirs ? <Theirs by={theirs} onTake={() => setBody(theirs.body)} /> : <ErrorBox error={save.error} />}
+      {theirs && <Theirs by={theirs} onTake={() => setBody(theirs.body)} />}
+      <ErrorBox error={error} />
       <div className="flex gap-2">
         <Button type="submit" variant="primary" disabled={!changed || save.isPending}>
           Save
@@ -524,7 +527,7 @@ function GroupsForm({ list, values, text, onClose }: { list: string; values: str
   const [start] = useState(text);
   const [groups, setGroups] = useState(() => toForm(start?.body.groups));
   const [initial] = useState(() => JSON.stringify(groups));
-  const { save, theirs } = useSaveTexts('lists', list, start?.revision ?? 0, onClose);
+  const { save, theirs, error } = useSaveTexts('lists', list, start?.revision ?? 0, onClose);
   const changed = JSON.stringify(groups) !== initial;
   useLeaveGuard(changed ? 'Your explanations are not saved. Leave and lose them?' : undefined);
   const said = new Set(groups.flatMap(entriesOf));
@@ -559,11 +562,8 @@ function GroupsForm({ list, values, text, onClose }: { list: string; values: str
           Add group
         </Button>
       </div>
-      {theirs ? (
-        <Theirs by={theirs} onTake={() => setGroups(toForm(theirs.body.groups))} />
-      ) : (
-        <ErrorBox error={save.error} where={(path) => path.replace(/^groups\[(\d+)\].*/, (_, n) => `Group ${Number(n) + 1}`)} />
-      )}
+      {theirs && <Theirs by={theirs} onTake={() => setGroups(toForm(theirs.body.groups))} />}
+      <ErrorBox error={error} where={(path) => path.replace(/^groups\[(\d+)\].*/, (_, n) => `Group ${Number(n) + 1}`)} />
       <div className="flex gap-2">
         <Button type="submit" variant="primary" disabled={!changed || save.isPending}>
           Save explanations
