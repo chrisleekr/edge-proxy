@@ -1086,7 +1086,8 @@ func (s *Server) shareable(replica string, bans []edge.BanReport) ([]edge.BanRep
 func banFault(b edge.BanReport, now time.Time) string {
 	ip, err := netip.ParseAddr(b.IP)
 	switch {
-	case err != nil || ratelimit.BanKey(ip) != ip || ip.Is4In6():
+	// Compared as text, because a lift finds the row by the key's text.
+	case err != nil || ratelimit.BanKey(ip).String() != b.IP || ip.Is4In6():
 		return "its address is not one an edge bans by"
 	case !textFits(b.Rule, maxBanRule) || !textFits(b.Host, maxBanHost) || !textFits(b.Path, maxBanPath):
 		return "its text is too long or holds NUL"

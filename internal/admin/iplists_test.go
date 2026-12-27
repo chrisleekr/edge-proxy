@@ -584,6 +584,7 @@ func TestBanReportsAreValidated(t *testing.T) {
 		{"not an address", []edge.BanReport{ban("not-an-ip", now, time.Hour)}},
 		{"an IPv6 address that is not its /64", []edge.BanReport{ban("2001:db8:1:2::1", now, time.Hour)}},
 		{"a 4-in-6 address", []edge.BanReport{ban("::ffff:203.0.113.5", now, time.Hour)}},
+		{"an IPv6 address not written as a lift looks it up", []edge.BanReport{ban("2001:DB8:1:2::", now, time.Hour)}},
 		{"a path over 128 characters", []edge.BanReport{{IP: "203.0.113.5", Rule: "r", Host: "h", Path: strings.Repeat("a", 129), Start: now.UnixMilli(), End: now.UnixMilli() + 1}}},
 		{"NUL in the host", []edge.BanReport{{IP: "203.0.113.5", Rule: "r", Host: "h\x00", Path: "/", Start: now.UnixMilli(), End: now.UnixMilli() + 1}}},
 		{"ending before it starts", []edge.BanReport{ban("203.0.113.5", now, -time.Hour)}},
