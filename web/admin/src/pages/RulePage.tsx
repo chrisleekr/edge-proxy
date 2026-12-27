@@ -65,14 +65,13 @@ const textsQuery = { queryKey: ['texts'], queryFn: () => api<Texts>('GET', '/api
 export function useTexts() {
   const d = useDraft();
   const q = useQuery(textsQuery);
-  const from = (kind: 'rule' | 'list', name: string) => d.renamed.find((r) => r.kind === kind && r.to === name)?.from;
-  const was = (kind: 'rule' | 'list', name: string) => from(kind, name) ?? name;
+  const was = (kind: 'rule' | 'list', name: string) => d.renamed.find((r) => r.kind === kind && r.to === name)?.from ?? name;
   return {
     error: q.error,
     loaded: !!q.data,
-    // renaming: until the save, texts saved under this name are another's, and
-    // the save replaces them.
-    renaming: (kind: 'rule' | 'list', name: string) => from(kind, name) !== undefined,
+    // renaming: the save copies the old name's texts over the new name's, so
+    // one written under either before it would be lost or go to the other.
+    renaming: (kind: 'rule' | 'list', name: string) => d.renamed.some((r) => r.kind === kind && (r.from === name || r.to === name)),
     rule: (id: string) => own(q.data?.rules, was('rule', id)),
     list: (name: string) => own(q.data?.lists, was('list', name)),
   };

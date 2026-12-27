@@ -3678,7 +3678,7 @@ test('a text follows the rule it was written for when its old name is used again
   }, allOn);
 });
 
-test('an explanation waits for the save when an unsaved rename took the name of a saved rule or list', async () => {
+test('an explanation waits for the save when an unsaved rename took or gave up the name of a saved rule or list', async () => {
   const list = { field: 'http.user_agent', values: ['curl'] };
   await withSavedDraft({ 'slow-list': list, 'slow-other': list }, [slowRule, { ...slowRule, id: 'slow-two' }], async () => {
     for (const [page_, from, to, name, remove] of [
@@ -3697,8 +3697,19 @@ test('an explanation waits for the save when an unsaved rename took the name of 
       await page.getByLabel(name, { exact: true }).fill(to);
       await page.getByRole('button', { name: 'Apply to draft' }).click();
       await page.getByRole('link', { name: to, exact: true }).click();
-      await expect(page.getByText(/Save the draft first to (add it|explain its entries)\./)).toBeVisible();
-      await expect(page.getByRole('button', { name: /^(Add|Edit|Explain the entries)$/ }).and(page.locator(':enabled'))).toHaveCount(0);
+      const waits = async () => {
+        await expect(page.getByText(/Save the draft first to (add it|explain its entries)\./)).toBeVisible();
+        await expect(page.getByRole('button', { name: /^(Add|Edit|Explain the entries)$/ }).and(page.locator(':enabled'))).toHaveCount(0);
+      };
+      await waits();
+      // The save copies what is under the old name, so a new one there waits too.
+      if (page_ === 'Rules') {
+        await (await newAccessRule(from)).getByLabel('Value').fill('/new');
+        await page.getByLabel(/^Action/).selectOption('log');
+        await page.getByRole('button', { name: 'Apply to draft' }).click();
+      } else await addAgentList(from);
+      await page.getByRole('link', { name: from, exact: true }).click();
+      await waits();
     }
     await discardDraft();
   }, allOn);
