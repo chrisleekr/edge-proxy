@@ -2817,7 +2817,13 @@ test('a rule page says what the rule does, why it is here and what its list cove
     await why.getByRole('button', { name: 'Save' }).click();
     await expect(why.getByRole('alert')).toBeVisible();
     await expect(why).toContainText('saved another version');
+    // Taking theirs while mine is being saved would show one text and keep the other.
+    let end!: () => void;
+    const ended = new Promise<void>((r) => (end = r));
+    await page.route('**/api/rules/block-attack-query/texts', async (r) => (await ended, await r.fallback()), { times: 1 });
     await why.getByRole('button', { name: 'Save' }).click();
+    await expect(why.getByRole('button', { name: 'use theirs' })).toBeDisabled();
+    end();
     await expect(why.getByText('Mine.')).toBeVisible();
 
     // Words for a rule with a problem would be wrong, so the last ones stay, marked.
@@ -3414,6 +3420,39 @@ test('a text follows the rule it was written for when its old name is used again
     await rename('slow-tmp', 'slow-c');
     expect(await saved()).toEqual([{ kind: 'rule', from: 'slow-two', to: 'slow-c' }]);
   }, allOn);
+});
+
+test('an explanation waits for the save when an unsaved rename took the name of a saved rule or list', async () => {
+  const list = { field: 'http.user_agent', values: ['curl'] };
+  await withSavedDraft({ 'slow-list': list, 'slow-other': list }, [slowRule, { ...slowRule, id: 'slow-two' }], async () => {
+    for (const [page_, from, to, name, remove] of [
+      ['Rules', 'slow-save', 'slow-two', 'Rule ID', 'Delete rule'],
+      ['Value lists', 'slow-list', 'slow-other', 'Name', 'Delete value list'],
+    ] as const) {
+      const open = async (id: string) => {
+        await nav(page_);
+        await page.getByRole('link', { name: id, exact: true }).click();
+        if (page_ === 'Rules') await editRule();
+      };
+      await open(to);
+      await page.getByRole('button', { name: remove }).click();
+      await confirm(remove);
+      await open(from);
+      await page.getByLabel(name, { exact: true }).fill(to);
+      await page.getByRole('button', { name: 'Apply to draft' }).click();
+      await page.getByRole('link', { name: to, exact: true }).click();
+      await expect(page.getByText(/Save the draft first to (add it|explain its entries)\./)).toBeVisible();
+      await expect(page.getByRole('button', { name: /^(Add|Edit|Explain the entries)$/ }).and(page.locator(':enabled'))).toHaveCount(0);
+    }
+    await discardDraft();
+  }, allOn);
+});
+
+test('a rule with one pattern of its own says how the pattern is compared', async () => {
+  await withSavedDraft({}, [{ ...slowRule, expression: { field: 'http.request.uri.path', operator: 'wildcard', value: '/Slow*' } }], async () => {
+    await page.goto('/rules/config/slow-save');
+    await expect(page.getByText('Its path fits the pattern “/Slow*”. * stands for any text. Capital and small letters count as the same.')).toBeVisible();
+  });
 });
 
 test('a reason taken away while a save runs stays away when that save fails', async () => {

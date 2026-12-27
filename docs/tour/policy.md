@@ -52,10 +52,10 @@ A rule's page starts with what the rule is, for someone who has never seen it. I
 
 - **The title** is the headline a person wrote, with the rule's ID under it, or the ID when nobody has.
 - **The state** says whether the edges run the rule as it is on screen: **Live**, **Edited, not live yet**, **Not live yet**, or that a canary runs it, or runs it differently, for part of the clients. A change to a value list the rule uses counts as an edit.
-- **What it does** is a sentence admin writes from the rule. A condition too long for one sentence follows as a list. It follows every edit; while an edit has a problem, the last sentence stays, marked **Before your last edit**.
+- **What it does** is a sentence admin writes from the rule. It covers this rule alone: another rule that also matches can override its settings. A condition too long for one sentence follows as a list. It follows every edit; while an edit has a problem, the last sentence stays, marked **Before your last edit**.
 - **Why it is here** is written by a person, with **Add** or **Edit**. It saves at once, without a publish. Until someone writes it, the last change's reason shows there. See [Explain a rule](../use/policy.md#explain-a-rule).
 - **Last 24 hours**, or the [time range](index.md#time-range) picked, shows what the rule refused or only recorded, when it last did, and any anomaly firing or pending on it, with a link to **Notifications**. The routes it matched most on are counted by whole hours, from the edges' access logs, so they need a [log shipper](../deploy/index.md#8-ship-edge-access-logs-to-admin-optional).
-- **What it looks for** lists the values behind the sentence: a value list's entries under the headings people gave them, or the rule's own when there are many.
+- **What it looks for** lists the values behind the sentence: a value list's entries under the headings people gave them, or the rule's own when there are many. It also says how patterns are compared, such as whether capital letters count.
 - **What happens then** draws what happens to a request that matches, as steps.
 - With `autopilot.manage`, **Investigate** asks the [autopilot](../use/autopilot.md#reading-a-case) about the rule, with an optional question, and opens the case.
 - A rule's ID must be unique across all phases. **Apply to draft** stays disabled while another rule has it.
