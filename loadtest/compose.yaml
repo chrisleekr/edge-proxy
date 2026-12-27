@@ -127,7 +127,7 @@ services:
     build:
       context: .
       dockerfile_inline: |
-        FROM postgres:19.0@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
+        FROM postgres:19.0@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
         COPY postgres-init.sql /docker-entrypoint-initdb.d/init.sql
     environment: { POSTGRES_PASSWORD: postgres }
     healthcheck:
@@ -138,7 +138,7 @@ services:
       retries: 30
 
   valkey:
-    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     # Rate-limit state has TTLs and needs no persistence.
     command: [valkey-server, --save, "", --appendonly, "no"]
     healthcheck:
@@ -254,7 +254,7 @@ services:
   # Three-shard Valkey cluster, fixed IPs because nodes
   # announce addresses, not names.
   valkey-c1: &cluster-node
-    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     profiles: [cluster]
     command: [valkey-server, --cluster-enabled, "yes", --cluster-require-full-coverage, "no", --save, "", --appendonly, "no"]
     networks: { default: { ipv4_address: 10.77.0.21 } }
@@ -265,7 +265,7 @@ services:
     <<: *cluster-node
     networks: { default: { ipv4_address: 10.77.0.23 } }
   valkey-cluster-init:
-    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     profiles: [cluster]
     depends_on: [valkey-c1, valkey-c2, valkey-c3]
     command: [sh, -c, "sleep 2 && valkey-cli --cluster create 10.77.0.21:6379 10.77.0.22:6379 10.77.0.23:6379 --cluster-replicas 0 --cluster-yes"]
