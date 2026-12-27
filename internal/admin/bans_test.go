@@ -71,6 +71,11 @@ func TestABanAfterALiftCarriesTheLift(t *testing.T) {
 	if len(got.Bans) != 1 || got.Bans[0].Start != h.now().UnixMilli() || got.Bans[0].Lifted < lifted.UnixMilli() || got.Bans[0].Lifted > got.Bans[0].Start {
 		t.Fatalf("got %+v, want the new ban with the lift at %d", got.Bans, lifted.UnixMilli())
 	}
+	// An edge cut off until the new ban ended too still learns of the lift.
+	h.advance(48 * time.Hour)
+	if late := syncBans(t, e, "edge-c", held.Cursor); len(late.Bans) != 1 || late.Bans[0].Lifted != got.Bans[0].Lifted {
+		t.Fatalf("two days later: %+v, want the lift", late.Bans)
+	}
 }
 
 // The longest ban a rule can set is shared. A sync that names no edge, or holds
