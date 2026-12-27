@@ -760,7 +760,8 @@ func TestIPListLookup(t *testing.T) {
 	}
 }
 
-// Retention drops bans a week after they ended and lifts after a day.
+// Retention drops a lift once no ban it ended could still run, and the lifted
+// ban with it.
 func TestRetentionDropsOldBansAndLifts(t *testing.T) {
 	h, pub, e, _ := listHarness(t)
 	now := h.now()
@@ -772,7 +773,7 @@ func TestRetentionDropsOldBansAndLifts(t *testing.T) {
 		}
 		return n
 	}
-	for _, tc := range []struct{ days, bans, lifts int }{{1, 1, 1}, {8, 0, 1}, {29, 0, 1}, {31, 0, 0}} {
+	for _, tc := range []struct{ days, bans, lifts int }{{1, 1, 1}, {8, 1, 1}, {29, 1, 1}, {31, 0, 0}} {
 		h.advance(now.Add(time.Duration(tc.days)*24*time.Hour + time.Hour).Sub(h.now()))
 		if err := h.s.dropOldStats(t.Context()); err != nil {
 			t.Fatal(err)

@@ -76,6 +76,19 @@ func TestABanAfterALiftCarriesTheLift(t *testing.T) {
 	if late := syncBans(t, e, "edge-c", held.Cursor); len(late.Bans) != 1 || late.Bans[0].Lifted != got.Bans[0].Lifted {
 		t.Fatalf("two days later: %+v, want the lift", late.Bans)
 	}
+	// The cleanup keeps it as long as the lifted ban could still run.
+	for _, c := range []struct {
+		after time.Duration
+		want  int
+	}{{20 * 24 * time.Hour, 1}, {9 * 24 * time.Hour, 0}} {
+		h.advance(c.after)
+		if err := h.s.dropOldStats(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if late := syncBans(t, e, "edge-c", held.Cursor); len(late.Bans) != c.want {
+			t.Fatalf("%v later: %+v, want %d", c.after, late.Bans, c.want)
+		}
+	}
 }
 
 // The longest ban a rule can set is shared. A sync that names no edge, or holds
@@ -275,7 +288,7 @@ func realEdges(t *testing.T, h *harness, pub *client) (start func(name string) s
 		}
 }
 
-// Ended bans are kept for a week.
+// Ended bans nobody lifted are kept for a week.
 func TestEndedBansAreKeptForAWeek(t *testing.T) {
 	h, _, e, _ := listHarness(t)
 	syncBans(t, e, "edge-a", 0, ban("203.0.113.5", h.now(), time.Hour))

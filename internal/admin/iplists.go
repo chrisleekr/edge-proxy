@@ -57,7 +57,7 @@ const (
 	// Bounds on the text of a reported ban, in characters. The edge cuts host
 	// and path by bytes, so a cut may add a replacement character.
 	maxBanRule, maxBanHost, maxBanPath = 200, 255, 128
-	// banEndedKeep is how long an ended ban is kept.
+	// banEndedKeep is how long an ended ban nobody lifted is kept.
 	banEndedKeep = 7 * 24 * time.Hour
 	// maxBanSpan bounds a reported ban's length: the longest a rule can set.
 	maxBanSpan = snapshot.MaxBan
