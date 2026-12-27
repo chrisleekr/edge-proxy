@@ -254,7 +254,7 @@ They are kept beside the policy, not in it:
 - Everyone who can read the policy can read them.
 - The rule must be in the saved draft or live first.
 - If somebody else saves while you are typing, your text stays and you choose which one to keep.
-- They follow a rule renamed on its page. A deleted rule's texts are kept, so they are back if a revert brings the rule back, unless a rule renamed to its ID has replaced them. The audit log keeps what was replaced.
+- They follow a rule renamed on its page. A deleted rule's texts stay with its ID, so they are back if a revert brings the rule back. A new rule given that ID shows them too, and editing them there, or renaming another rule to that ID, replaces them. The audit log keeps what was replaced.
 
 **Why this change**, under **Condition and settings**, is a different text: the reason for one edit, kept in the change log.
 
