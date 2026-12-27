@@ -868,10 +868,15 @@ func TestCaptureEnds(t *testing.T) {
 		c := h.srv.edge.capture.Load()
 		hang := make(chan struct{})
 		a.with(func() { a.hang = hang })
+		// Before a report hangs, the edge would see the deadline itself.
+		waitFor(t, func() (held bool) { a.with(func() { held = a.held }); return held })
 		at(CaptureValid)
 		c.arrived.Store(0)
 		if got := h.served(); got != 200 || c.arrived.Load() != 0 {
 			t.Fatalf("status %d, %d handed over", got, c.arrived.Load())
+		}
+		if h.srv.edge.capture.Load() != c {
+			t.Fatal("ended before the request, so nothing was refused")
 		}
 		close(hang)
 		off(t, h)
