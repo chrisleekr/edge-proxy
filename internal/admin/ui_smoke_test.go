@@ -120,7 +120,7 @@ func TestUISmoke(t *testing.T) {
 	// second, and a ban an edge reported.
 	list := newFakeRanges(t, "203.0.113.50\n198.51.100.0/24\n")
 	h.trustLists(list)
-	if _, err := h.owner.Exec(t.Context(), "INSERT INTO bans (replica, ip, rule, host, path, started_at, ends_at) VALUES ('edge-smoke', '203.0.113.9', 'trap', 'www.example.com', '/wp-login.php', now(), now() + interval '1 hour')"); err != nil {
+	if _, err := h.owner.Exec(t.Context(), "INSERT INTO bans (replica, ip, rule, host, path, user_agent, started_at, ends_at, first_at, times) VALUES ('edge-smoke', '203.0.113.9', 'trap', 'www.example.com', $1, 'python-requests/2.32', now(), now() + interval '1 hour', now() - interval '3 days', 3)", "/wp-login.php<b>\u202egnp"); err != nil {
 		t.Fatal(err)
 	}
 	wg.Go(func() {

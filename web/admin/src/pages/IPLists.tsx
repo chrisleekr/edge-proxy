@@ -4,8 +4,8 @@ import { api, Problem } from '../api';
 import { Errors } from '../RuleForms';
 import { Badge, Button, Card, Check, ConfirmButton, ErrorBox, Input, Notice, Page, Pending, Table, ago, plural, when } from '../ui';
 
-// The IP lists page: lists typed in admin or downloaded for client.ip_lists, and the
-// IPs edges banned. Every number comes from admin.
+// The IP lists page: lists typed in admin or downloaded for client.ip_lists.
+// Every number comes from admin.
 
 interface Source {
   id: number;
@@ -26,17 +26,6 @@ interface Source {
   used_by: string[];
 }
 
-interface Ban {
-  ip: string;
-  rule: string;
-  host: string;
-  path: string;
-  started_at: string;
-  ends_at: string;
-  edge: string;
-  lift_pending: boolean;
-}
-
 export const ipListsQuery = { queryKey: ['ip-lists'], queryFn: () => api<Source[]>('GET', '/api/ip-lists'), refetchInterval: 60_000 };
 
 function stateOf(s: Source) {
@@ -50,10 +39,9 @@ export function IPLists({ canManage }: { canManage: boolean }) {
   return (
     <Page
       title="IP lists"
-      info={'Named lists of addresses, such as abusers or a cloud provider, and the addresses edges banned. A rule matches a list by its name, for example client.ip_lists in {"aws"}; a trap rule bans an address on every host.'}
+      info={'Named lists of addresses, such as abusers or a cloud provider. A rule matches a list by its name, for example client.ip_lists in {"aws"}. To refuse one address for a time, use Banned IPs.'}
     >
       <Lists canManage={canManage} />
-      <Bans canManage={canManage} />
     </Page>
   );
 }
@@ -308,63 +296,5 @@ function Lookup() {
       <ErrorBox error={q.error} />
       {asked && q.data && (q.data.length === 0 ? <Notice tone="green">{asked} is on none of the lists that are on.</Notice> : <Notice tone="amber">{asked} is on {q.data.map((h) => `${h.name} (${h.prefix})`).join(', ')}.</Notice>)}
     </form>
-  );
-}
-
-function Bans({ canManage }: { canManage: boolean }) {
-  const qc = useQueryClient();
-  const q = useQuery({ queryKey: ['bans'], queryFn: () => api<Ban[]>('GET', '/api/bans'), refetchInterval: 30_000 });
-  const lift = useMutation({
-    mutationFn: (ip: string) => api('POST', '/api/bans/lift', { ip }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['bans'] }),
-  });
-  const rows = q.data ?? [];
-  return (
-    <Card
-      id="bans"
-      title="Banned IPs"
-      intro="Addresses a trap rule banned, newest first, as the edges last reported them. A ban that has not ended or been lifted is listed; removing its rule sets it aside, without admin knowing. A ban lifted in the last 5 minutes is also listed, marked as still reaching the edges."
-      info="An IPv6 address is banned as its whole /64, shown by that range's first address. Every edge enforces a ban, whichever edge reported it. At most 500 are shown."
-    >
-      <div className="flex flex-col gap-3">
-        <ErrorBox error={q.error ?? lift.error} />
-        {!q.data && !q.error && <Pending error={undefined} />}
-        {q.data && rows.length === 0 && <p className="text-body">No address is banned.</p>}
-        {rows.length > 0 && (
-          <Table head={['IP', 'Rule', 'Tripped on', 'Last tripped', 'Until', 'Edge', '']}>
-            {rows.map((b) => (
-              <tr key={`${b.edge}/${b.ip}`} className="align-top">
-                <td className="font-mono">{b.ip}</td>
-                <td>{b.rule}</td>
-                <td className="min-w-48 break-all whitespace-normal">
-                  {b.host}
-                  {b.path}
-                </td>
-                <td title={when(b.started_at)}>{ago(b.started_at)}</td>
-                <td title={when(b.ends_at)}>{when(b.ends_at)}</td>
-                <td>{b.edge}</td>
-                <td>
-                  {b.lift_pending ? (
-                    <Badge tone="amber">lifted, reaching the edges</Badge>
-                  ) : (
-                    canManage && (
-                      <ConfirmButton
-                        variant="danger"
-                        title={`Lift the ban on ${b.ip}?`}
-                        action="Lift ban"
-                        confirm={<>The ban on {b.ip} ends on every edge within a few seconds. Other rules still apply, and {b.ip} is banned again if it trips the trap.</>}
-                        onConfirm={() => lift.mutate(b.ip)}
-                      >
-                        Lift ban
-                      </ConfirmButton>
-                    )
-                  )}
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      </div>
-    </Card>
   );
 }

@@ -372,8 +372,13 @@ func (a *accessLog) emit(rec accessRecord, attrs []slog.Attr, keys []string) ([]
 	}
 	// The writer formats the times, off the request path.
 	if rec.action == "banned" {
-		attrs = append(attrs, slog.String("edge.ban.rule", rec.ban.Rule), slog.String("edge.ban.since", time.UnixMilli(rec.ban.Start).UTC().Format(time.RFC3339)),
-			slog.String("edge.ban.host", hostOnly(rec.ban.Host)), slog.String("edge.ban.path", rec.ban.Path))
+		since := slog.String("edge.ban.since", time.UnixMilli(rec.ban.Start).UTC().Format(time.RFC3339))
+		if rec.ban.Rule == "" { // a person set it
+			attrs = append(attrs, slog.Bool("edge.ban.manual", true), since)
+		} else {
+			attrs = append(attrs, slog.String("edge.ban.rule", rec.ban.Rule), since,
+				slog.String("edge.ban.host", hostOnly(rec.ban.Host)), slog.String("edge.ban.path", rec.ban.Path))
+		}
 	}
 	if rec.ban.End != 0 {
 		attrs = append(attrs, slog.String("edge.ban.until", time.UnixMilli(rec.ban.End).UTC().Format(time.RFC3339)))

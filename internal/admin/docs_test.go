@@ -347,6 +347,7 @@ func TestDocsListEveryPolicyField(t *testing.T) {
 		"notifications": reflect.TypeFor[NotifySettings](),
 		"autopilot":     reflect.TypeFor[AutopilotSettings](),
 		"traffic_map":   reflect.TypeFor[TrafficMapSettings](),
+		"bans":          reflect.TypeFor[BanSettings](),
 	} {
 		settingPaths(t, &adminSettings, typ, prefix)
 	}

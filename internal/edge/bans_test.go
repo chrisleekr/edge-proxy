@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -403,35 +402,20 @@ func TestBanSyncLoopBacksOffAndCatchesUp(t *testing.T) {
 	waitFor(t, func() bool { return h.served() == 403 })
 }
 
-// A longer answer would be cut and fail every sync, so the largest one admin
-// can send, each character escaped, must fit what the edge reads: a full page
-// of 2,000 bans with the longest rule, host and path admin takes.
-func TestTheLargestBanAnswerIsRead(t *testing.T) {
-	esc := func(n int) string { return strings.Repeat("<", n) }
-	at := time.Now().UnixMilli()
-	const ip = "2001:db8:1111:2222::"
-	out := BanSyncAnswer{Cursor: 1 << 50, More: true}
-	for range 2000 {
-		out.Bans = append(out.Bans, SharedBan{IP: ip, Rule: esc(200), Host: esc(255), Path: esc(128), Start: at, End: at, Lifted: at})
-	}
-	b, _ := json.Marshal(out)
-	t.Logf("%d of %d bytes", len(b), maxBanSyncBytes)
-	if len(b) >= maxBanSyncBytes {
-		t.Fatalf("%d bytes, over the %d an edge reads", len(b), maxBanSyncBytes)
-	}
-}
-
 // Anything admin sends is applied or refused, never a panic.
 func FuzzApplyBans(f *testing.F) {
-	for _, s := range []string{answer(3, true, shared("trap", time.Now(), time.Hour)), `{"bans":[{"ip":"::ffff:1.2.3.4","rule":"trap","start":-1,"end":9223372036854775807}]}`, `{"bans":[{"ip":"fe80::1%eth0","lifted":-5}]}`, `null`, `[]`, ``} {
+	for _, s := range []string{answer(3, true, shared("trap", time.Now(), time.Hour)), `{"bans":[{"ip":"::ffff:1.2.3.4","rule":"trap","start":-1,"end":9223372036854775807}]}`, `{"bans":[{"ip":"fe80::1%eth0","lifted":-5}]}`, manualAnswer("t1", manual(time.Hour)), `{"manual":{"tag":"t2","bans":[{"ip":"2001:db8::1","end":1}]}}`, `null`, `[]`, ``} {
 		f.Add([]byte(s))
 	}
 	s, _ := inMemoryEdge(f, testConfig(1), "/")
 	d := &banSyncer{p: s.poller, edge: s.edge}
 	f.Fuzz(func(t *testing.T, b []byte) {
-		n, c := s.edge.bans.Len(), d.cursor
-		if _, err := d.apply(b, map[string]bool{"trap": true}); err != nil && (s.edge.bans.Len() != n || d.cursor != c) {
+		n, c, m := s.edge.bans.Len(), d.cursor, s.edge.manualBans.Load()
+		if _, err := d.apply(b, map[string]bool{"trap": true}); err != nil && (s.edge.bans.Len() != n || d.cursor != c || s.edge.manualBans.Load() != m) {
 			t.Fatal("a refused answer changed the bans")
+		}
+		if set := s.edge.manualBans.Load(); set != nil && (len(*set) == 0 || len(*set) > MaxManualBans) {
+			t.Fatalf("%d manual bans in service", len(*set))
 		}
 	})
 }

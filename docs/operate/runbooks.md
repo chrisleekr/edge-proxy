@@ -32,8 +32,8 @@ An edge that logs `taking traffic before IP lists loaded` or `taking traffic bef
 2. Restore Postgres, then admin. Edges pick up the active version within about a minute (their poll backs off while admin is down).
 3. Stats sent during the outage are lost; nothing else is.
 4. If you restored Postgres from a backup, it is missing every ban and lift made since. Once admin is up:
-    - A ban lifted since the backup is running again on every edge, and the audit log no longer shows the lift. Check [**Banned IPs**](../use/ip-lists.md#banned-ips) and [lift it again](#one-client-ip-is-wrongly-blocked).
-    - A ban set since the backup stays only on the edges that already hold it. They don't send it again unless the client trips the trap again, so **Banned IPs** and new edges don't have it. Restart the edges, a few at a time, so that all of them hold the same bans. Clients whose ban was lost are banned again when they next trip the trap.
+    - A ban lifted since the backup is running again on every edge, and the audit log no longer shows the lift. Check the **Banned IPs** page and [lift it again](#one-client-ip-is-wrongly-blocked).
+    - A ban set since the backup stays only on the edges that already hold it. They don't send it again unless the client trips the trap again, so the **Banned IPs** page and new edges don't have it. This is about bans that rules set. Bans that people set follow the restored database: one set since the backup ends on every edge within a few seconds, so set it again. Restart the edges, a few at a time, so that all of them hold the same bans. Clients whose ban was lost are banned again when they next trip the trap.
 
 ## Identity provider down
 
@@ -63,7 +63,7 @@ Use this when real clients get 403 or 429 and you need to find which rule answer
 
 1. Find the request in the edge [access log](monitoring.md#logs): search `msg: access` for the client's IP (`client.address`) or the `request_id` the client saw. Read `edge.action`:
     - `blocked`: an access rule's `block` setting refused it (403).
-    - `banned`: a trap rule banned the client's IP earlier, on this edge or another (403). `edge.ban.rule` names the rule. Go to [One client IP is wrongly blocked](#one-client-ip-is-wrongly-blocked).
+    - `banned`: a rule banned the client's IP earlier, on this edge or another, or a person did (403). `edge.ban.rule` names the rule, and `edge.ban.manual` marks a person's ban. Go to [One client IP is wrongly blocked](#one-client-ip-is-wrongly-blocked).
     - `rate_limited`: a rate-limit rule over its limit (429).
     - `backstop`: the edge's own per-IP limit. Go to [One client IP is wrongly blocked](#one-client-ip-is-wrongly-blocked).
     - `auth`, `path` and others: not a rule of this kind. See `edge_rejected_total` in [Monitoring](monitoring.md#edge-metrics).
@@ -88,10 +88,10 @@ Check afterwards:
 Use this when one address or one office is refused and everyone else is fine.
 
 1. Find the request in the edge [access log](monitoring.md#logs) with `client.address` set to the IP, and read `edge.action`:
-    - `banned`: a trap ban. `edge.ban.rule`, `edge.ban.since`, `edge.ban.host` and `edge.ban.path` show what tripped it.
+    - `banned`: a ban. `edge.ban.rule`, `edge.ban.since`, `edge.ban.host` and `edge.ban.path` show what tripped a rule's; `edge.ban.manual` is `true` when a person set it.
     - `blocked` or `rate_limited`: `edge.decided_by` names the rule. `client.ip_lists` shows which [IP lists](../use/ip-lists.md) hold the address, which tells you whether a list-based rule matched it.
     - `backstop`: the per-IP limit in each edge's memory.
-2. **A ban:** on **IP lists**, find the address under [**Banned IPs**](../use/ip-lists.md#banned-ips) and press **Lift ban** (it needs the `ip_lists.manage` permission). The ban ends on every edge within a few seconds and needs no publish. Restarting edges does not end a ban. For an IPv6 address the ban covers its whole /64. The address is banned again if it trips the trap again, so fix the trap rule too, or use step 3. To end every ban a bad rule set, publish the policy without that rule, or with the fixed rule under a new ID: bans follow the rule ID, so a fix under the same ID keeps them in force.
+2. **A ban:** open the address on [**Banned IPs**](../use/banned-ips.md) to see why, and press **Lift ban** (it needs the `ip_lists.manage` permission). The ban ends on every edge within a few seconds and needs no publish. Restarting edges does not end a ban. For an IPv6 address the ban covers its whole /64. The address is banned again if it trips the trap again, so fix the trap rule too, or use step 3. To end every ban a bad rule set, publish the policy without that rule, or with the fixed rule under a new ID: bans follow the rule ID, so a fix under the same ID keeps them in force.
 3. **A rule or list, as a stopgap:** add the client to **Settings → Trusted client allowlist**, then **Save draft** and **Publish**. **Publish** ships the whole draft, including anyone else's unpublished edits, so read the comparison on **Publish** first. The edge skips every access rule's `block` setting, bans and every rate-limit rule for that IP. A route that requires a JWT then lets it in without a token, and the backstop still applies ([Trusted clients](../use/policy.md#trusted-clients)). Remove the entry once the rule is fixed.
 4. **The backstop:** the allowlist does not skip it. Raise **Allow each IP … requests** or **Burst** in **Settings → Backstop**, then **Save draft** and **Publish**. **Publish** ships the whole draft, including anyone else's unpublished edits, so read the comparison on **Publish** first. Each edge counts on its own, so an office behind one address reaches the limit sooner than the fleet-wide numbers suggest ([Local backstop](../use/rate-limiting.md#local-backstop)).
 5. Add a [policy test](../use/policy.md#policy-tests) with `ip` set to the address and `rejected` set to `""`, so the exception can't regress. Backstop and ban state are not simulated, so this covers rules and the allowlist only.
@@ -99,7 +99,7 @@ Use this when one address or one office is refused and everyone else is fine.
 Check afterwards:
 
 - The client's new access lines show `edge.action: allow`, plus `edge.allowlist` with the entry if you used the allowlist.
-- **Banned IPs** marks the address as lifted for 5 minutes, then no longer lists it.
+- **Banned IPs** shows the address as **Lifted** for 5 minutes, then no longer lists it.
 - Other clients are still refused by the rule: **Stats** still shows its **Blocked** count rising.
 
 ## Stop rate limiting, blocking or JWT checks now
@@ -149,7 +149,7 @@ While bypassed, nothing the edge does applies:
 | Secret | How |
 |---|---|
 | Audit HMAC key | Add the current pair to `AUDIT_HMAC_PREVIOUS_KEYS` as `id=key`, set a new `AUDIT_HMAC_KEY_ID` and `AUDIT_HMAC_KEY`, restart admin |
-| Edge token | Create a new edge token, roll the edges with it, then revoke the old one in **Users and tokens**. If it leaked, check [**Banned IPs**](../use/ip-lists.md#banned-ips): bans sent with it stay until they end, up to 30 days, or until someone lifts them |
+| Edge token | Create a new edge token, roll the edges with it, then revoke the old one in **Users and tokens**. If it leaked, check the **Banned IPs** page: bans sent with it stay until they end, up to 30 days, or until someone lifts them |
 | Deployment edge token (`EDGE_SERVICE_TOKEN_FILE`) | Change the file for admin and the edges, then restart admin and the edges |
 | Log shipper token (`LOG_INGEST_TOKEN_FILE`) | Put the new token in admin's file and in the shipper's config, then restart admin and the shipper |
 | Autopilot runner token (`AUTOPILOT_TOKEN_FILE`) | Put the new token in admin's file and in the runner's config, then restart admin and the runner. A case whose runner can't renew its 10 minute lease in time is queued again once; on its second attempt it fails and raises [`autopilot_needs_person`](notifications.md#signals) |
@@ -161,5 +161,7 @@ While bypassed, nothing the edge does applies:
 1. Read the release notes.
 2. When the release notes say so, stop every admin replica before `admin migrate` and start the new admin after it: an older admin still running after a migration that renames stored data fails or writes rows the new release does not read.
 3. Run `admin migrate` with the new image.
-4. Roll admin, then roll edges. When edges move to a release that shares bans, each one enforces every ban in Postgres that has not ended, including bans another edge set: check [**Banned IPs**](../use/ip-lists.md#banned-ips) first and lift any that are wrong. Lifting a ban works throughout; an edge not upgraded yet applies it within about a minute. Roll the autopilot runner with admin: a runner and admin from different releases disagree on the verdict schema. An older runner refuses the newer verdict and reports the run as `invalid_output`, so admin queues the case again once and marks it `failed` if that attempt fails too; an older admin refuses a newer runner's result, so the case stays running until its lease lapses.
+4. Roll admin, then roll edges. When edges move to a release that shares bans, each one enforces every ban in Postgres that has not ended, including bans another edge set: check the **Banned IPs** page first and lift any that are wrong. An edge from before bans set by people does not enforce them, so set none until every edge is upgraded. Changing when a rule's ban ends waits for the edges too: admin refuses it while an older edge is live, because that edge would let the client through. Lifting a ban works throughout; an edge not upgraded yet applies it within about a minute. Roll the autopilot runner with admin: a runner and admin from different releases disagree on the verdict schema. An older runner refuses the newer verdict and reports the run as `invalid_output`, so admin queues the case again once and marks it `failed` if that attempt fails too; an older admin refuses a newer runner's result, so the case stays running until its lease lapses.
 5. Publish config that uses a new schema only after every edge is upgraded. Admin enforces this: it refuses the publish while any live edge can't read the schema.
+
+Before you roll admin back to a release without the **Banned IPs** page, lift the bans that people set (**Set by → A person**). That release does not send them, so edges keep the ones they have until each ends, up to the longest ban in **Settings**, or until the edge restarts, and no page shows or lifts them.

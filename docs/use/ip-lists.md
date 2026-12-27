@@ -151,19 +151,9 @@ A rule that reads `client.denylisted` is always warned about, since it matches e
 
 Many hosted clients are your own monitors and webhooks, such as Datadog, StatusCake, UptimeRobot checks and GitHub webhooks, which is why a rule names lists instead of matching "any list". Lists catch known abusers and hosted clients, not a scan from rotating residential addresses, which public lists rarely carry: use them beside a [trap rule](bots.md#trap-paths), not instead of one.
 
-## Banned IPs
-
-The same page lists **Banned IPs**: addresses a [trap rule](bots.md#trap-paths) banned, as the edges last reported them, that have not ended or been lifted. Each row shows the rule, the host and path that tripped it, and the edge. See [Banning a client](policy.md#banning-a-client) for what ends a ban early.
-
-- Every edge enforces a ban, whichever edge reported it.
-- Removing its rule sets a ban aside, without admin knowing. It applies again if a rule with that ID that sets `ban` returns before the ban ends.
-- **Lift ban** ends the ban on every edge within a few seconds; the address is banned again if it trips the trap again.
-- For an IPv6 address the ban covers its whole /64.
-- A lift ends only the ban: it does not change any rule, and it is not the allowlist, which skips blocking, bans and rate-limit rules and needs a [publish](policy.md#trusted-clients).
-
 ## Permissions and a warning
 
-- Changing lists and lifting bans needs the `ip_lists.manage` permission, which publishers and admins have, because editing a list that an always-allow or blocking rule names changes whom that rule matches without a publish. Every role that reads stats can read the page.
+- Changing lists needs the `ip_lists.manage` permission, which publishers and admins have, because editing a list that an always-allow or blocking rule names changes whom that rule matches without a publish. Every role that reads stats can read the page.
 - An [always-allow](policy.md#always-allow) rule that requires a downloaded list (names it in a positive `eq` or `in` condition the rule needs) is warned about in the editor, because whoever publishes that address then decides who skips blocks, bans and rate limits: type the addresses in a list instead.
 
 ## Default IP lists

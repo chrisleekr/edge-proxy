@@ -7,6 +7,7 @@ import { Audit } from './pages/Audit';
 import { Autopilot, AutopilotCase } from './pages/Autopilot';
 import { Dashboard } from './pages/Dashboard';
 import { Fleet, Stats } from './pages/Fleet';
+import { BannedIP, BannedIPs } from './pages/BannedIPs';
 import { IPLists } from './pages/IPLists';
 import { Memory, NoteDetail } from './pages/Memory';
 import { Notifications } from './pages/Notifications';
@@ -430,6 +431,7 @@ function Route({ path, can }: { path: string; can: (p: string) => boolean }) {
     routes: () => (parts[1] ? <RouteDetail key={path} id={Number(parts[1])} can={can} /> : <Routes can={can} />),
     fleet: () => <Fleet />,
     'ip-lists': () => <IPLists canManage={can('ip_lists.manage')} />,
+    'banned-ips': () => (parts[1] ? <BannedIP key={path} ip={decodePart(parts[1])} /> : <BannedIPs />),
     stats: () => <Stats />,
     traffic: () => <WarRoom />,
     notifications: () => <Notifications canRead={can('config.read')} canManage={can('settings.manage')} />,

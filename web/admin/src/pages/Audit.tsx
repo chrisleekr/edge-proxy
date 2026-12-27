@@ -54,6 +54,7 @@ export const said: Record<string, string> = {
   'settings.save': 'changed settings',
   'settings.guard': 'changed guard settings',
   'settings.autopilot': 'changed autopilot settings',
+  'settings.bans': 'changed the limits on bans set by people',
   'settings.traffic_map': 'changed where the edges are on the war room map',
   'user.create': 'added user',
   'user.disable': 'disabled user',
@@ -94,6 +95,8 @@ export const said: Record<string, string> = {
   'ip_list.removed': 'removed the IP list',
   'ip_list.updated': 'changed the IP list',
   'ip_list.changed': 'saw a changed IP list at',
+  'ban.created': 'banned',
+  'ban.updated': 'changed the ban on',
   'ban.lifted': 'lifted the ban on',
 };
 
@@ -101,13 +104,13 @@ export const said: Record<string, string> = {
 const categories: [string, string[]][] = [
   ['Releases', ['config.publish', 'config.revert', 'config.rollback', 'config.import', 'config.overlay_publish', 'canary.step', 'canary.promote', 'canary.abort', 'guard.rollback', 'guard.canary_abort', 'guard.alert']],
   ['Draft', ['config.save', 'config.rebase', 'config.copy_to_draft', 'config.adopt', 'config.export']],
-  ['Settings', ['settings.guard', 'settings.notifications', 'settings.renamed', 'settings.autopilot', 'settings.autopilot_price', 'settings.traffic_map']],
+  ['Settings', ['settings.guard', 'settings.notifications', 'settings.renamed', 'settings.autopilot', 'settings.autopilot_price', 'settings.traffic_map', 'settings.bans']],
   ['Anomalies', ['anomaly.fire', 'anomaly.resolve', 'attention.ack', 'attention.undo', 'attention.cleared']],
   ['Users and tokens', ['user.create', 'user.disable', 'user.roles', 'token.create', 'token.revoke', 'auth.password.change']],
   ['Sign-ins', ['auth.login.success', 'auth.login.failure', 'auth.logout', 'auth.identity.link', 'auth.identity.unlink']],
   ['Routes', ['route.delete', 'route.delete_all', 'route_pattern.create', 'route_pattern.delete']],
   ['Keys and crawlers', ['jwks.keys_changed', 'verified_bots.changed', 'verified_bots.removed']],
-  ['IP lists and bans', ['denylist.source_added', 'denylist.source_enabled', 'denylist.source_disabled', 'denylist.source_removed', 'denylist.changed', 'ip_list.added', 'ip_list.enabled', 'ip_list.disabled', 'ip_list.removed', 'ip_list.updated', 'ip_list.changed', 'ban.lifted']],
+  ['IP lists and bans', ['denylist.source_added', 'denylist.source_enabled', 'denylist.source_disabled', 'denylist.source_removed', 'denylist.changed', 'ip_list.added', 'ip_list.enabled', 'ip_list.disabled', 'ip_list.removed', 'ip_list.updated', 'ip_list.changed', 'ban.created', 'ban.updated', 'ban.lifted']],
   ['Audit log', ['audit.verify', 'audit.export']],
 ];
 

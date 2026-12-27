@@ -3,11 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -17,10 +13,6 @@ import (
 	"github.com/chrisleekr/edge-proxy/internal/edge"
 	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 )
-
-func trapRule() snapshot.ConfigRule {
-	return snapshot.ConfigRule{ID: "trap", Expression: mustParse(`starts_with(http.request.uri.path, "/wp-")`), Settings: snapshot.Settings{Block: new("block"), Ban: new(snapshot.Duration(time.Hour))}}
-}
 
 func syncBans(t *testing.T, e *client, instance string, cursor int64, bans ...edge.BanReport) edge.BanSyncAnswer {
 	t.Helper()
@@ -245,64 +237,122 @@ func TestTwoEdgesShareBans(t *testing.T) {
 	t.Logf("lift reached every edge in %v", time.Since(t0))
 }
 
-// realEdges starts edges on one admin, on the real clock. start runs one and
-// returns its URL; get is a client's status for a path.
-func realEdges(t *testing.T, h *harness, pub *client) (start func(name string) string, get func(base, path string) int) {
-	t.Helper()
-	h.s.now = time.Now
-	plain := httptest.NewServer(h.s.Handler())
-	t.Cleanup(plain.Close)
-	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	t.Cleanup(up.Close)
-	token := h.edgeToken(pub)
-	return func(name string) string {
-			cfg, err := edge.LoadConfig(env(map[string]string{"ADMIN_URL": plain.URL, "EDGE_SERVICE_TOKEN": token, "CLIENT_IP_SOURCE": "cloudfront", "TRUSTED_PROXIES": "127.0.0.1/32", "UPSTREAM_URL": up.URL, "INSTANCE": name, "DRAIN_DELAY": "1ms", "STATS_INTERVAL": "200ms"}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			pubL, _ := net.Listen("tcp", "127.0.0.1:0")
-			inL, _ := net.Listen("tcp", "127.0.0.1:0")
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() { done <- edge.New(cfg, slog.New(slog.DiscardHandler), nil).Run(ctx, pubL, inL) }()
-			t.Cleanup(func() { cancel(); <-done })
-			waitFor(t, func() bool {
-				resp, err := http.Get("http://" + inL.Addr().String() + "/readyz")
-				if err != nil {
-					return false
-				}
-				_ = resp.Body.Close()
-				return resp.StatusCode == 200
-			})
-			return "http://" + pubL.Addr().String()
-		}, func(base, path string) int {
-			req, _ := http.NewRequest("GET", base+path, nil)
-			req.Header.Set("CloudFront-Viewer-Address", "203.0.113.77:1")
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			return resp.StatusCode
-		}
+// banTimes is what admin counted for an address on one edge's row.
+func (h *harness) banTimes(replica string) (times int, runAt, firstAt time.Time) {
+	h.t.Helper()
+	if err := h.db.QueryRow(h.t.Context(), "SELECT times, run_at, first_at FROM bans WHERE replica = $1", replica).Scan(&times, &runAt, &firstAt); err != nil {
+		h.t.Fatal(err)
+	}
+	return times, runAt, firstAt
 }
 
-// Ended bans nobody lifted are kept for a week.
+// An address a rule banned again and again is counted once per ban, however
+// many edges report it, however often it renews, and under new edge names.
+func TestRepeatBansAreCountedPerAddress(t *testing.T) {
+	h, _, e, _ := listHarness(t)
+	t0 := h.now()
+	const ip = "203.0.113.5"
+	steps := []struct {
+		name, edge string
+		after      time.Duration // since the step before
+		lift       bool          // a person lifts the ban first
+		trippedAgo time.Duration
+		times      int
+		run        time.Duration // when the ban started, since t0
+	}{
+		{"first ban", "edge-a", 0, false, 0, 1, 0},
+		{"the same ban, sent again", "edge-a", 0, false, 0, 1, 0},
+		{"renewed", "edge-a", 10 * time.Minute, false, 0, 1, 0},
+		{"tripped on another edge while banned", "edge-b", 10 * time.Minute, false, 0, 1, 0},
+		{"back after it ended, on an edge with a new name", "edge-c", 2 * time.Hour, false, 0, 2, 140 * time.Minute},
+		{"back after a person lifted it", "edge-c", 10 * time.Minute, true, -time.Minute, 3, 151 * time.Minute},
+		{"a late report of the lifted ban, from an edge that was offline", "edge-d", 0, false, 5 * time.Minute, 3, 146 * time.Minute},
+	}
+	for _, s := range steps {
+		h.advance(s.after)
+		if s.lift {
+			status(t, h.signedIn("pub").do("POST", "/api/bans/lift", map[string]string{"ip": ip}), http.StatusNoContent)
+		}
+		if s.trippedAgo < 0 {
+			h.advance(-s.trippedAgo)
+			s.trippedAgo = 0
+		}
+		syncBans(t, e, s.edge, 0, ban(ip, h.now().Add(-s.trippedAgo), time.Hour))
+		times, run, first := h.banTimes(s.edge)
+		if times != s.times || run.UnixMilli() != t0.Add(s.run).UnixMilli() || first.UnixMilli() != t0.UnixMilli() {
+			t.Fatalf("%s: %d times, this one from %v, the first %v; want %d and %v", s.name, times, run.Sub(t0), first.Sub(t0), s.times, s.run)
+		}
+	}
+}
+
+// The manual bans reach an edge whose cursor is current, as an idle edge's is,
+// once; a change, an end or a lift sends the set again.
+func TestManualBansReachAnIdleEdge(t *testing.T) {
+	h, _, e, _ := listHarness(t)
+	now := h.now()
+	sync := func(cursor int64, tag string) edge.BanSyncAnswer {
+		return decode[edge.BanSyncAnswer](t, e.do("POST", "/v1/bans", edge.BanSync{Instance: "edge-a", Cursor: cursor, ManualTag: tag}))
+	}
+	syncBans(t, e, "edge-b", 0, ban("203.0.113.5", now, time.Hour))
+	first := sync(0, "")
+	if first.Manual == nil || first.Manual.Bans == nil || len(first.Manual.Bans) != 0 {
+		t.Fatalf("a new edge was not told there are none: %+v", first.Manual)
+	}
+	if a := sync(first.Cursor, first.Manual.Tag); a.Manual != nil {
+		t.Fatalf("sent without a change: %+v", a.Manual)
+	}
+	set := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := h.db.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("INSERT INTO manual_bans (ip, reason, created_by, created_at, ends_at) VALUES ('203.0.113.9', 'card testing', 'user:pub', $1, $2)", now, now.Add(time.Hour))
+	a := sync(first.Cursor, first.Manual.Tag)
+	if a.Manual == nil || len(a.Manual.Bans) != 1 || a.Manual.Bans[0] != (edge.ManualBan{IP: "203.0.113.9", Start: now.UnixMilli(), End: now.Add(time.Hour).UnixMilli()}) || a.Cursor != first.Cursor {
+		t.Fatalf("after a ban was set: %+v", a.Manual)
+	}
+	set("UPDATE manual_bans SET ends_at = $1", now.Add(time.Minute))
+	b := sync(first.Cursor, a.Manual.Tag)
+	if b.Manual == nil || b.Manual.Bans[0].End != now.Add(time.Minute).UnixMilli() {
+		t.Fatalf("after it was shortened: %+v", b.Manual)
+	}
+	h.advance(2 * time.Minute)
+	if c := sync(first.Cursor, b.Manual.Tag); c.Manual == nil || len(c.Manual.Bans) != 0 || c.Manual.Tag != first.Manual.Tag {
+		t.Fatalf("after it ended: %+v", c.Manual)
+	}
+}
+
+// Ended bans nobody lifted are kept for a week. A trap's ban a person extended stays while
+// theirs runs, since it holds the request that explains it.
 func TestEndedBansAreKeptForAWeek(t *testing.T) {
 	h, _, e, _ := listHarness(t)
-	syncBans(t, e, "edge-a", 0, ban("203.0.113.5", h.now(), time.Hour))
+	now := h.now()
+	syncBans(t, e, "edge-a", 0, ban("203.0.113.5", now, time.Hour), ban("203.0.113.6", now, time.Hour))
+	if _, err := h.db.Exec(t.Context(), "INSERT INTO manual_bans (ip, reason, created_by, created_at, ends_at) VALUES ('203.0.113.6', 'r', 'user:pub', $1, $2), ('203.0.113.7', 'r', 'user:pub', $1, $3)",
+		now, now.Add(20*24*time.Hour), now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	left := func(table string) (ips string) {
+		if err := h.db.QueryRow(t.Context(), "SELECT COALESCE(string_agg(ip, ' ' ORDER BY ip), '') FROM "+table).Scan(&ips); err != nil {
+			t.Fatal(err)
+		}
+		return ips
+	}
 	for _, s := range []struct {
-		after time.Duration
-		want  int
-	}{{7 * 24 * time.Hour, 1}, {2 * time.Hour, 0}} {
+		after        time.Duration
+		trap, manual string
+	}{
+		{7 * 24 * time.Hour, "203.0.113.5 203.0.113.6", "203.0.113.6 203.0.113.7"},
+		{2 * time.Hour, "203.0.113.6", "203.0.113.6"},
+		{13 * 24 * time.Hour, "", "203.0.113.6"},
+	} {
 		h.advance(s.after)
 		if err := h.s.dropOldStats(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		var n int
-		if err := h.db.QueryRow(t.Context(), "SELECT count(*) FROM bans").Scan(&n); err != nil || n != s.want {
-			t.Fatalf("%v later: %d bans, want %d, %v", s.after, n, s.want, err)
+		if trap, manual := left("bans"), left("manual_bans"); trap != s.trap || manual != s.manual {
+			t.Fatalf("%v later: trap %q manual %q, want %q and %q", s.after, trap, manual, s.trap, s.manual)
 		}
 	}
 }

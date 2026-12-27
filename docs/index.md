@@ -97,6 +97,7 @@ If approximate per-IP limits and static headers are all you need, a vendor alone
 | JWT validation | Check tokens against your identity providers and use claims as limit keys and headers | [Issuers and tokens](use/tokens.md) |
 | Blocking, bans, always-allow and the trusted client allowlist | Refuse, ban or exempt clients by rule | [Blocking requests](use/policy.md#blocking-requests), [Banning a client](use/policy.md#banning-a-client), [Always allow](use/policy.md#always-allow) and [Trusted clients](use/policy.md#trusted-clients) |
 | IP lists and value lists | Reusable sets of addresses and values that rules match against | [IP lists](use/ip-lists.md) and [Value lists](use/value-lists.md) |
+| Banned IPs | Addresses refused for a time, by a rule that bans or a person, with why and until when | [Banned IPs](use/banned-ips.md) |
 | Bot signals, TLS fingerprints and verified crawlers | Tell tools, stale browsers and real crawlers from people | [Bot detection](use/bots.md) and [Client signals](reference/expressions.md#client-signals) |
 | Cross-Origin Resource Sharing (CORS) | Answer preflights and set allowed origins per route | [CORS](use/cors.md) |
 | Locale detection | Pick a supported language from `Accept-Language` | [Locale](use/policy.md#locale) |

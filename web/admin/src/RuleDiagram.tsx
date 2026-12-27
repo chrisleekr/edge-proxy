@@ -235,7 +235,7 @@ function accessSteps(r: JsonObject): Step[] {
   if (s.allow === true) {
     out.push({ node: <Box tone="go" title="Let through">Every block, ban, rate limit and token requirement is skipped. A token the request sends is still checked.</Box> });
   } else if (s.block === 'block') {
-    out.push({ node: <Box tone="stop" title="Blocked: answers 403">{ban && <p>And this client IP is refused on every edge for {dur(ban)}. An IPv6 client is banned with its /64 network. A person can lift the ban on the IP lists page.</p>}</Box> });
+    out.push({ node: <Box tone="stop" title="Blocked: answers 403">{ban && <p>And this client IP is refused on every edge for {dur(ban)}. An IPv6 client is banned with its /64 network. A person can change or lift the ban under Banned IPs.</p>}</Box> });
   } else if (s.block === 'log') {
     out.push({ node: <Box tone="log" title="Logged as a block; the request goes on" /> });
   } else {

@@ -169,6 +169,22 @@ func TestDocScreenshots(t *testing.T) {
 		pub = h.signedIn("admin") // sessions last 12 hours; the steps are days apart
 		status(t, pub.save(pub.revision(), s.cfg, demo.Tests...), http.StatusOK)
 		status(t, pub.publishDraft(s.msg), http.StatusCreated)
+		if s.ago != 3*time.Hour {
+			continue
+		}
+		// Banned IPs. People set bans over the API, in time order with the
+		// publishes, so the audit log holds them. The fixture's policy has no rule
+		// that bans, so the rules' bans are not in force.
+		status(t, pub.do("POST", "/api/bans", map[string]any{"ip": "2001:db8:4:7::1", "reason": "Card testing on checkout", "duration": "24h"}), http.StatusCreated)
+		if _, err := h.owner.Exec(t.Context(), `INSERT INTO bans (replica, ip, rule, host, path, country, asn, user_agent, started_at, ends_at, run_at, first_at, times)
+			VALUES ('edge-1', '198.51.100.23', 'trap-paths', 'www.example.com', '/wp-login.php', 'NL', 64500, 'python-requests/2.32', $1, $2, $1, $3, 3),
+				('edge-2', '203.0.113.77', 'trap-paths', 'api.example.com', '/.env', 'US', 64501, 'curl/8.7.1', $1, $2, $1, $1, 1)`,
+			shotTime.Add(-50*time.Minute), shotTime.Add(23*time.Hour), shotTime.Add(-4*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		at(30 * time.Minute)
+		pub = h.signedIn("admin") // the last request is over the idle limit
+		status(t, pub.do("POST", "/api/bans", map[string]any{"ip": "198.51.100.23", "reason": "Third scan this week, provider told", "duration": "168h"}), http.StatusCreated)
 	}
 
 	// Twelve minutes ago a person asked the autopilot about login-per-ip

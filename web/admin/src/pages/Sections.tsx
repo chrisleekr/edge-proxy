@@ -5,7 +5,7 @@ import { useDraft } from '../draft';
 import { Link, navigate, useLeaveGuard } from '../router';
 import { phases, ruleLink, rulesOf } from '../phases';
 import { GuardForm, guardWhere } from '../GuardForm';
-import { Amount, Choice, Count, Errors, kindWhen, Labeled, Lines, setField, sizeUnits, timeUnits, without } from '../RuleForms';
+import { Amount, Choice, Count, Errors, kindWhen, Labeled, Lines, setField, sizeUnits, spanUnits, timeUnits, without } from '../RuleForms';
 import { Badge, Button, CanWrite, Card, Check, ConfirmButton, Editable, ErrorBox, type Field, Hint, Input, JsonEditor, Jump, Notice, Page, Pending, ReadOnlyNote, Reference } from '../ui';
 
 // The section forms edit the draft directly. The draft's own check, run by
@@ -605,7 +605,7 @@ export function Settings({ canManage }: { canManage: boolean }) {
   return (
     <Page title="Settings">
       <ReadOnlyNote />
-      <p className="max-w-prose text-body">Everything on this page saves to the draft and goes live when you publish, except Rollback guard, which applies as soon as you save it.</p>
+      <p className="max-w-prose text-body">Everything on this page saves to the draft and goes live when you publish, except {canManage ? 'Rollback guard, Where the edges are and Bans set by people, which apply' : 'Rollback guard, which applies'} as soon as you save.</p>
       <Jump
         links={[
           ['kill-switch', 'Kill switch'],
@@ -618,6 +618,7 @@ export function Settings({ canManage }: { canManage: boolean }) {
           ['locale', 'Locale'],
           ['request-headers', 'Request headers'],
           ['rollback-guard', 'Rollback guard'],
+          ...(canManage ? ([['edge-place', 'Where the edges are'], ['ban-limits', 'Bans set by people']] as [string, string][]) : []),
         ]}
       />
       <Card
@@ -866,6 +867,7 @@ export function Settings({ canManage }: { canManage: boolean }) {
       </div>
       <Guard canManage={canManage} />
       {canManage && <EdgePlace />}
+      {canManage && <BanLimits />}
     </Page>
   );
 }
@@ -929,6 +931,49 @@ function EdgePlaceForm({ edge }: { edge: Place }) {
           >
             Clear
           </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+// BanLimits sets how long and how many bans people can set. The ceilings in
+// the hints are admin's.
+type BanSettings = { max_length: Json; max_running: number | '' };
+const banWhere = (path: string) => ({ max_length: 'Longest ban', max_running: 'Most at once' })[path] ?? path;
+function BanLimits() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['ban-settings'], queryFn: () => api<BanSettings>('GET', '/api/settings/bans') });
+  const [edit, setEdit] = useState<BanSettings>();
+  useLeaveGuard(edit && 'The limits on bans set by people have changes that are not saved. Leave and lose them?');
+  const save = useMutation({
+    mutationFn: () => api('PUT', '/api/settings/bans', edit),
+    onSuccess: () => (setEdit(undefined), Promise.all([qc.invalidateQueries({ queryKey: ['ban-settings'] }), qc.invalidateQueries({ queryKey: ['bans'] })])),
+  });
+  if (!q.data) return <Pending error={q.error} />;
+  const v = edit ?? q.data;
+  return (
+    <Card
+      id="ban-limits"
+      badge={<Badge tone="amber">Applies when saved</Badge>}
+      title="Bans set by people"
+      intro="Limits on the bans people set on the Banned IPs page. How long a rule bans is set in the rule."
+      note="A limit applies to the next ban a person sets or changes. Bans that already run keep their end, even past a lower limit."
+    >
+      <form onSubmit={(e) => (e.preventDefault(), save.mutate())} className="flex flex-col items-start gap-3">
+        <Labeled label="Longest ban" hint="From 1 minute to 365 days, counted from when the ban is set or changed. Addresses change hands, so put one to block for good in an IP list." issues={[]}>
+          <Amount value={v.max_length} units={spanUnits} fallback="d" duration onChange={(x) => setEdit({ ...v, max_length: x })} />
+        </Labeled>
+        <Labeled label="Most at once" hint="From 1 to 5,000. Every edge holds all of them, and admin reads them all for each edge every second. For more addresses, use an IP list." issues={[]}>
+          <input type="number" min={1} max={5000} step={1} className="w-28" value={v.max_running} onChange={(e) => setEdit({ ...v, max_running: e.target.value === '' ? '' : Number(e.target.value) })} />
+        </Labeled>
+        <ErrorBox error={save.error} where={banWhere} />
+        {save.isSuccess && !edit && <Notice>Saved. It applies to the next ban a person sets or changes.</Notice>}
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary" disabled={!edit || v.max_length === undefined || v.max_running === '' || save.isPending}>
+            Save limits
+          </Button>
+          {edit && <Button onClick={() => (setEdit(undefined), save.reset())}>Discard changes</Button>}
         </div>
       </form>
     </Card>

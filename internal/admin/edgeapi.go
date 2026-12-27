@@ -311,25 +311,27 @@ func textOK(c edge.StatsCounts) bool {
 	return !slices.ContainsFunc(s, func(v string) bool { return strings.ContainsRune(v, 0) })
 }
 
+// edgeBelow names the live edge that reads the oldest config schema, and that
+// schema, when it is below schema, else "".
+func (s *Server) edgeBelow(ctx context.Context, q querier, schema int) (instance string, oldest int, err error) {
+	err = q.QueryRow(ctx, "SELECT max_schema, instance FROM fleet WHERE last_seen > $1 ORDER BY max_schema, instance LIMIT 1",
+		s.now().Add(-fleetWindow)).Scan(&oldest, &instance)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && oldest >= schema {
+		return "", 0, nil
+	}
+	return instance, oldest, err
+}
+
 // checkSchema refuses a config the oldest live edge can't read; that edge
 // would keep its old snapshot and the fleet would split.
 func (s *Server) checkSchema(ctx context.Context, q querier, schema int) error {
-	var oldest int
-	var instance string
-	err := q.QueryRow(ctx, "SELECT max_schema, instance FROM fleet WHERE last_seen > $1 ORDER BY max_schema, instance LIMIT 1",
-		s.now().Add(-fleetWindow)).Scan(&oldest, &instance)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	instance, oldest, err := s.edgeBelow(ctx, q, schema)
+	if err != nil || instance == "" {
 		return err
 	}
-	if schema > oldest {
-		p := fail(http.StatusConflict, fmt.Sprintf("edge %s reads config schema up to %d; upgrade it before publishing a config that needs schema %d", instance, oldest, schema))
-		p.held = "schema"
-		return p
-	}
-	return nil
+	p := fail(http.StatusConflict, fmt.Sprintf("edge %s reads config schema up to %d; upgrade it before publishing a config that needs schema %d", instance, oldest, schema))
+	p.held = "schema"
+	return p
 }
 
 // checkDeployment refuses to publish while a live edge runs with different

@@ -79,6 +79,23 @@ type settings struct {
 	lifted string
 }
 
+// activeBan returns the ban that refuses ip under v: one a person set, which
+// needs no rule, else a trap's while v has its rule. It takes no lock for the
+// first, and a version without ban rules skips the shard lookup.
+func (e *Edge) activeBan(ip netip.Addr, v *version, now int64) (ratelimit.Ban, bool) {
+	if m := e.manualBans.Load(); m != nil {
+		if b := (*m)[ratelimit.BanKey(ip)]; b.End > now {
+			return b, true
+		}
+	}
+	if len(v.banRules) > 0 {
+		if b, ok := e.bans.Get(ip, now); ok && v.banRules[b.Rule] {
+			return b, true
+		}
+	}
+	return ratelimit.Ban{}, false
+}
+
 // allowed reports a client that skips blocks, bans, rate-limit rules and a
 // required token: on the allowlist or matched by an always-allow rule.
 func (s *settings) allowed() bool { return s.allowlist != "" || s.allowRule != "" }
@@ -169,6 +186,12 @@ type Edge struct {
 	valkey    *ratelimit.Valkey // nil without VALKEY_URL
 	penalties *ratelimit.Penalties
 	bans      *ratelimit.Bans
+	// manualBans are the bans people set in admin, by ban key; nil while there
+	// are none. Apart from bans, which holds one ban per client and follows
+	// the rules, so a trap can't replace what a person decided. A new trip
+	// still sets the rule's own ban, which can end later. Admin swaps the
+	// whole map, so an edit or a lift needs no merge.
+	manualBans atomic.Pointer[map[netip.Addr]ratelimit.Ban]
 	// lists is the IP list set from admin; nil until fetched or while no
 	// list is on.
 	lists atomic.Pointer[expr.IPLists]
@@ -350,7 +373,7 @@ func (e *Edge) serve(st *reqState, r *http.Request) {
 		// The winning block rule's ban applies, so a later rule that blocks
 		// without ban overrides an earlier trap, as every setting does.
 		if cr := st.ver.c.Config.ConfigRules[st.set.blockRule]; cr.Settings.Ban != nil {
-			b := ratelimit.Ban{Rule: cr.ID, Start: st.start.UnixMilli(), End: st.start.Add(time.Duration(*cr.Settings.Ban)).UnixMilli(), Host: r.Host, Path: st.fields.path}
+			b := ratelimit.Ban{Rule: cr.ID, Start: st.start.UnixMilli(), End: st.start.Add(time.Duration(*cr.Settings.Ban)).UnixMilli(), Host: r.Host, Path: st.fields.path, Country: st.client.country, ASN: st.client.asn, UserAgent: r.UserAgent()}
 			if cur, report, ok := e.bans.Add(cl.ip, b, st.ver.banRules); ok {
 				st.ban = cur
 				if report {
@@ -369,10 +392,9 @@ func (e *Edge) serve(st *reqState, r *http.Request) {
 	case "log":
 		st.logged = true
 	}
-	// Allowlist and kill switch override bans as they override block. A
-	// version without ban rules skips the shard lookup.
-	if len(st.ver.banRules) > 0 && !st.set.allowed() && !st.ver.c.Config.KillSwitch.Block {
-		if b, ok := e.bans.Get(cl.ip, st.start.UnixMilli()); ok && st.ver.banRules[b.Rule] {
+	// Allowlist and kill switch override bans as they override block.
+	if !st.set.allowed() && !st.ver.c.Config.KillSwitch.Block {
+		if b, ok := e.activeBan(cl.ip, st.ver, st.start.UnixMilli()); ok {
 			st.ban = b
 			e.m.banHits.Add(1)
 			e.reject(st, kForbidden, reasonBanned)

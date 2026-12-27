@@ -20,10 +20,11 @@ Prometheus text at `GET :9090/metrics`, per replica.
 | `edge_jwks_refresh_total{result}` | JWKS refreshes, `ok` or `error` |
 | `edge_ban_hits_total` | Requests refused as `banned` |
 | `edge_ban_dropped_total` | Bans, set here or on another edge, not stored because the ban shard for the address was full (64 shards of 1,563 bans each, so drops can start well below 100,000 per edge); those clients are not banned on this edge |
-| `edge_ban_sync_failures_total` | Failed ban syncs with admin. While it rises, new bans hold only on the edge that set them and lifts arrive late or not at all. They are sent and fetched when a sync works again. |
+| `edge_ban_sync_failures_total` | Failed ban syncs with admin. While it rises, new bans hold only on the edge that set them and lifts arrive late or not at all. They are sent and fetched when a sync works again. It also counts a set of manual bans this edge could not use: the edge keeps the ones it holds and logs why once |
 | `edge_ip_list_entries` | Prefixes in this edge's IP list set, counted across lists; 0 while no list is on |
 | `edge_ip_list_fetch_failures_total` | IP list fetches that failed or were refused (admin unreachable, an error status, an unreadable body, a bad or repeated list name, more than 128 lists, a bad or 4-in-6 prefix, a bad lift IP, more than 500,000 prefixes, or lists that split into more than 1,048,576 names across combinations); the edge keeps its last set |
 | `edge_bans` | Entries in this edge's ban table, set here or on another edge, including ones that ended and are not yet swept |
+| `edge_manual_bans` | Bans people set in admin that this edge holds, including ones that ended since admin last sent the set |
 | `edge_allowlisted_total` | Requests from a client on the trusted client allowlist, including ones a retained check later rejected |
 | `edge_ratelimit_rules_capped_total` | Requests matching more rate-limit rules than are evaluated |
 | `edge_snapshot_loads_total` | Policy snapshots this replica activated, from admin, its cache or the bootstrap file |
@@ -159,12 +160,14 @@ Both binaries write JSON lines to stdout.
 | `edge.body_state`, `edge.body_fields` | The [request body](../reference/expressions.md#request-body) state, and the body fields rules read or count by, such as `http.request.body.json["role"]`. Never a body value | A rule read or counted by a body field, which is when the edge reads the body |
 | `edge.config_version`, `edge.cohort` | Config version and cohort: `candidate` when the request's client is in the [canary](../use/publishing.md#canary), otherwise `active` | The request got a config version |
 | `edge.allowlist` | The trusted client allowlist entry the client matched, as written in the policy | The client matched an entry, on lines that are written, so it follows `LOG_SAMPLE_RATE` like any other |
-| `edge.decided_by` | The rule that decided the request: the access rule whose `block` setting refused it, the rule behind a ban for `banned`, the rate-limit rule for `rate_limited`, `rate_limit_key` and `rate_limit_unavailable`, or the [always-allow](../use/policy.md#always-allow) rule that let it through | A rule decided it |
+| `edge.decided_by` | The rule that decided the request: the access rule whose `block` setting refused it, the rule behind a ban for `banned` (absent for a ban a person set), the rate-limit rule for `rate_limited`, `rate_limit_key` and `rate_limit_unavailable`, or the [always-allow](../use/policy.md#always-allow) rule that let it through | A rule decided it |
 | `edge.matched_rules` | Every access, rate-limit and request-header rule the request matched, in evaluation order. See [Matched rules](#matched-rules) | A rule matched |
 | `edge.logged_rules` | The IDs of the `edge.matched_rules` entries whose `result` is `logged`, the rules that only logged | Any rule only logged |
 | `edge.ban.until` | When the ban ends, RFC 3339 UTC | The request set a ban, or `edge.action` is `banned` |
 | `edge.ban.dropped: true` | The ban table was full and nothing was stored | Instead of `edge.ban.until`, when the table was full |
-| `edge.ban.rule`, `edge.ban.since`, `edge.ban.host`, `edge.ban.path` | The rule that set the ban, when the client last tripped it, and the host and path of the request that tripped it, maybe on another edge, at most 255 and 128 bytes, never the query | `edge.action` is `banned` |
+| `edge.ban.rule`, `edge.ban.host`, `edge.ban.path` | The rule that set the ban, and the host and path of the request that last tripped it, maybe on another edge, at most 255 and 128 bytes, never the query | `edge.action` is `banned` and a rule set the ban |
+| `edge.ban.since` | When the client last tripped the rule, or when a person set the ban | `edge.action` is `banned` |
+| `edge.ban.manual: true` | A person set the ban in admin, which holds the reason | `edge.action` is `banned` and a person set the ban |
 | `edge.auth` | JWT result: `verified`, `cached`, `missing`, `invalid` or `pass_no_keys` | A token check ran |
 | `edge.auth_sub` | The JWT `sub` claim, at most 256 bytes. No other claim is logged | `edge.auth` is `verified` or `cached` |
 | `network.protocol.version`, `url.scheme` | Viewer HTTP version (`1.0`, `1.1`, `2` or `3`) and scheme (`https` or `http`), from the trusted viewer headers | The deployment has a source for them |
