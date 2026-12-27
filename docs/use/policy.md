@@ -192,12 +192,13 @@ Below it are the totals, then examples to look at:
 - **Don't match:** a few of the rest, each with the condition it failed.
 - **Can't tell:** shown when a rule reads something that is not kept for a test, such as the body.
 
-Each example says what happened to the request and why it matches, then shows the JSON line as the edge logs it. The part that matched is highlighted and underlined. When the rule reads a decoded value, that text is shown above the line. `Authorization` and `Cookie` values are never shown. The query string is shown as it was sent, also when your log shipper removes secrets from it, because the edges send these requests straight to admin.
+Each example says what happened to the request and why it matches, then shows the JSON line as the edge logs it. The part that matched is highlighted and underlined. When the rule reads a decoded value, that text is shown above the line. `Authorization` and `Cookie` values are never shown. The query string is shown as it was sent, also when your log shipper removes secrets from it, because the edges send these requests straight to admin. When the match lies past the length where the log cuts a value, the text around it is shown too.
 
 If nothing matches, that says only that nothing like it arrived. Send a request the rule should match, from another tab or a terminal.
 
 What a test can't show:
 
+- What a rule with a changed ID no longer matches. The live version is found by the ID, so a rule with a new one is checked as a new rule, here and on past requests, and the page says so. Test the change under the old ID first.
 - How many requests a rate limit would refuse. It shows which requests the limit would count and by which key. To learn the rest, publish it with `log` as its action.
 - The headers a request header rule would leave. It shows which requests match.
 - What later checks would do to a request the rule no longer refuses, since they did not run on it.
@@ -212,13 +213,13 @@ Requests are kept in admin's memory for the open page only and are never saved. 
 
 Paste up to 100 lines as the edge wrote them, each on a line of its own, and choose **Check these lines**. The numbers and examples are those of a live test, counted over the lines you pasted.
 
-**With the logs in Datadog**, choose a time and **Check past requests** instead. This needs [`DATADOG_EDGE_LOGS_QUERY`](../deploy/admin.md#connectors) and the Datadog keys. Admin reads the newest 5,000 lines the rule could match, up to 7 days back and not the last 3 minutes, which may not have arrived yet. When there are more, a button checks the lines before those. One search runs at a time, for at most 30 seconds, and each is in the [audit log](../tour/admin.md#audit-log).
+**With the logs in Datadog**, choose a time and **Check past requests** instead. This needs [`DATADOG_EDGE_LOGS_QUERY`](../deploy/admin.md#connectors) and the Datadog keys. Admin reads the newest 5,000 lines the rule could match, up to 7 days back and not the last 3 minutes, which may not have arrived yet. When there are more, a button checks the lines before those. One search runs at a time, for at most 30 seconds, and each is in the [audit log](../tour/admin.md#audit-log). The examples show the whole line as Datadog holds it, with anything your log pipeline added.
 
 The page says what the numbers are worth, because a log can lack requests without showing it. It compares the requests that went through in the log with the edges' own exact counts:
 
 | The page says | What it means |
 |---|---|
-| The log is complete | Every request is logged and none is missing. The counts are exact, unless the page also says that Datadog's answer is incomplete |
+| The log holds all 1,000 requests that went through | It has as many as the edges counted, so none of those seems to be missing. Refusals are not compared, so some can be missing. When many of an access rule's own refusals are, the page says so |
 | The log holds 960 of the 1,000 requests | Up to a tenth is missing, so a count can be short by that much |
 | The numbers are estimates | The edges log a share of allowed requests ([`LOG_SAMPLE_RATE`](../deploy/edge.md)), so a line stands for several. Each number has its likely range |
 | Too few lines to tell | The same, with too few lines to notice a gap |

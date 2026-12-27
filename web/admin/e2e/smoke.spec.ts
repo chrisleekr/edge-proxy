@@ -1246,6 +1246,25 @@ test('a rule page shows its live counts over the range and its change log', asyn
   await expect(page.getByRole('heading', { name: 'Change log' })).toBeVisible();
 });
 
+test('a live rule given a new ID is checked as a new rule, and the page says so', async () => {
+  await page.goto('/rules/rate_limit/login');
+  const past = page.getByRole('region', { name: 'Past requests', exact: true });
+  const check = async () => {
+    await past.getByRole('button', { name: 'Check these lines', exact: true }).click();
+    await expect(past.getByText('1 line was checked.')).toBeVisible();
+  };
+  const asNew = past.getByText(/^The live policy has no rule with this ID, so this was checked as a new rule\./);
+  await past.getByLabel(/^Access log lines/).fill('{"time":"2026-12-26T22:05:00Z","msg":"access","http.request.method":"POST","server.address":"www.example.com","url.path":"/login","url.query":"","http.response.status_code":200,"edge.action":"allow","edge.upstream_answered":true,"client.address":"203.0.113.7","edge.config_version":1}');
+  await check();
+  await expect(asNew).toHaveCount(0);
+  await editRule();
+  await page.getByLabel('Rule ID').fill('login-2');
+  await check();
+  await expect(asNew).toBeVisible();
+  await page.getByLabel('Rule ID').fill('login');
+  await expect(asNew).toHaveCount(0);
+});
+
 test('a client a log only rule found over its limit on Stats opens its subject page, which lists that rule as a sampled estimate', async () => {
   await page.goto('/stats');
   await page.getByRole('link', { name: '198.51.100.7', exact: true }).click();
@@ -3028,6 +3047,7 @@ test('results are not those of the rule on screen once a value list it names is 
     await past.getByLabel(/^Access log lines/).fill('not a line');
     await past.getByRole('button', { name: 'Check these lines', exact: true }).click();
     await expect(past.getByText('0 lines were checked.')).toBeVisible();
+    await expect(live.getByText(/^The live policy has no rule with this ID/)).toBeVisible();
     const old = [live.getByText(/^Results are for the rule as it was at /), past.getByText('The rule or a value list has changed since. These results are for the rule as it was.')];
     for (const o of old) await expect(o).toHaveCount(0);
     await page.getByRole('button', { name: 'Discard' }).click();
@@ -3063,7 +3083,7 @@ test('past requests from Datadog are plain counts when every request is logged, 
     await expect(past.getByLabel(/^Access log lines/)).toBeHidden();
     await check.click();
     await expect(past.getByText(/^4,120 lines were checked, from /)).toBeVisible();
-    await expect(past.getByText('The log is complete: it holds all 22,250 requests that went through.')).toBeVisible();
+    await expect(past.getByText('The log holds all 22,250 requests that went through.')).toBeVisible();
     await expect(past.getByText('3 got through and would be blocked', { exact: true })).toBeVisible();
     await expect(past).not.toContainText(/estimate|at least|about \d|1 in \d/i);
     expect(asked[0]).toMatchObject({ hours: 24, phase: 'config', rule: 'block-traversal' });

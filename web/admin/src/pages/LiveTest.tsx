@@ -184,9 +184,14 @@ export function useVersion(config: Config | undefined, rule: Rule | undefined) {
   return rule && JSON.stringify(rule) + text;
 }
 
-// LiveTest offers the test and shows its results. rule is undefined while the
+// The live version of a rule is found by its ID, so without this a rule given a
+// new ID would seem to change nothing for what only the old one matches.
+export const AsNew = () => <p className="max-w-prose text-body">The live policy has no rule with this ID, so this was checked as a new rule. If you changed the ID, requests that only the old rule matches are not shown as a change.</p>;
+
+// LiveTest offers the test and shows its results. isNew is set when the live
+// policy has no rule with this ID. rule is undefined while the
 // one on screen has a problem or is being checked; config holds it in place.
-export function LiveTest({ config, phase, rule, live }: { config: Config | undefined; phase: Phase; rule: Rule | undefined; live: boolean }) {
+export function LiveTest({ config, phase, rule, live, isNew }: { config: Config | undefined; phase: Phase; rule: Rule | undefined; live: boolean; isNew: boolean }) {
   const has = useCan();
   const can = has('config.publish') && has('stats.read');
   const t = useLiveTest();
@@ -241,6 +246,7 @@ export function LiveTest({ config, phase, rule, live }: { config: Config | undef
               {!rule && <span className="text-body">Fix or finish the rule to test it.</span>}
             </div>
             <ErrorBox error={error} />
+            {run && isNew && <AsNew />}
             {run && <Results run={run} phase={phase} live={live} moved={moved} />}
           </>
         )}

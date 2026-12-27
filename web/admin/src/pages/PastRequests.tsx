@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, type Config, type Phase, type Rule, useCan } from '../api';
 import { Button, Card, ErrorBox, Notice, plural, when } from '../ui';
 import { count } from './Fleet';
-import { type Class, type Counts, Effects, type Example, Requests, useVersion } from './LiveTest';
+import { AsNew, type Class, type Counts, Effects, type Example, Requests, useVersion } from './LiveTest';
 
 interface Figure {
   lines: number;
@@ -65,7 +65,7 @@ type Asked = { lines: string } | { hours: number } | { from: string; to: string 
 // PastRequests checks the rule on screen on requests that are over: from the
 // logs in Datadog where admin can read them, or on lines a person pastes. rule
 // is undefined while the one on screen has a problem or is being checked.
-export function PastRequests({ config, phase, rule }: { config: Config | undefined; phase: Phase; rule: Rule | undefined }) {
+export function PastRequests({ config, phase, rule, isNew }: { config: Config | undefined; phase: Phase; rule: Rule | undefined; isNew: boolean }) {
   const has = useCan();
   const can = has('config.publish') && has('stats.read');
   const sources = useQuery({ queryKey: ['past-requests'], queryFn: () => api<{ missing: string[] }>('GET', '/api/past-requests'), enabled: can, staleTime: Infinity });
@@ -153,6 +153,7 @@ export function PastRequests({ config, phase, rule }: { config: Config | undefin
           </div>
         )}
         <ErrorBox error={error} />
+        {result && isNew && <AsNew />}
         {result && <Results key={result.id} r={result} phase={phase} moved={!!rule && version !== result.version} older={busy || !rule ? undefined : (from, to) => void check({ from, to })} />}
       </div>
     </Card>
@@ -210,7 +211,7 @@ function Worth({ log }: { log: Log }) {
   const got = log.rate ? `about ${count(log.logged.about)}` : count(log.logged.about);
   const share = `The edges log ${oneIn(log.rate ?? 1)} allowed requests, so the numbers below are ${log.partial ? 'the least there were' : 'estimates'}.`;
   const words: Record<Log['check'], ReactNode> = {
-    complete: log.rate ? `${share} The log agrees with what the edges counted.` : log.partial ? `The log holds ${got} of the ${count(c)} requests that went through, but not all of them may have been read.` : log.logged.about >= c ? `The log is complete: it holds all ${count(c)} requests that went through.` : `The log holds ${got} of the ${count(c)} requests that went through.`,
+    complete: log.rate ? `${share} The log agrees with what the edges counted.` : log.partial ? `The log holds ${got} of the ${count(c)} requests that went through, but not all of them may have been read.` : log.logged.about >= c ? `The log holds all ${count(c)} requests that went through.` : `The log holds ${got} of the ${count(c)} requests that went through.`,
     too_few: `${share} There are too few lines to tell whether the log is complete.`,
     incomplete: `Requests are missing from the log: ${count(c)} went through, and it accounts for ${got}. So the numbers below are the least there were.`,
     no_allowed: `Allowed requests are not in the log: ${count(c)} went through, and it accounts for ${got}. So this can't show whether visitors would be blocked. Use the live test.`,
