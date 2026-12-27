@@ -1258,11 +1258,16 @@ test('a live rule given a new ID is checked as a new rule, and the page says so'
   await check();
   await expect(asNew).toHaveCount(0);
   await editRule();
+  const moved = past.getByText('The rule or a value list has changed since. These results are for the rule as it was.');
   await page.getByLabel('Rule ID').fill('login-2');
+  // The result on screen is still that of the live rule, until the next check.
+  await expect(moved).toBeVisible();
+  await expect(asNew).toHaveCount(0);
   await check();
   await expect(asNew).toBeVisible();
   await page.getByLabel('Rule ID').fill('login');
-  await expect(asNew).toHaveCount(0);
+  await expect(moved).toBeVisible();
+  await expect(asNew).toBeVisible();
 });
 
 test('a client a log only rule found over its limit on Stats opens its subject page, which lists that rule as a sampled estimate', async () => {
