@@ -188,8 +188,9 @@ type Edge struct {
 	bans      *ratelimit.Bans
 	// manualBans are the bans people set in admin, by ban key; nil while there
 	// are none. Apart from bans, which holds one ban per client and follows
-	// the rules: a trap can't replace or outlast what a person decided, and
-	// admin swaps the whole map, so an edit or a lift needs no merge.
+	// the rules, so a trap can't replace what a person decided. A new trip
+	// still sets the rule's own ban, which can end later. Admin swaps the
+	// whole map, so an edit or a lift needs no merge.
 	manualBans atomic.Pointer[map[netip.Addr]ratelimit.Ban]
 	// lists is the IP list set from admin; nil until fetched or while no
 	// list is on.
