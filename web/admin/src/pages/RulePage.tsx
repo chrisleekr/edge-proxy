@@ -65,10 +65,14 @@ const textsQuery = { queryKey: ['texts'], queryFn: () => api<Texts>('GET', '/api
 export function useTexts() {
   const d = useDraft();
   const q = useQuery(textsQuery);
-  const was = (kind: 'rule' | 'list', name: string) => d.renamed.find((r) => r.kind === kind && r.to === name)?.from ?? name;
+  const from = (kind: 'rule' | 'list', name: string) => d.renamed.find((r) => r.kind === kind && r.to === name)?.from;
+  const was = (kind: 'rule' | 'list', name: string) => from(kind, name) ?? name;
   return {
     error: q.error,
     loaded: !!q.data,
+    // renaming: until the save, texts saved under this name are another's, and
+    // the save replaces them.
+    renaming: (kind: 'rule' | 'list', name: string) => from(kind, name) !== undefined,
     rule: (id: string) => own(q.data?.rules, was('rule', id)),
     list: (name: string) => own(q.data?.lists, was('list', name)),
   };
@@ -251,17 +255,18 @@ function Fold({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-// LooksFor lists the values behind each line that only counts them.
+// LooksFor lists the values behind each line that only counts them, and says
+// how a line's patterns are compared.
 export function LooksFor({ said, config }: { said: Described | undefined; config: Config }) {
   const t = useTexts();
   const lists = (config.global.lists ?? {}) as Lists;
-  const lines = said?.conditions ? leaves(said.conditions).filter((c) => c.values || (c.list && Object.hasOwn(lists, c.list))) : [];
+  const lines = said?.conditions ? leaves(said.conditions).filter((c) => c.values || c.notes || (c.list && Object.hasOwn(lists, c.list))) : [];
   if (lines.length === 0) return null;
   return (
     <Card title="What it looks for">
       <ul className="flex flex-col gap-6 text-sm">
         {lines.map((c, i) => {
-          const { groups, rest } = grouped(c.values ?? lists[c.list!]!.values, c.list ? t.list(c.list)?.body.groups : undefined);
+          const { groups, rest } = grouped(c.values ?? own(lists, c.list ?? '')?.values ?? [], c.list ? t.list(c.list)?.body.groups : undefined);
           return (
             <li key={i} className="flex flex-col gap-3">
               <p className="max-w-prose text-body">
@@ -273,7 +278,7 @@ export function LooksFor({ said, config }: { said: Described | undefined; config
                   <Entries values={g.values} />
                 </Fold>
               ))}
-              {groups.length === 0 ? <Entries values={rest} /> : rest.length > 0 && <Fold title={`Not explained yet (${rest.length})`}><Entries values={rest} /></Fold>}
+              {groups.length === 0 ? rest.length > 0 && <Entries values={rest} /> : rest.length > 0 && <Fold title={`Not explained yet (${rest.length})`}><Entries values={rest} /></Fold>}
               {c.list && (
                 <p>
                   <Link to={`/value-lists/${encodeURIComponent(c.list)}`} className="font-medium text-heading underline">
@@ -299,7 +304,7 @@ export function WhyHere({ id, live }: { id: string; live: boolean }) {
   const [editing, setEditing] = useState(false);
   const text = t.rule(id);
   // The server keeps texts only for a rule that is saved or live.
-  const known = live || (['config_rules', 'rate_limit_rules', 'request_header_rules'] as const).some((k) => rulesOf(d.draft.config, k).some((r) => r.id === id));
+  const known = !t.renaming('rule', id) && (live || (['config_rules', 'rate_limit_rules', 'request_header_rules'] as const).some((k) => rulesOf(d.draft.config, k).some((r) => r.id === id)));
   if (!t.loaded) return <ErrorBox error={t.error} />;
   return (
     <section aria-label="Why it is here" className="flex flex-col gap-2 border-t border-line pt-4">
@@ -319,6 +324,7 @@ export function WhyHere({ id, live }: { id: string; live: boolean }) {
           <p className="text-sm text-muted">
             {who(text.updated_by)}, {when(text.updated_at)}
           </p>
+          {canWrite && !known && <p className="text-body">Save the draft first to change it.</p>}
         </>
       ) : (
         <>
@@ -354,9 +360,9 @@ function WhyForm({ id, text, onClose }: { id: string; text: Written<RuleTexts> |
           <span className="font-medium text-heading">Why it is here</span>
           <textarea rows={4} maxLength={500} placeholder="such as: Scanners try these on every site. We refuse them before they reach the app." value={body.why} onChange={(e) => setBody({ ...body, why: e.target.value })} />
         </label>
+        <p className="text-sm text-body">Everyone who can read the policy sees this. It saves now, without a publish.</p>
+        {theirs && <Theirs by={theirs} onTake={() => setBody(theirs.body)} />}
       </fieldset>
-      <p className="text-sm text-body">Everyone who can read the policy sees this. It saves now, without a publish.</p>
-      {theirs && <Theirs by={theirs} onTake={() => setBody(theirs.body)} />}
       <ErrorBox error={error} />
       <div className="flex gap-2">
         <Button type="submit" variant="primary" disabled={!changed || save.isPending}>
@@ -484,7 +490,7 @@ export function Explained({ list }: { list: string }) {
   const { groups, rest } = grouped(saved?.values ?? [], text?.body.groups);
   return (
     <Card id="explained" title="What the entries mean" info="Headings for the entries, shown on the page of every rule that uses the list. They save at once, without a publish, and no edge gets them.">
-      {!saved ? (
+      {!saved || t.renaming('list', list) ? (
         <p className="text-sm text-body">Save the draft first to explain its entries.</p>
       ) : !t.loaded ? (
         <ErrorBox error={t.error} />
@@ -570,8 +576,8 @@ function GroupsForm({ list, values, text, onClose }: { list: string; values: str
             Add group
           </Button>
         </div>
+        {theirs && <Theirs by={theirs} onTake={() => setGroups(toForm(theirs.body.groups))} />}
       </fieldset>
-      {theirs && <Theirs by={theirs} onTake={() => setGroups(toForm(theirs.body.groups))} />}
       <ErrorBox error={error} where={(path) => path.replace(/^groups\[(\d+)\].*/, (_, n) => `Group ${Number(n) + 1}`)} />
       <div className="flex gap-2">
         <Button type="submit" variant="primary" disabled={!changed || save.isPending}>
