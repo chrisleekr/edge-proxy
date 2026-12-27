@@ -12,7 +12,8 @@ const here = () => loc().pathname + loc().search;
 
 // Screens holding edits that leaving would lose register a message here.
 const guards = new Set<{ message: string }>();
-const leaveOK = () => [...guards].every((g) => confirm(g.message));
+// leaveOK asks every guard but own, the one of a form whose changes are kept.
+export const leaveOK = (own?: string) => [...guards].every((g) => g.message === own || confirm(g.message));
 
 // Back and forward have already moved the URL when popstate fires, so a
 // refusal puts the screen's URL back. Registered at load, this runs before

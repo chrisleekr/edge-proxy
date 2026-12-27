@@ -208,7 +208,9 @@ func (s *Server) putTexts(w http.ResponseWriter, r *http.Request, p *principal, 
 	var saved int64
 	err := s.change(ctx, p.actor, func(tx pgx.Tx) (admindb.Event, error) {
 		var configs []*snapshot.Config
-		d, err := s.loadDraft(ctx, tx, false)
+		// Locked, so a draft save that renames name either copies this text or
+		// is seen here: a text saved in between would stay on the old name.
+		d, err := s.loadDraft(ctx, tx, true)
 		if err != nil {
 			return admindb.Event{}, err
 		}
@@ -255,22 +257,37 @@ type rename struct {
 	To   string `json:"to"`
 }
 
-// copyTexts gives what people wrote about a renamed rule or list to its new
-// name, and returns what it changed for the audit row. The old name keeps its
-// texts: it is live until the draft is published, and a revert brings it back.
-func (s *Server) copyTexts(ctx context.Context, tx pgx.Tx, renames []rename, c *snapshot.Config) ([]map[string]any, error) {
+// blankTexts is each kind's text with nothing written.
+var blankTexts = map[string]any{"rule": ruleTexts{}, "list": listTexts{Groups: []listGroup{}}}
+
+func hasNamed(c *snapshot.Config, kind, name string) bool {
+	if kind == "list" {
+		_, ok := c.Global.Lists[name]
+		return ok
+	}
+	return kind == "rule" && hasRule(c, name)
+}
+
+// copyTexts gives what people wrote about a rule or list of the draft was to
+// its new name in c, and returns what it changed for the audit row. The old
+// name keeps its texts: it is live until the draft is published, and a revert
+// brings it back. A new name loses the text of whoever had it before, even
+// when nothing was written about the one that takes it.
+func (s *Server) copyTexts(ctx context.Context, tx pgx.Tx, actor string, renames []rename, was, c *snapshot.Config) ([]map[string]any, error) {
 	if len(renames) > maxNotes {
 		return nil, fail(http.StatusUnprocessableEntity, fmt.Sprintf("renamed must hold at most %d names", maxNotes))
 	}
 	var out []map[string]any
 	var kinds, froms, tos []string
+	var blanks []any
 	// From the last, which has the name now when several took it in turn. A
 	// name is copied once, so a repeated rename can't fill the audit row.
 	seen := map[[3]string]bool{}
 	for _, n := range slices.Backward(renames) {
-		_, isList := c.Global.Lists[n.To]
-		if (n.Kind == "rule" && !hasRule(c, n.To)) || (n.Kind == "list" && !isList) || n.From == n.To {
-			continue // the rename did not reach the draft being saved
+		if !hasNamed(was, n.Kind, n.From) || !hasNamed(c, n.Kind, n.To) || n.From == n.To {
+			// Made since the last save, so it never had the text kept under its
+			// first name, or the rename did not reach the draft being saved.
+			continue
 		}
 		from, to := [3]string{n.Kind, "from", n.From}, [3]string{n.Kind, "to", n.To}
 		if seen[from] || seen[to] {
@@ -282,16 +299,19 @@ func (s *Server) copyTexts(ctx context.Context, tx pgx.Tx, renames []rename, c *
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
-		kinds, froms, tos = append(kinds, n.Kind), append(froms, n.From), append(tos, n.To)
+		kinds, froms, tos, blanks = append(kinds, n.Kind), append(froms, n.From), append(tos, n.To), append(blanks, blankTexts[n.Kind])
 		out = append(out, map[string]any{"kind": n.Kind, "from": n.From, "to": n.To, "before": before})
 	}
 	// In one statement, which reads every text before it replaces any: a name
 	// can be given up by one rule and taken by another.
 	rows, err := tx.Query(ctx, `INSERT INTO policy_texts AS t (kind, name, body, updated_by, updated_at, revision)
-		SELECT p.kind, n.new, p.body, p.updated_by, p.updated_at, 1
-		FROM unnest($1::text[], $2::text[], $3::text[]) AS n (kind, old, new) JOIN policy_texts p ON p.kind = n.kind AND p.name = n.old
+		SELECT n.kind, n.new, COALESCE(p.body, n.blank), COALESCE(p.updated_by, $5), COALESCE(p.updated_at, $6), 1
+		FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[]) AS n (kind, old, new, blank)
+		LEFT JOIN policy_texts p ON p.kind = n.kind AND p.name = n.old
+		LEFT JOIN policy_texts t ON t.kind = n.kind AND t.name = n.new
+		WHERE p.name IS NOT NULL OR t.body <> n.blank
 		ON CONFLICT (kind, name) DO UPDATE SET body = EXCLUDED.body, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at, revision = t.revision + 1
-		RETURNING kind, name, body`, kinds, froms, tos)
+		RETURNING kind, name, body`, kinds, froms, tos, blanks, actor, s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +324,7 @@ func (s *Server) copyTexts(ctx context.Context, tx pgx.Tx, renames []rename, c *
 	}); err != nil {
 		return nil, err
 	}
-	// Nobody wrote anything about the rest.
+	// Nobody wrote anything about the rest, under either name.
 	return slices.DeleteFunc(out, func(m map[string]any) bool {
 		m["after"] = after[[2]string{m["kind"].(string), m["to"].(string)}]
 		return m["after"] == nil

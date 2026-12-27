@@ -4,7 +4,7 @@ import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import { api, type Checked, type Config, type Issue, type Json, type JsonObject, type Rendered, type Rule, type Schema, useCan } from '../api';
 import { useDraft, useMoved } from '../draft';
 import { phaseOf, phases, ruleLink, rulesOf, withRule } from '../phases';
-import { Link, navigate, useLeaveGuard, useSearch } from '../router';
+import { leaveOK, Link, navigate, useLeaveGuard, useSearch } from '../router';
 import { RuleBuilder, toAST, usePreview } from '../RuleBuilder';
 import { RuleDiagram } from '../RuleDiagram';
 import { Errors, Lines, RuleForm, setField } from '../RuleForms';
@@ -163,7 +163,8 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   // The server prefixes errors with config. but not policy warnings.
   const warnings = quiet(mine(check?.checked?.warnings?.map((i) => ({ ...i, path: i.path.replace(/^(?!config\.)/, 'config.') })), base));
   const at = (f: string) => errors.filter((i) => i.path === f || i.path.startsWith(`${f}.`) || i.path.startsWith(`${f}[`));
-  useLeaveGuard(changed ? 'This rule has changes not applied to the draft. Leave and lose them?' : undefined);
+  const unapplied = changed ? 'This rule has changes not applied to the draft. Leave and lose them?' : undefined;
+  useLeaveGuard(unapplied);
   // Back to the host view this editor was opened from, if the rule is still for that host.
   const backTo = (r?: Rule) => (host && (!r || r.hosts?.includes(host)) ? `/rules?host=${encodeURIComponent(host)}` : '/rules');
   const back: [string, string] = [backTo(), 'Back to rules'];
@@ -223,8 +224,11 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
         return;
       }
     }
+    // The page's other form, which says why the rule is here, saves on its own.
+    if (!leaveOK(unapplied)) return;
     const rule: Rule = { id: ruleID, expression, ...rest };
-    d.setNote(ruleID, why.trim());
+    // An untouched box says nothing about the reason a running save took with it.
+    if (why || typedWhy !== undefined) d.setNote(ruleID, why.trim());
     if (existing && existing.id !== ruleID) d.rename('rule', existing.id, ruleID);
     d.setConfig((c) => {
       const at = existing ? rulesOf(c, p.key).findIndex((r) => r.id === existing.id) : -1;
@@ -237,6 +241,7 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   const renamed = (r: Rule) => (r.replaces?.includes(existing?.id ?? '') ? { ...r, replaces: r.replaces.map((x) => (x === existing?.id ? ruleID : x)) } : r);
   // A deleted rule leaves no dangling replaces behind; the server would refuse the save.
   const remove = () => {
+    if (existing) d.rename('rule', existing.id, '');
     d.setConfig((c) => {
       const next = { ...c, [p.key]: rulesOf(c, p.key).filter((r) => r.id !== existing?.id) };
       if (p.key !== 'rate_limit_rules') return next;
@@ -272,7 +277,8 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
                 ? `Fix ${all.length === 1 ? 'the problem' : `the ${all.length} problems`} below to apply.`
                 : undefined;
   const headline = existing && texts.rule(existing.id)?.body.headline;
-  const expires = typeof rest.expires_at === 'string' ? rest.expires_at : undefined;
+  // Half-typed JSON can hold any text here.
+  const expires = typeof rest.expires_at === 'string' && !Number.isNaN(Date.parse(rest.expires_at)) ? rest.expires_at : undefined;
   const applyButton = canWrite && (
     <Button variant="primary" disabled={!!blocked} onClick={() => void apply()}>
       Apply to draft

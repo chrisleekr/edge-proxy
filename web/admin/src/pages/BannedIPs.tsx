@@ -544,7 +544,7 @@ function RuleNow({ config, rule }: { config: Config; rule: Rule }) {
     <div className="mt-2 flex flex-col gap-2">
       <p>
         What it does now, in the{' '}
-        <Link to={`/versions/${config.version}`} className="underline">
+        <Link to={`/versions/${q.data?.live_version ?? config.version}`} className="underline">
           live version
         </Link>
         . It may have been different when it set this ban.

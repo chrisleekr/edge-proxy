@@ -154,7 +154,23 @@ func TestDescribeAccessRule(t *testing.T) {
 		},
 		"an always allow names every protection it skips": {
 			when: `client.ip_lists in {"monitors"} and http.request.uri.path eq "/health"`, settings: snapshot.Settings{Allow: true},
-			want: "Lets a request skip every block, ban, rate limit and token requirement when the client is on the IP list “monitors”, and its path is “/health”. A token it sends is still checked.",
+			want: "Lets a request skip every block, ban, rate limit and token requirement when the client is on the IP list “monitors”, and its path is “/health”. A token it sends is still checked if another rule checks tokens.",
+		},
+		"an always allow that needs a token itself still checks one": {
+			when: `http.request.uri.path eq "/health"`, settings: snapshot.Settings{Allow: true, Auth: &snapshot.AuthSetting{Mode: "optional"}},
+			want: "Lets a request skip every block, ban, rate limit and token requirement when its path is “/health”. A token it sends is still checked. It also changes what is listed under What happens then.",
+		},
+		"the kill switch for tokens leaves an always allow checking none": {
+			when: `http.request.uri.path eq "/health"`, settings: snapshot.Settings{Allow: true}, kill: snapshot.KillSwitch{Auth: true},
+			want: "Lets a request skip every block, ban, rate limit and token requirement when its path is “/health”. The kill switch for tokens is on, so no token is checked.",
+		},
+		"a missing User-Agent is empty text, so it is not among the others": {
+			when: `http.user_agent ne ""`, settings: snapshot.Settings{Block: block},
+			want: "Refuses a request when the browser or tool it says it is (User-Agent) is not empty text.",
+		},
+		"a missing User-Agent is in a list that holds empty text": {
+			when: `not http.user_agent in {"" "curl"}`, settings: snapshot.Settings{Block: block},
+			want: "Refuses a request when the browser or tool it says it is (User-Agent) is none of “”, “curl”.",
 		},
 		"either of two paths is one comparison": {
 			when: `(http.request.uri.path eq "/login" or http.request.uri.path eq "/login/") and http.request.method eq "POST"`, settings: snapshot.Settings{Block: block},
@@ -226,6 +242,8 @@ func TestDescribeRateLimit(t *testing.T) {
 		"a log only one": {edit: func(r *snapshot.RateLimitRule) { r.Action = "log" }, want: "Counts every request. Each client address may send up to 10 of these every minute. Over that, they are only recorded. It refuses nothing."},
 		"one under the kill switch": {edit: func(*snapshot.RateLimitRule) {}, kill: true,
 			want: "Counts every request. Each client address may send up to 10 of these every minute. Over that, they would be refused. The kill switch for rate limits is on, so they are only recorded."},
+		"a period of more than one unit": {edit: func(r *snapshot.RateLimitRule) { r.Period = snapshot.Duration(90 * time.Second) },
+			want: "Counts every request. Each client address may send up to 10 of these every 1 minute 30 seconds. Over that, they are refused."},
 		"a bucket with a penalty": {edit: func(r *snapshot.RateLimitRule) {
 			r.Algorithm, r.Burst, r.Penalty = "token_bucket", 5, snapshot.Duration(90*time.Second)
 		}, want: "Counts every request. Each client address may send up to 10 of these every minute on average, and at most 5 at once. Over that, they are refused for 1 minute 30 seconds."},

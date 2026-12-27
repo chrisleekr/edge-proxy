@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -302,10 +303,31 @@ func describeLeaf(n expr.Node, lists map[string]expr.ValueList) (c condition, ok
 		}
 	}
 	c.Text += letters
-	if negated && f.missing != "" {
+	if negated && f.missing != "" && fitsMissing(n, def, lists) {
 		c.Text += " (or " + f.missing + ")"
 	}
 	return c, true
+}
+
+// noFields is a request that lacks every field.
+type noFields struct{}
+
+func (noFields) String(string) string          { return "" }
+func (noFields) List(string, string) []string  { return nil }
+func (noFields) IP(string) (a netip.Addr)      { return a }
+func (noFields) Int(string) (n int64, ok bool) { return 0, false }
+func (noFields) Bool(string) bool              { return false }
+
+// fitsMissing reports whether n matches a request without its field. The edge
+// reads a missing text as empty, so ne "" does not. The compiler decides, so
+// the words can't differ from what the edge does.
+func fitsMissing(n expr.Node, def expr.FieldDef, lists map[string]expr.ValueList) bool {
+	phase := expr.PhaseConfig
+	if !def.InPhase(phase) {
+		phase = expr.PhaseRateLimit // it has every field
+	}
+	m, problems := expr.Compile(n, expr.Env{Phase: phase, ViewerAvailable: func(string) bool { return true }, AllowRegex: true, RelativePaths: true, Lists: lists})
+	return problems != nil || m(noFields{})
 }
 
 func signalLine(names []string, negated bool) (condition, bool) {
@@ -451,8 +473,15 @@ func sizeWords(n int64) string {
 	return plural(n, "byte")
 }
 
-// every writes a period as "every minute" or "every 5 minutes".
-func every(d snapshot.Duration) string { return "every " + strings.TrimPrefix(durationWords(d), "1 ") }
+// every writes a period as "every minute" or "every 5 minutes". A longer one
+// keeps its 1: "every minute 30 seconds" would read as a limit per minute.
+func every(d snapshot.Duration) string {
+	words := durationWords(d)
+	if unit, one := strings.CutPrefix(words, "1 "); one && !strings.Contains(unit, " ") {
+		words = unit
+	}
+	return "every " + words
+}
 
 // effect is a rule's sentence around the requests it is about.
 type effect struct{ before, after, more string }
@@ -478,7 +507,15 @@ func settingsEffect(s snapshot.Settings, kill snapshot.KillSwitch) effect {
 	}
 	switch {
 	case s.Allow:
-		e = effect{before: "Lets ", after: " skip every block, ban, rate limit and token requirement", more: " A token it sends is still checked."}
+		e = effect{before: "Lets ", after: " skip every block, ban, rate limit and token requirement"}
+		switch {
+		case kill.Auth:
+			e.more = " The kill switch for tokens is on, so no token is checked."
+		case mode == "required" || mode == "optional":
+			e.more = " A token it sends is still checked."
+		default:
+			e.more = " A token it sends is still checked if another rule checks tokens."
+		}
 	case block == "block" && kill.Block:
 		e = effect{before: "Would refuse ", more: " The kill switch for blocks is on, so it is only recorded."}
 	case block == "block":

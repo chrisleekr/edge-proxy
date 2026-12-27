@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisleekr/edge-proxy/internal/expr"
 	"github.com/chrisleekr/edge-proxy/internal/snapshot"
@@ -172,6 +173,11 @@ func TestTextsFollowARename(t *testing.T) {
 // can also repeat a rename, which must not repeat the text in the audit log.
 func TestARenameIsCopiedOnce(t *testing.T) {
 	h, pub := published(t)
+	before := testConfig()
+	unexplained := before.RateLimitRules[0]
+	unexplained.ID = "never-explained"
+	before.RateLimitRules = append(before.RateLimitRules, unexplained)
+	status(t, pub.save(pub.revision(), before), 200)
 	status(t, pub.do("PUT", "/api/rules/login/texts", map[string]any{"headline": "Slows down password guessing"}), 200)
 	c := testConfig()
 	c.RateLimitRules[0].ID = "sign-in"
@@ -185,9 +191,11 @@ func TestARenameIsCopiedOnce(t *testing.T) {
 	if got := texts(t, pub).Rules; len(got) != 1 {
 		t.Errorf("the rule got another rule's text: %+v", got)
 	}
+	status(t, pub.save(pub.revision(), before), 200)
 	if d := save(rename{"rule", "never-explained", "sign-in"}); d != "null" {
 		t.Errorf("nothing was copied, but the audit row says %s", d)
 	}
+	status(t, pub.save(pub.revision(), before), 200)
 	again := rename{"rule", "login", "sign-in"}
 	if d := save(again, again, again); strings.Count(d, `"to":"sign-in"`) != 1 {
 		t.Errorf("audit %s", d)
@@ -214,6 +222,85 @@ func TestRulesThatSwapNamesSwapTexts(t *testing.T) {
 	if d, _ := json.Marshal(auditDetails(t, h, "config.save")["texts"]); strings.Count(string(d), `"before"`) != 2 || strings.Count(string(d), "The second") != 2 || strings.Count(string(d), "Slows down password guessing") != 2 {
 		t.Errorf("audit %s", d)
 	}
+}
+
+// A name can hold the text of the rule or list that had it before. One that
+// nobody explained takes the name without that text, which was about another.
+func TestATakenNameLosesTheTextOfWhoHadIt(t *testing.T) {
+	h, pub := published(t)
+	c := agentsConfig()
+	second := c.RateLimitRules[0]
+	second.ID = "second"
+	c.RateLimitRules = append(c.RateLimitRules, second)
+	c.Global.Lists["others"] = c.Global.Lists["agents"]
+	status(t, pub.save(pub.revision(), c), 200)
+	status(t, pub.do("PUT", "/api/rules/login/texts", map[string]any{"headline": "Slows down password guessing"}), 200)
+	status(t, pub.do("PUT", "/api/lists/agents/texts", map[string]any{"groups": []listGroup{{Heading: "Scanners", Values: []string{"sqlmap"}}}}), 200)
+	swap := []rename{{"rule", "login", "second"}, {"rule", "second", "login"}, {"list", "agents", "others"}, {"list", "others", "agents"}}
+	status(t, pub.do("PUT", "/api/draft", map[string]any{"config": c, "tests": []any{}, "renamed": swap}, "If-Match", pub.revision()), 200)
+	got := texts(t, pub)
+	if got.Rules["login"].Body != (ruleTexts{}) || got.Rules["login"].Revision != 2 || got.Rules["second"].Body.Headline != "Slows down password guessing" {
+		t.Errorf("rules %+v", got.Rules)
+	}
+	if len(got.Lists["agents"].Body.Groups) != 0 || len(got.Lists["others"].Body.Groups) != 1 {
+		t.Errorf("lists %+v", got.Lists)
+	}
+	// The text it lost is still in the audit log.
+	if d, _ := json.Marshal(auditDetails(t, h, "config.save")["texts"]); !strings.Contains(string(d), `"after":{"headline":"","why":""},"before":{"headline":"Slows down password guessing"`) {
+		t.Errorf("audit %s", d)
+	}
+}
+
+// A rule made since the last save can take a name that is in use only live, or
+// was once. It never had that name's text, so a rename does not carry it along.
+func TestANewRuleTakesNoTextFromAnOldName(t *testing.T) {
+	_, pub := published(t)
+	status(t, pub.do("PUT", "/api/rules/login/texts", map[string]any{"headline": "Slows down password guessing"}), 200)
+	c := testConfig()
+	c.RateLimitRules[0].ID = "sign-in"
+	save := func(r rename) {
+		t.Helper()
+		status(t, pub.do("PUT", "/api/draft", map[string]any{"config": c, "tests": []any{}, "renamed": []rename{r}}, "If-Match", pub.revision()), 200)
+	}
+	save(rename{"rule", "login", "sign-in"})
+	other := c.RateLimitRules[0]
+	other.ID = "other"
+	c.RateLimitRules = append(c.RateLimitRules, other)
+	save(rename{"rule", "login", "other"})
+	if got := texts(t, pub).Rules; got["other"].Revision != 0 || got["sign-in"].Body.Headline != "Slows down password guessing" {
+		t.Errorf("texts %+v", got)
+	}
+}
+
+// A text saved while a rename of its rule is being saved would land on the old
+// name after the copy was made. It waits for the rename, then is refused.
+func TestATextWaitsForARenameBeingSaved(t *testing.T) {
+	h, pub := published(t)
+	c := testConfig()
+	fresh := c.RateLimitRules[0]
+	fresh.ID = "fresh"
+	c.RateLimitRules = append(c.RateLimitRules, fresh)
+	status(t, pub.save(pub.revision(), c), 200)
+	tx, err := h.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	c.RateLimitRules[1].ID = "renamed"
+	if _, err := tx.Exec(t.Context(), "UPDATE config_draft SET config = $1, revision = revision + 1", c); err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan *http.Response, 1)
+	go func() { answer <- pub.do("PUT", "/api/rules/fresh/texts", map[string]any{"headline": "Too late"}) }()
+	select {
+	case resp := <-answer:
+		t.Fatalf("answered %d before the rename was saved", resp.StatusCode)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	status(t, <-answer, http.StatusNotFound)
 }
 
 // The state decides whether the page says a rule is live, so each way a rule

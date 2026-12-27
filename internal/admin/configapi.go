@@ -562,7 +562,15 @@ func (s *Server) saveDraft(ctx context.Context, p *principal, rev int64, in draf
 			return admindb.Event{}, err
 		}
 		details := map[string]any{"revision": saved}
-		texts, err := s.copyTexts(ctx, tx, in.Renamed, in.Config)
+		// What the client edited: the draft, or what the first one starts from.
+		was := from
+		if old != nil {
+			was = &old.Config
+		}
+		if was == nil {
+			was = snapshot.Starter()
+		}
+		texts, err := s.copyTexts(ctx, tx, p.actor, in.Renamed, was, in.Config)
 		if len(texts) > 0 {
 			details["texts"] = texts
 		}
