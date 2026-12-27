@@ -81,10 +81,19 @@ func (m *adminMetrics) connected(connector, result string) {
 	m.connector[c][r].Add(1)
 }
 
+// connectorStatus is the error for an answer that is not a 2xx.
+type connectorStatus struct {
+	*problem
+	status int
+	header http.Header
+}
+
+func (e *connectorStatus) Unwrap() error { return e.problem }
+
 // connectorDo sends one request to a connector and returns the answer's
-// body. A redirect, a non-2xx status or an answer over connMaxBody is an
+// body. A redirect, a non-2xx status or an answer over limit bytes is an
 // error, and no error repeats a header the request carried.
-func (s *Server) connectorDo(ctx context.Context, connector, method, target string, header http.Header, body []byte) ([]byte, error) {
+func (s *Server) connectorDo(ctx context.Context, connector, method, target string, header http.Header, body []byte, limit int) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -94,7 +103,7 @@ func (s *Server) connectorDo(ctx context.Context, connector, method, target stri
 	resp, err := s.connClient.Do(req)
 	if err == nil {
 		defer func() { _ = resp.Body.Close() }()
-		body, err = io.ReadAll(io.LimitReader(resp.Body, connMaxBody+1))
+		body, err = io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	}
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -108,13 +117,14 @@ func (s *Server) connectorDo(ctx context.Context, connector, method, target stri
 		}
 		s.log.Warn("connector request failed", "connector", connector, "error", err.Error())
 		return nil, fail(http.StatusBadGateway, connector+" could not be reached")
-	case len(body) > connMaxBody:
+	case len(body) > limit:
 		s.met.connected(connector, "too_large")
-		return nil, fail(http.StatusBadGateway, fmt.Sprintf("%s answered over %d KiB; ask for less, such as a narrower query or a shorter window", connector, connMaxBody>>10))
+		return nil, fail(http.StatusBadGateway, fmt.Sprintf("%s answered over %d KiB; ask for less, such as a narrower query or a shorter window", connector, limit>>10))
 	case resp.StatusCode/100 != 2:
 		s.met.connected(connector, "error")
 		// Redacted before it is cut, so a cut can't leave part of a secret.
-		return nil, fail(http.StatusBadGateway, fmt.Sprintf("%s answered %d: %s", connector, resp.StatusCode, untrustedText(cut(redact(string(body)), 200))))
+		return nil, &connectorStatus{status: resp.StatusCode, header: resp.Header,
+			problem: fail(http.StatusBadGateway, fmt.Sprintf("%s answered %d: %s", connector, resp.StatusCode, untrustedText(cut(redact(string(body)), 200))))}
 	}
 	s.met.connected(connector, "ok")
 	return body, nil
@@ -275,7 +285,7 @@ type promSeries struct {
 }
 
 func (s *Server) prom(ctx context.Context, path string, q url.Values) (*promAnswer, error) {
-	b, err := s.connectorDo(ctx, "prometheus", http.MethodGet, s.cfg.Prometheus.URL+path+"?"+q.Encode(), bearer(s.cfg.Prometheus.Token), nil)
+	b, err := s.connectorDo(ctx, "prometheus", http.MethodGet, s.cfg.Prometheus.URL+path+"?"+q.Encode(), bearer(s.cfg.Prometheus.Token), nil, connMaxBody)
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +406,7 @@ func everyKth[T any](points []T, n int) []T {
 }
 
 func (s *Server) grafana(ctx context.Context, path string, q url.Values, out any) error {
-	b, err := s.connectorDo(ctx, "grafana", http.MethodGet, s.cfg.Grafana.URL+path+"?"+q.Encode(), bearer(s.cfg.Grafana.Token), nil)
+	b, err := s.connectorDo(ctx, "grafana", http.MethodGet, s.cfg.Grafana.URL+path+"?"+q.Encode(), bearer(s.cfg.Grafana.Token), nil, connMaxBody)
 	if err != nil {
 		return err
 	}
@@ -492,14 +502,14 @@ func (s *Server) grafanaDashboards(ctx context.Context, args json.RawMessage) (m
 	})
 }
 
-func (s *Server) datadog(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+func (s *Server) datadog(ctx context.Context, method, path string, body []byte, limit int) ([]byte, error) {
 	h := http.Header{}
 	h.Set("DD-API-KEY", s.cfg.Datadog.APIKey)
 	h.Set("DD-APPLICATION-KEY", s.cfg.Datadog.AppKey)
 	if body != nil {
 		h.Set("Content-Type", "application/json")
 	}
-	return s.connectorDo(ctx, "datadog", method, s.cfg.Datadog.API+path, h, body)
+	return s.connectorDo(ctx, "datadog", method, s.cfg.Datadog.API+path, h, body, limit)
 }
 
 // ddQueryMetrics reads GET /api/v1/query:
@@ -522,7 +532,7 @@ func (s *Server) ddQueryMetrics(ctx context.Context, args json.RawMessage) (map[
 	}
 	to := s.now().Unix()
 	from := to - int64(m)*60
-	b, err := s.datadog(ctx, http.MethodGet, "/api/v1/query?"+url.Values{"from": {strconv.FormatInt(from, 10)}, "to": {strconv.FormatInt(to, 10)}, "query": {in.Query}}.Encode(), nil)
+	b, err := s.datadog(ctx, http.MethodGet, "/api/v1/query?"+url.Values{"from": {strconv.FormatInt(from, 10)}, "to": {strconv.FormatInt(to, 10)}, "query": {in.Query}}.Encode(), nil, connMaxBody)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +587,7 @@ func (s *Server) ddSearchLogs(ctx context.Context, args json.RawMessage) (map[st
 	if err != nil {
 		return nil, err
 	}
-	b, err := s.datadog(ctx, http.MethodPost, "/api/v2/logs/events/search", req)
+	b, err := s.datadog(ctx, http.MethodPost, "/api/v2/logs/events/search", req, connMaxBody)
 	if err != nil {
 		return nil, err
 	}

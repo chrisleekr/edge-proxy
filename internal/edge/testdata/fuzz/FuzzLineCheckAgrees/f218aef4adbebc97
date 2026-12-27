@@ -1,0 +1,10 @@
+go test fuzz v1
+uint32(640622956)
+uint32(602533782)
+string("0")
+string("&&&&")
+string("&")
+string("0")
+byte('ÿ')
+byte('\x15')
+byte('¦')

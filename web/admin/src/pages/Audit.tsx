@@ -48,6 +48,9 @@ export const said: Record<string, string> = {
   'canary.step': 'stepped the canary',
   'canary.promote': 'promoted the canary',
   'canary.abort': 'aborted the canary',
+  'capture.start': 'started a live test of',
+  'capture.stop': 'ended the live test of',
+  'past_requests.search': 'searched past requests for',
   'guard.rollback': 'rolled back',
   'guard.canary_abort': 'aborted the canary',
   'guard.alert': 'raised an alert on',
@@ -104,7 +107,7 @@ export const said: Record<string, string> = {
 
 // The categories the log narrows to, each a list of actions.
 const categories: [string, string[]][] = [
-  ['Releases', ['config.publish', 'config.revert', 'config.rollback', 'config.import', 'config.overlay_publish', 'canary.step', 'canary.promote', 'canary.abort', 'guard.rollback', 'guard.canary_abort', 'guard.alert']],
+  ['Releases', ['config.publish', 'config.revert', 'config.rollback', 'config.import', 'config.overlay_publish', 'canary.step', 'canary.promote', 'canary.abort', 'capture.start', 'capture.stop', 'past_requests.search', 'guard.rollback', 'guard.canary_abort', 'guard.alert']],
   ['Draft', ['config.save', 'config.rebase', 'config.copy_to_draft', 'config.adopt', 'config.export', 'rule.texts', 'list.texts']],
   ['Settings', ['settings.guard', 'settings.notifications', 'settings.renamed', 'settings.autopilot', 'settings.autopilot_price', 'settings.traffic_map', 'settings.bans']],
   ['Anomalies', ['anomaly.fire', 'anomaly.resolve', 'attention.ack', 'attention.undo', 'attention.cleared']],

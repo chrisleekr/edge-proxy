@@ -177,6 +177,8 @@ Run these from a host that can reach the edge. `EDGE_HOST` is an edge's address,
 3. `POST` them to admin's `/v1/logs/access` as newline-delimited JSON, with `Authorization: Bearer <token>`, in bodies of at most 4 MiB.
 4. Retry on `429`: admin answers it while busy, and counts nothing from a refused body.
 
+Lines carry each request's query string in `url.query`. If your services put secrets in URLs, remove them in every shipper that sends these lines to a log store ([what is logged](../operate/monitoring.md#logs)). Admin ignores the field.
+
 ## Where an edge gets its policy
 
 At start the edge tries, in order: admin, then `SNAPSHOT_CACHE_PATH` (written whenever a new policy arrives from admin), then `BOOTSTRAP_PATH`. It serves the first one that validates. With a policy from admin, a new edge also fetches the [IP lists](../use/ip-lists.md) and [bans](../use/policy.md#banning-a-client) before it takes traffic, and waits up to 5 seconds for them. While running it keeps the policy it has if admin is unreachable.

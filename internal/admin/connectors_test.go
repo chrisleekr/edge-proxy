@@ -102,6 +102,8 @@ func TestLoadConfigConnectors(t *testing.T) {
 		{"a Datadog site without the application key file is refused", map[string]string{"DATADOG_SITE": "datadoghq.eu", "DATADOG_API_KEY_FILE": ddAPIKey}, []string{"DATADOG_APP_KEY_FILE"}},
 		{"a Datadog site without the API key file is refused", map[string]string{"DATADOG_SITE": "datadoghq.eu", "DATADOG_APP_KEY_FILE": ddAppKey}, []string{"DATADOG_API_KEY_FILE"}},
 		{"a Datadog key file without the site is refused", map[string]string{"DATADOG_API_KEY_FILE": ddAPIKey}, []string{"DATADOG_API_KEY_FILE"}},
+		{"a search for the edges' logs loads with the site", with(datadog, "DATADOG_EDGE_LOGS_QUERY", "service:edge-proxy"), nil},
+		{"a search for the edges' logs without the site is refused", map[string]string{"DATADOG_EDGE_LOGS_QUERY": "service:edge-proxy"}, []string{"DATADOG_EDGE_LOGS_QUERY"}},
 		{"an empty Datadog key file is refused", with(datadog, "DATADOG_APP_KEY_FILE", empty), []string{"DATADOG_APP_KEY_FILE"}},
 		{"a metrics link with {query} loads with Prometheus", map[string]string{"PROMETHEUS_URL": "http://prometheus.monitoring:9090", "METRICS_LINK_URL": "https://grafana.example.com/explore?q={query}&from={from_ms}&to={to_ms}"}, nil},
 		{"a metrics link without {query} is refused", map[string]string{"PROMETHEUS_URL": "http://prometheus.monitoring:9090", "METRICS_LINK_URL": "https://grafana.example.com/explore"}, []string{"METRICS_LINK_URL"}},

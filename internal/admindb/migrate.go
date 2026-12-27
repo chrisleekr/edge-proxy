@@ -47,7 +47,7 @@ var runtimeGrants = []string{
 	"GRANT SELECT, INSERT, UPDATE ON policy_texts TO %[1]s",
 	// An ack is removed when its condition clears.
 	"GRANT SELECT, INSERT, DELETE ON attention_acks TO %[1]s",
-	"GRANT SELECT, INSERT, UPDATE, DELETE ON ip_lists, ip_list_sets, ip_list_status, bans, manual_bans TO %[1]s",
+	"GRANT SELECT, INSERT, UPDATE, DELETE ON ip_lists, ip_list_sets, ip_list_status, bans, manual_bans, live_captures, live_capture_edges TO %[1]s",
 	"GRANT SELECT, INSERT, DELETE ON ban_lifts TO %[1]s",
 	"GRANT USAGE ON SEQUENCE ip_lists_id_seq, ban_lifts_id_seq, bans_seq_seq TO %[1]s",
 }

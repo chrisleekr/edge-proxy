@@ -77,7 +77,7 @@ func New(cfg *Config, log *slog.Logger, tp *tracing.Provider) *Server {
 	s.poller = &poller{cfg: cfg, dep: cfg.Deployment(), client: client, store: st, reg: reg, keys: keys, m: m, log: log, now: time.Now, serving: make(chan struct{})}
 	if cfg.AdminURL != nil {
 		s.edge.banWake = make(chan struct{}, 1)
-		s.bans = &banSyncer{p: s.poller, edge: s.edge, every: banSyncEvery}
+		s.bans = &banSyncer{p: s.poller, edge: s.edge, every: banSyncEvery, captures: capturer{p: s.poller, edge: s.edge, every: captureEvery}}
 		s.ipLists = &ipListPoller{p: s.poller, edge: s.edge, every: ipListInterval}
 		s.reporter = &reporter{
 			url: cfg.AdminURL.JoinPath("v1", "edge", "report").String(), token: cfg.ServiceToken, instance: cfg.Instance, deployment: cfg.Deployment().Fingerprint(), upstream: cfg.Upstream.String(),

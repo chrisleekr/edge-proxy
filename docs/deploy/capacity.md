@@ -23,6 +23,8 @@ It runs one edge with traffic shaped like a public API: 50% `/api/`, 45% pages a
 
 `BODY=1` sends the `/login` requests (5% of the load) as JSON POSTs of about 200 bytes. With it, `BODY_RULE=1` also publishes an access rule that reads the body on `/login`, so the edge buffers and parses every login body; the load's role never matches, so nothing is blocked. Two runs, `BODY_RULE=0` and `BODY_RULE=1`, give the cost of body matching: compare the `login p50`, `login p99` and `edge MiB` columns and the edge CPU.
 
+`CAPTURE=1` holds a [live test](../use/policy.md#test-a-rule-on-live-traffic) of a rule open during the steps and prints what it checked. `CAPTURE_AFTER=N` starts it N seconds into the first step instead, `CAPTURE_LARGE=1` fills its draft to 200 rules, and `BIG_HEADER=N` sends a header of N bytes and tests the slowest rule on it.
+
 Run it on hardware like your production edges, with k6 on a separate machine if you can. On a shared machine the load generator competes with the edge: dropped iterations and p99 spikes at low edge CPU are the load generator, not the edge. k6's own garbage collector adds 10–40 ms to the p99 of even a direct request at its default; `make capacity-max` runs it with `GOGC=800` and `GOMEMLIMIT=8GiB`.
 
 ### Cost of a sensor
@@ -56,6 +58,20 @@ Per sensor:
 | 2,000 RPS | 0.39 → 0.39 ms | 1.13 → 1.36 ms | 44% → 44% | 51 → 54 |
 
 Buffering and parsing a 200-byte login body changed neither the latency of the login requests nor the edge's CPU measurably, and added 2 to 3 MiB of edge memory. In the edge's benchmarks, a request whose body a rule reads takes about 6.3 µs and 100 allocations, against 3.7 µs and 36 for a request no body rule reads.
+
+### Cost of a live test
+
+**Measured** with `STEPS="1000 2000 4000"` and `CAPTURE=0`, then `CAPTURE=1`, three runs of each in turn on the same kind of shared laptop. The ranges are the lowest and highest of the three:
+
+| Rate | p99, off | p99, on | Edge CPU, off | Edge CPU, on |
+|---|---|---|---|---|
+| 1,000 RPS | 0.68 to 1.13 ms | 0.64 to 0.78 ms | 21% to 22% | 21% to 22% |
+| 2,000 RPS | 0.73 to 1.30 ms | 0.72 to 0.87 ms | 40% to 43% | 41% to 42% |
+| 4,000 RPS | 1.02 to 1.30 ms | 0.86 to 1.44 ms | 78% | 79% |
+
+No difference in p99 was measured: the runs of one kind differ as much as the two kinds do. Edge CPU was one point higher at 4,000 RPS in every run and within the spread at the other rates. The edge checked its limit of 200 requests a second throughout.
+
+The slowest rule on a 60 KB header (`STEPS=500 BIG_HEADER=60000`) took 1.4 ms for each check, so the edge stopped at its 20 ms of work a second, about 14 checks. Edge CPU went from 28% to 29% up to 31%, and p99 stayed at 1.5 to 1.6 ms.
 
 ## Find one edge's maximum
 
@@ -126,7 +142,7 @@ Valkey used **124 bytes per key** and **21 µs of CPU per call**. With `STREAMS=
 | `MAX_STREAMS` | 10k streams ÷ 8 pods left after losing a zone = 1,250 per pod; default is 1,000. × 2 headroom = 2,500, because a stream stays on the pod it opened on, so reconnects after a zone loss don't spread evenly. At the cap, 2,500 × 72 KiB ≈ 180 MiB of the 1 GiB pod | **2500** |
 | `MAX_INFLIGHT` | Little's law after a zone loss: 5k RPS × 0.2 s = 1,000 concurrent, × 2 for bursts = 2,000. Memory: about 100 KiB per in-flight request. The default from `GOMEMLIMIT` (about 920 MiB in a 1 GiB pod) is 3,680: 3,680 × 100 KiB ≈ 360 MiB, plus 180 MiB of streams, fits. Without `GOMEMLIMIT` the default is 10,000, which memory can't hold | default, with **`GOMEMLIMIT=920MiB`** (about 90% of the pod limit; the Helm chart sets it) |
 | Backstop (**Settings → Backstop**) | Per pod. Connections pin a client to a pod, so the NAT's 300 RPS can land on one. Default is 100/s, burst 200, which would block it | **limit 1000/s, burst 2000** |
-| `LOG_SAMPLE_RATE` | 40k RPS × ~400 B ≈ 16 MB/s of access logs unsampled, before CDN headers, which add one attribute per listed header present on a line | **0.05** (rejections, 5xx, log-only rule matches and requests an always-allow rule or the allowlist let through past a block are always logged) |
+| `LOG_SAMPLE_RATE` | 40k RPS × ~400 B ≈ 16 MB/s of access logs unsampled, before CDN headers, which add one attribute per listed header present on a line, and query strings, which add their own length, up to 2 KiB | **0.05** (rejections, 5xx, log-only rule matches and requests an always-allow rule or the allowlist let through past a block are always logged) |
 
 Two of the defaults (`MAX_STREAMS`, backstop) are too low for this scenario. That is why sizing from your own numbers matters.
 

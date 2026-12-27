@@ -12,6 +12,8 @@ func (s *Server) routes() {
 	s.textRoutes()
 	s.edgeRoutes()
 	s.canaryRoutes()
+	s.captureRoutes()
+	s.pastRequestRoutes()
 	s.guardRoutes()
 	s.notifyRoutes()
 	s.auditRoutes()

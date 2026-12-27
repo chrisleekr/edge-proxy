@@ -78,7 +78,7 @@ Prometheus text at `GET :9091/metrics` (`ADMIN_INTERNAL_ADDR`), per replica, wit
 | `admin_edge_reports_total{result}` | Edge stats reports: `accepted`, `invalid` or `error`. Details follow the table |
 | `admin_log_lines_total{result}` | Shipped access lines `accepted` into **Routes**, or `rejected` (not an access line, or too long) |
 | `admin_log_batches_busy_total` | Access-log batches answered 429 because admin was busy; the shipper resends them |
-| `admin_background_job_failures_total{job}` | Failed leader jobs, by `job`: `jwks`, `verified_bots`, `audit`, `audit_full`, `guard`, `notifications`, `retention`, `autopilot`, `ip_lists`. Details follow the table |
+| `admin_background_job_failures_total{job}` | Failed leader jobs, by `job`: `jwks`, `verified_bots`, `audit`, `audit_full`, `guard`, `notifications`, `retention`, `autopilot`, `ip_lists`, `live_capture`. Details follow the table |
 | `admin_audit_verify_failures_total` | Audit verifications that found the chain broken |
 | `admin_trace_export_errors_total` | Span batches the trace collector did not accept |
 | `admin_connector_requests_total{connector,result}` | Requests to the autopilot's [connectors](../deploy/admin.md#connectors) (`prometheus`, `grafana`, `datadog`), by result: `ok`, `error` (unreachable, a redirect or not 2xx), `timeout` (over 10 seconds) or `too_large` (an answer over 256 KiB). Exported from zero on every replica, configured or not |
@@ -149,8 +149,10 @@ Both binaries write JSON lines to stdout.
 | `edge.action` | `allow`, or the reason the edge refused the request, such as `blocked` or `rate_limited`. A log-only rule's match is not a refusal, so the line stays `allow` | Always |
 | `edge.upstream_answered` | Whether the upstream answered. `false` when the edge wrote the response, such as a CORS preflight, which is still `allow`, or the 502 for a protocol switch the edge refused because the upstream's `Upgrade` didn't match the request's | Always |
 | `duration_ms` | Request duration | Always |
-| `edge.query_keys` | Query key names, never values | The request has a query |
-| `edge.query_keys_dropped` | Count of keys not logged because they looked like secrets or were past the first 32 | Any key was dropped |
+| `url.query` | The query string as the client sent it, without the `?`, cut at 2,048 bytes. Bytes that are not UTF-8 show as `\ufffd` | The request has a query |
+| `edge.query_bytes_dropped` | How many bytes of the query the cut left out. A search that finds nothing in a cut `url.query` does not prove the request didn't hold it | The query was cut |
+| `edge.query_keys` | Query key names, which admin groups routes by | The query names a key |
+| `edge.query_keys_dropped` | Count of keys not named here because they looked like secrets or were past the first 32 | Any key was dropped |
 | `client.address` | Client IP | The edge has a client IP |
 | `user_agent.original` | The `User-Agent` | The request sent one |
 | `client.as.number`, `client.geo.country_iso_code`, `tls.client.ja4` | Viewer AS number, country and JA4 | The deployment has their sources |
@@ -193,7 +195,8 @@ Causes in `edge.upstream_error_kind`, which **Stats** and `edge_upstream_errors_
 
 Rules for what is logged:
 
-- **Never logged:** query values, `Authorization` and `Cookie`.
+- **Never logged:** `Authorization` and `Cookie`.
+- **Query strings are logged, secrets in them too.** A token or an email address your service puts in a URL reaches your log store, on allowed and refused requests alike. Don't put secrets in URLs ([RFC 9110 §17.9](https://www.rfc-editor.org/rfc/rfc9110.html#section-17.9)). Where one can't be avoided, such as a webhook's token or a signed link, remove its value from `url.query`, or the whole field, in your log shipper before the line is stored. Admin doesn't need the field: **Routes** reads the names in `edge.query_keys`. Give the log store access rules and a retention that fit this.
 - **Always logged:** rejections, 5xx, lines of a request an always-allow rule or the allowlist let through past a block, and lines with an `edge.logged_rules` entry. Other allowed requests follow `LOG_SAMPLE_RATE`.
 - **No line per failure:** an upstream failure has no separate log line, because during an outage every failing request would take the log handler's lock on the request path. Admin keeps counts, not lines: keep these lines in your log store, and set `LOG_SEARCH_URL` ([admin settings](../deploy/admin.md)) so admin links its counts to them.
 

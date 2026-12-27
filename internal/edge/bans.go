@@ -48,6 +48,9 @@ type BanSyncAnswer struct {
 	Bans   []SharedBan `json:"bans"`
 	// Manual is absent when nothing changed, and from an older admin.
 	Manual *ManualBans `json:"manual,omitempty"`
+	// Capture is set while a live capture is on. It travels here because this
+	// is the request every edge makes each second.
+	Capture *CaptureOffer `json:"capture,omitempty"`
 }
 
 // ManualBans are all the bans people set that have not ended. Tag names the
@@ -85,14 +88,23 @@ type banSyncer struct {
 	// manualErr is why the last manual set was refused, so a set that stays
 	// bad is logged once and not at every sync.
 	manualErr string
+	captures  capturer
+	// offer is the capture in the last answer, asked for at asked.
+	offer *CaptureOffer
+	asked time.Time
 }
 
 func (d *banSyncer) run(ctx context.Context) {
+	defer d.captures.wg.Wait()
 	failures := 0
 	for {
 		var more bool
 		err := errors.New("panic")
 		guard(d.p.m, d.p.log, "ban sync", func() { more, err = d.sync(ctx, d.p.store.load().active.banRules) })
+		if err == nil {
+			// Not from sync, which also runs before this edge serves a policy.
+			d.captures.follow(ctx, d.offer, d.asked)
+		}
 		wait, wake := jitter(d.every), d.edge.banWake
 		switch {
 		case err != nil:
@@ -142,6 +154,7 @@ func (d *banSyncer) sync(ctx context.Context, live map[string]bool) (more bool, 
 		in.Bans = append(in.Bans, BanReport{IP: ip.String(), Rule: b.Rule, Host: b.Host, Path: b.Path, Start: b.Start, End: b.End, Country: b.Country, ASN: b.ASN, UserAgent: b.UserAgent})
 	}
 	body, _ := json.Marshal(in) // only marshalable fields
+	d.asked = d.edge.now()
 	ctx, cancel := context.WithTimeout(ctx, banSyncTimeout)
 	defer cancel()
 	// AdminURL was validated at startup, so the request can't fail to build.
@@ -201,7 +214,7 @@ func (d *banSyncer) apply(body []byte, live map[string]bool) (more bool, err err
 			d.edge.m.banDropped.Add(1)
 		}
 	}
-	d.cursor = a.Cursor
+	d.cursor, d.offer = a.Cursor, a.Capture
 	return a.More, nil
 }
 

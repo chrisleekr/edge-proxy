@@ -459,6 +459,26 @@ func TestErrorOnlyRouteSuccessNeedsRouteBudget(t *testing.T) {
 	}
 }
 
+// An access line carries the query's values. Routes read only the names, so no
+// value is stored. A line with the longest query the edge logs still counts, even
+// of bytes that are not UTF-8, which JSON writes as six each.
+func TestQueryValuesAreNotStored(t *testing.T) {
+	h, pub := published(t)
+	resp := h.shipper().post(
+		access("GET", "api.example.com", "/users/42", "url.query", "page=2&email=jane%40example.com", "edge.query_keys", []string{"email", "page"}),
+		access("GET", "api.example.com", "/users/43", "url.query", "page="+strings.Repeat("\xff", 2048), "edge.query_bytes_dropped", 9000, "edge.query_keys", []string{"page"}))
+	if got := decode[map[string]int](t, resp); got["accepted"] != 2 || got["skipped"] != 0 {
+		t.Fatalf("ingest = %v", got)
+	}
+	if r := find(h.routes(pub), "GET", "api.example.com", "/users/{id}"); r == nil || r.Requests != 2 || r.QueryShapes["email&page"] != 1 || r.QueryShapes["page"] != 1 {
+		t.Fatalf("route = %+v", r)
+	}
+	var stored int
+	if err := h.s.db.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM observed_routes r WHERE r::text LIKE '%jane%') + (SELECT count(*) FROM observed_route_hour o WHERE o::text LIKE '%jane%')`).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("%d rows hold a query value, err %v", stored, err)
+	}
+}
+
 // Path segments and query keys that may hold secrets or personal data are
 // stored as placeholders.
 func TestSecretLikeValuesAreNotStored(t *testing.T) {

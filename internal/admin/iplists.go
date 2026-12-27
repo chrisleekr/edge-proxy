@@ -971,7 +971,7 @@ func (s *Server) syncBans(w http.ResponseWriter, r *http.Request, _ *principal) 
 	if err := s.edgeDB.QueryRow(ctx, "SELECT COALESCE(max(seq), 0) FROM bans").Scan(&last); err != nil {
 		return err
 	}
-	out := edge.BanSyncAnswer{Cursor: last, Bans: []edge.SharedBan{}}
+	out := edge.BanSyncAnswer{Cursor: last, Bans: []edge.SharedBan{}, Capture: s.captureOffer(ctx)}
 	// Past the end means a restored database: start over, or the edge would
 	// miss every ban until seq caught up.
 	from := in.Cursor

@@ -11,6 +11,8 @@ import { Errors, Lines, RuleForm, setField } from '../RuleForms';
 import { ipListsQuery } from './IPLists';
 import { Button, CanWrite, Card, CodeEditor, ConfirmButton, Editable, ErrorBox, Hint, Input, Issues, JsonEditor, NotFound, Notice, Page, Pending, ReadOnlyNote, Reference } from '../ui';
 import { Investigate } from './Autopilot';
+import { LiveTest } from './LiveTest';
+import { PastRequests } from './PastRequests';
 import { Covers, Lately, LooksFor, Sentence, StateBadge, useDescribed, useTexts, WhyHere } from './RulePage';
 import { RuleHistory } from './Versions';
 
@@ -253,6 +255,7 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   // Screens, links and Delete find a rule by its ID, so a second rule with
   // the same ID could not be opened or removed on its own.
   const taken = ruleID !== existing?.id && phases.find((x) => rulesOf(d.config, x.key).some((r) => r.id === ruleID));
+  const tested = { phase: p.phase, rule: taken ? undefined : clean, config: clean && { ...d.config, [p.key]: withRule(p.key, list, index, clean).list } };
   const blocked = moved
     ? 'This rule changed in the draft after you opened it. Go back and open it again to edit it as it is now.'
     : !ruleID
@@ -462,6 +465,8 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
         </Card>
         {existing && stats && <Lately rule={existing} published={!!said.data?.live_version || !!said.data?.canary?.same} />}
       </div>
+      <LiveTest {...tested} live={!!said.data?.live && !changed} />
+      <PastRequests {...tested} />
       <LooksFor said={said.data} config={d.config} />
       <Card>
         <RuleDiagram phase={p.phase} rule={rest} kill={d.config.kill_switch} />

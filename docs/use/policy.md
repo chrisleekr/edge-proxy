@@ -177,6 +177,70 @@ Host is chosen by the client, and the edge forwards that same Host to the one up
 
 [Raise the login limit for one host](cases/rate-limits.md#raise-the-login-limit-for-one-host) is a ready example.
 
+## Test a rule on live traffic
+
+A rule's page can show what the rule would do with the requests arriving now, before you publish it. Open a rule, change it if you like, and choose **Test on live traffic** under **Live traffic**. For a rule that is live as it is on screen, the button is **Watch live traffic**. You need `config.publish` and `stats.read`, because the page shows visitors' addresses and full requests.
+
+The test changes no answer. Each edge decides a request as usual first, then checks the rule on a copy in the background.
+
+**Read the first line first.** It says how many requests arrived and how many were checked. An edge checks at most 200 a second, fewer when the rule is slow, and skips checks while it is busy, and the page says how many it left out and why. When some were left out, the numbers below are from a sample, which holds more of the live rule's own matches than an even share would.
+
+Below it are the totals, then examples to look at:
+
+- **Would change:** requests this rule would treat differently from today.
+- **Matches:** other requests the rule matches.
+- **Don't match:** a few of the rest, each with the condition it failed.
+- **Can't tell:** shown when a rule reads something that is not kept for a test, such as the body.
+
+Each example says what happened to the request and why it matches, then shows the JSON line as the edge logs it. The part that matched is highlighted and underlined. When the rule reads a decoded value, that text is shown above the line. `Authorization` and `Cookie` values are never shown.
+
+If nothing matches, that says only that nothing like it arrived. Send a request the rule should match, from another tab or a terminal.
+
+What a test can't show:
+
+- How many requests a rate limit would refuse. It shows which requests the limit would count and by which key. To learn the rest, publish it with `log` as its action.
+- The headers a request header rule would leave. It shows which requests match.
+- What later checks would do to a request the rule no longer refuses, since they did not run on it.
+
+**It stops by itself** when you leave the page, after about 5 minutes in a background tab, or after 2 hours. An edit does not change a running test: choose **Test the new version**. One test runs at a time and none during a canary. If somebody else is testing, the page says who and which rule, and you can take over.
+
+Requests are kept in admin's memory for the open page only and are never saved. The start and the end are in the [audit log](../tour/admin.md#audit-log), with the totals.
+
+## Check a rule on past requests
+
+**Past requests**, under **Live traffic** on a rule's page, runs the rule on lines of the edges' access log. Use it for a request that is over, such as one from an attack last night. It needs the same permissions as a live test, changes nothing and saves nothing.
+
+Paste up to 100 lines as the edge wrote them, each on a line of its own, and choose **Check these lines**. The numbers and examples are those of a live test, counted over the lines you pasted.
+
+**With the logs in Datadog**, choose a time and **Check past requests** instead. This needs [`DATADOG_EDGE_LOGS_QUERY`](../deploy/admin.md#connectors) and the Datadog keys. Admin reads the newest 5,000 lines the rule could match, up to 7 days back and not the last 3 minutes, which may not have arrived yet. When there are more, a button checks the lines before those. One search runs at a time, for at most 30 seconds, and each is in the [audit log](../tour/admin.md#audit-log).
+
+The page says what the numbers are worth, because a log can lack requests without showing it. It compares the requests that went through in the log with the edges' own exact counts:
+
+| The page says | What it means |
+|---|---|
+| The log is complete | Every request is logged and none is missing. The counts are exact |
+| The log holds 960 of the 1,000 requests | Up to a tenth is missing, so a count can be short by that much |
+| The numbers are estimates | The edges log a share of allowed requests ([`LOG_SAMPLE_RATE`](../deploy/edge.md)), so a line stands for several. Each number has its likely range |
+| Too few lines to tell | The same, with too few lines to notice a gap |
+| Requests are missing | An exclusion filter, a quota or a failing shipper left some out. The counts are the least there were |
+| Allowed requests are not in the log | Only refusals are there. It can't show whom the rule would newly block, so use a live test |
+| The log accounts for more than the edges counted | `DATADOG_EDGE_LOGS_QUERY` may also find another deployment's logs. The page counts lines, not requests |
+
+A line holds less than the request did, so more of the answers are **Can't tell**:
+
+- A query string over 2,048 bytes or left out, as older edges did, and a `User-Agent` or another header at or near the length where the log cuts it.
+- Cookies, the body, `X-Forwarded-For` and the claims of a token.
+- The `Referer` as the rule reads it, since the log leaves out its query string, and the raw path in `http.request.uri` and `http.request.full_uri`.
+- Client signals, when the policy version on the line is not known here or had another browser floor or other trusted CDN headers.
+
+An access rule that has not changed since the line was written needs none of these: the line says whether it matched. For a rate limit or header rule it says so only when the rule matched.
+
+Three things the page can't notice:
+
+- The log keeps only the first value of a header sent twice.
+- IP lists are as they were when the line was written.
+- A log shipper that rewrites a value makes the rule read the new one.
+
 ## Explain a rule
 
 A rule's page says what the rule does, but not why somebody added it. With `config.write`, **Why it is here** on the page takes two texts:

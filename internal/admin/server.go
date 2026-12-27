@@ -101,6 +101,8 @@ type Server struct {
 	// trafficAgg holds this replica's unflushed traffic by country.
 	trafficAgg *trafficAggregator
 	patterns   atomic.Pointer[[]routePattern]
+	// captures holds the running live capture's requests, in memory only.
+	captures captureStore
 
 	met adminMetrics
 	// mcpCalls counts each token's MCP calls in progress.
@@ -112,6 +114,10 @@ type Server struct {
 	// connClient calls the connectors; connTimeout bounds each call.
 	connClient  *http.Client
 	connTimeout time.Duration
+	// pastBusy is set while one search of past requests runs, and pastTimeout
+	// bounds it.
+	pastBusy    atomic.Bool
+	pastTimeout time.Duration
 	// oidcHTTP calls the sign-in providers: deployment config, so no SSRF
 	// guard, but never a redirect. oidc holds them by id.
 	oidcHTTP *http.Client
@@ -139,7 +145,7 @@ func NewServer(cfg *Config, db *pgxpool.Pool, log *slog.Logger) *Server {
 		// The start time keeps a restarted replica's rows apart from its
 		// previous run's for the same minute; readers sum replicas.
 		replica: cfg.Replica + "-" + strconv.FormatInt(time.Now().UnixNano(), 36), agg: &aggregator{m: map[aggKey]*minuteAgg{}}, jwks: jwks.NewClient(cfg.JWKSAllowedHosts, 5*time.Second, nil), lists: jwks.NewClient(cfg.JWKSAllowedHosts, ipListFetchTimeout, nil),
-		ingest: make(chan struct{}, ingestSlots), routeAgg: newRouteAggregator(), trafficAgg: newTrafficAggregator(), alertClient: &http.Client{Timeout: 10 * time.Second},
+		ingest: make(chan struct{}, ingestSlots), captures: captureStore{slots: make(chan struct{}, captureSlots)}, routeAgg: newRouteAggregator(), trafficAgg: newTrafficAggregator(), alertClient: &http.Client{Timeout: 10 * time.Second},
 	}
 	s.tools = configuredTools(cfg)
 	s.toolsSHA256 = toolsHash(s.tools)
@@ -148,7 +154,7 @@ func NewServer(cfg *Config, db *pgxpool.Pool, log *slog.Logger) *Server {
 		// the deployment didn't name.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	s.connTimeout = connCallTimeout
+	s.connTimeout, s.pastTimeout = connCallTimeout, pastSearchTimeout
 	s.oidcHTTP = &http.Client{
 		Transport:     &capTransport{base: http.DefaultTransport.(*http.Transport).Clone()},
 		Timeout:       10 * time.Second,
@@ -531,6 +537,9 @@ func (s *Server) Serve(ctx context.Context, l, internal net.Listener) error {
 			}
 			if err := s.flushTraffic(ctx); err != nil {
 				s.log.Warn("traffic flush", "error", err.Error())
+			}
+			if err := s.forgetCapture(ctx); err != nil {
+				s.log.Warn("live capture clean-up", "error", err.Error())
 			}
 		case <-ctx.Done():
 			running = false
