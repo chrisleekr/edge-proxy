@@ -7,12 +7,14 @@
 import http from 'k6/http';
 import exec from 'k6/execution';
 import { Counter } from 'k6/metrics';
+import { sleep } from 'k6';
 import { session, publish, converged } from '../admin.js';
 import { edges, path, pick, rule, thresholdReport, viewer, waitReady } from '../lib.js';
 
 const IPS = Number(__ENV.IPS || 20000);
 const LIMIT = 10;
 const SENT = 12;
+const PERIOD_MS = 3_600_000;
 const algorithms = { fixed: 'fixed_window', sliding: 'sliding_window', token: 'token_bucket', leaky: 'leaky_bucket' };
 const allowed = Object.fromEntries(Object.keys(algorithms).map((a) => [a, new Counter(`allowed_${a}`)]));
 
@@ -37,6 +39,10 @@ export function setup() {
 }
 
 export default function () {
+  // Windows start on the hour. A client whose requests fall on both sides of
+  // it rightly gets a second quota, which would count as an over-allow here.
+  const left = PERIOD_MS - (Date.now() % PERIOD_MS);
+  if (left < 5000) sleep(left / 1000 + 1);
   const headers = viewer(exec.scenario.iterationInTest + 1);
   for (const name of Object.keys(algorithms)) {
     const reqs = Array.from({ length: SENT }, () => ({ method: 'GET', url: `${pick(edges)}/alg/${name}`, params: { headers, responseCallback: http.expectedStatuses(200, 429) } }));

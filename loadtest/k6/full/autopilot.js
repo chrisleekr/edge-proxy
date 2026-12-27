@@ -45,6 +45,12 @@ const attacks = {
   asn: { sensor: 'search-per-ip', ips: 5_000_000 },
 };
 
+// A rule can take 6 ticks of 30s to enforce. A publish holds back the next
+// tick's, so it waits up to 2 to go live. It then observes for 1m, which can
+// miss its second tick by milliseconds, and that tick or the next may be held
+// back too: up to 4 more. The limit is half a tick above that.
+const MAX_ENFORCE = 195;
+
 const timeToCase = new Trend('time_to_case_seconds');
 const timeToEnforce = new Trend('time_to_enforce_seconds');
 const collateral = new Rate('collateral_429');
@@ -59,13 +65,13 @@ const attackScenario = (exec, rate) => ({ executor: 'constant-arrival-rate', exe
 const thresholds = { collateral_429: [`rate<${MAX_BLOCK_SHARE}`], asn_key_refused: ['count==1'] };
 for (const a of Object.keys(attacks)) {
   thresholds[`time_to_case_seconds{attack:${a}}`] = ['max<180'];
-  thresholds[`time_to_enforce_seconds{attack:${a}}`] = ['max<180'];
+  thresholds[`time_to_enforce_seconds{attack:${a}}`] = [`max<${MAX_ENFORCE}`];
   thresholds[`attack_blocked{attack:${a}}`] = ['rate>0.5'];
   thresholds[`expired{attack:${a}}`] = ['count==1'];
 }
 // The fleet's rule ends with its ttl like the others; the run doesn't wait for it.
 thresholds['time_to_case_seconds{attack:fleet}'] = ['max<180'];
-thresholds['time_to_enforce_seconds{attack:fleet}'] = ['max<180'];
+thresholds['time_to_enforce_seconds{attack:fleet}'] = [`max<${MAX_ENFORCE}`];
 // Once enforcing, 300 a minute of 100 a second is 5%; 90% answered 429 is a 90% cut.
 // A 503 or a failed connection is not a block, so only a 429 counts.
 thresholds.fleet_429 = ['rate>0.9'];
@@ -196,11 +202,13 @@ export function scraping(d) {
   send(d, 'GET', `/api/catalog/${i}`, { ...ip('scraping', i % 20), Authorization: `Bearer ${d.token}` }, 'scraping');
 }
 
-// 10 IPs guessing passwords: every login fails. Each subject must be at
+// 5 IPs guessing passwords: every login fails. Each subject must be at
 // least 5% of the rule's blocks for the guard to exclude it; 40 IPs at 2.5%
-// each would count as collateral and roll the rule back, as designed.
+// each would count as collateral and roll the rule back, as designed. The
+// guard sees 1 block in 16, so in a rule's first seconds even 10 IPs at 10%
+// can fall under 5% by chance.
 export function stuffing(d) {
-  send(d, 'POST', '/login?status=401', ip('stuffing', n++ % 10), 'stuffing');
+  send(d, 'POST', '/login?status=401', ip('stuffing', n++ % 5), 'stuffing');
 }
 
 const probes = ['/.env', '/wp-login.php', '/wp-admin/', '/wp-config.php.bak', '/wp-content/debug.log'];
