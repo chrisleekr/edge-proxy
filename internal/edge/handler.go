@@ -172,18 +172,20 @@ type Edge struct {
 	// lists is the IP list set from admin; nil until fetched or while no
 	// list is on.
 	lists atomic.Pointer[expr.IPLists]
-	// banReports holds bans for the next stats report; nil without admin.
-	banReports chan BanReport
-	tokens     *tokenCache
-	pool       *bufferPool
-	rp         *httputil.ReverseProxy
-	tracer     trace.Tracer // nil when tracing is off
+	// banWake starts a ban sync at once instead of at its next tick.
+	banWake chan struct{}
+	tokens  *tokenCache
+	pool    *bufferPool
+	rp      *httputil.ReverseProxy
+	tracer  trace.Tracer // nil when tracing is off
 	// bodies bounds the bytes held by buffered request bodies.
 	bodies bodyBudget
 	// active counts handlers that have not finished, so shutdown can wait
 	// for stream spans to end before the last flush.
 	active atomic.Int64
-	now    func() time.Time
+	// draining is set once shutdown starts.
+	draining atomic.Bool
+	now      func() time.Time
 	// strip are the canonical source headers removed before forwarding.
 	strip []string
 }
@@ -268,7 +270,7 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e.active.Add(1)
 	defer e.active.Add(-1) // deferred first, so it runs after finish
 	st := &reqState{start: e.now(), bodies: &e.bodies}
-	st.sw.ResponseWriter = w
+	st.sw.ResponseWriter, st.sw.draining = w, &e.draining
 	defer e.finish(st, r)
 	defer e.recoverPanic(st)
 	e.serve(st, r)
@@ -351,8 +353,11 @@ func (e *Edge) serve(st *reqState, r *http.Request) {
 			b := ratelimit.Ban{Rule: cr.ID, Start: st.start.UnixMilli(), End: st.start.Add(time.Duration(*cr.Settings.Ban)).UnixMilli(), Host: r.Host, Path: st.fields.path}
 			if cur, report, ok := e.bans.Add(cl.ip, b, st.ver.banRules); ok {
 				st.ban = cur
-				if report && e.reportBan(cl.ip, cur) {
-					e.bans.MarkReported(cl.ip, cur)
+				if report {
+					select {
+					case e.banWake <- struct{}{}:
+					default: // a sync is already due, or there is no admin
+					}
 				}
 			} else {
 				e.m.banDropped.Add(1)
@@ -623,8 +628,9 @@ func (e *Edge) finish(st *reqState, r *http.Request) {
 // lets http.ResponseController reach the real writer for Flush and Hijack.
 type statusWriter struct {
 	http.ResponseWriter
-	status int
-	bytes  int64
+	draining *atomic.Bool
+	status   int
+	bytes    int64
 	// hijacked means the connection left net/http, so bytes would miss what
 	// the proxy copies over it.
 	hijacked bool
@@ -639,6 +645,13 @@ func (s *statusWriter) Write(b []byte) (int, error) {
 func (s *statusWriter) WriteHeader(code int) {
 	if s.status == 0 && code >= 200 {
 		s.status = code
+		// The client then stops reusing this connection, so shutdown doesn't
+		// close it under a new request. Not SetKeepAlivesEnabled(false): that
+		// closes idle connections at once, which is the same race. A 101 is
+		// written on the hijacked connection, so it never gets the header.
+		if s.draining.Load() {
+			s.Header().Set("Connection", "close")
+		}
 	}
 	s.ResponseWriter.WriteHeader(code)
 }

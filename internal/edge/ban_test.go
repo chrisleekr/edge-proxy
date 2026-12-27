@@ -1,8 +1,6 @@
 package edge
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"testing"
 	"time"
@@ -258,67 +256,5 @@ func TestDeadLongBanDoesNotShadowALiveShorterBan(t *testing.T) {
 	edgeError(t, h.do("GET", "/", nil), 403, "forbidden")
 	if n := h.metrics()[`edge_rejected_total{reason="banned"}`]; n != 1 {
 		t.Fatalf("banned rejections %v, want 1", n)
-	}
-}
-
-// A banned client that keeps tripping the trap queues one report, so one
-// scanner can't fill the queue; a renewal a minute or more later is reported
-// again.
-func TestRenewalsAreReportedOncePerMinute(t *testing.T) {
-	admin := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	defer admin.Close()
-	h := newHarness(t, map[string]string{"ADMIN_URL": admin.URL, "EDGE_SERVICE_TOKEN": "t0k", "STATS_INTERVAL": "30s"})
-	now := time.Now()
-	clock := h.fakeClock(now)
-	h.load(envelope(trapConfig(1)))
-	for range 5 {
-		trip(t, h, "a.example.com")
-	}
-	if n := len(h.srv.edge.banReports); n != 1 {
-		t.Fatalf("queued %d reports for one banned client, want 1", n)
-	}
-	clock.Store(now.Add(30 * time.Second).UnixMilli())
-	trip(t, h, "a.example.com")
-	if n := len(h.srv.edge.banReports); n != 1 {
-		t.Fatalf("queued %d reports for a renewal 30s later, want 1", n)
-	}
-	clock.Store(now.Add(time.Minute).UnixMilli())
-	trip(t, h, "a.example.com")
-	if n := len(h.srv.edge.banReports); n != 2 {
-		t.Fatalf("queued %d reports for a renewal a minute later, want 2", n)
-	}
-	if n := h.metrics()["edge_ban_reports_dropped_total"]; n != 0 {
-		t.Fatalf("dropped %v", n)
-	}
-}
-
-// A report dropped because the queue was full is queued again when the client
-// trips the trap next, instead of waiting a minute or never.
-func TestBanReportDroppedByAFullQueueIsQueuedOnTheNextTrip(t *testing.T) {
-	admin := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	defer admin.Close()
-	h := newHarness(t, map[string]string{"ADMIN_URL": admin.URL, "EDGE_SERVICE_TOKEN": "t0k", "STATS_INTERVAL": "30s"})
-	now := time.Now()
-	clock := h.fakeClock(now)
-	h.load(envelope(trapConfig(1)))
-	for range MaxBanReports {
-		h.srv.edge.banReports <- BanReport{}
-	}
-	trip(t, h, "a.example.com")
-	if n := h.metrics()["edge_ban_reports_dropped_total"]; n != 1 {
-		t.Fatalf("dropped %v reports with a full queue, want 1", n)
-	}
-	<-h.srv.edge.banReports // the stats loop drained one
-	clock.Store(now.Add(time.Second).UnixMilli())
-	trip(t, h, "a.example.com")
-	if n := len(h.srv.edge.banReports); n != MaxBanReports {
-		t.Fatalf("queued %d reports after the next trip, want %d", n, MaxBanReports)
-	}
-	var last BanReport
-	for range MaxBanReports {
-		last = <-h.srv.edge.banReports
-	}
-	if last.Rule != "trap" {
-		t.Fatalf("the report queued on the next trip is %+v", last)
 	}
 }

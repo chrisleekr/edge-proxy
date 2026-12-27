@@ -144,7 +144,7 @@ Ports: `:8080` for traffic, `:9090` for `/livez`, `/readyz` and `/metrics`. Neve
 
 Because `/readyz` ignores those dependencies, an outage of them can't take edges out of rotation.
 
-On SIGTERM the edge fails `/readyz`, waits `DRAIN_DELAY` for the load balancer to notice, then finishes in-flight requests for up to `SHUTDOWN_TIMEOUT`. With tracing on, it then flushes buffered spans for up to `TRACE_SHUTDOWN_TIMEOUT`.
+On SIGTERM the edge fails `/readyz`, waits `DRAIN_DELAY` for the load balancer to notice, answering with `Connection: close` so it stops reusing connections, then finishes in-flight requests for up to `SHUTDOWN_TIMEOUT`. With tracing on, it then flushes buffered spans for up to `TRACE_SHUTDOWN_TIMEOUT`.
 
 ### Check it works
 
@@ -179,7 +179,7 @@ Run these from a host that can reach the edge. `EDGE_HOST` is an edge's address,
 
 ## Where an edge gets its policy
 
-At start the edge tries, in order: admin, then `SNAPSHOT_CACHE_PATH` (written whenever a new policy arrives from admin), then `BOOTSTRAP_PATH`. It serves the first one that validates. While running it keeps the policy it has if admin is unreachable.
+At start the edge tries, in order: admin, then `SNAPSHOT_CACHE_PATH` (written whenever a new policy arrives from admin), then `BOOTSTRAP_PATH`. It serves the first one that validates. With a policy from admin, a new edge also fetches the [IP lists](../use/ip-lists.md) and [bans](../use/policy.md#banning-a-client) before it takes traffic, and waits up to 5 seconds for them. While running it keeps the policy it has if admin is unreachable.
 
 For an edge that must start while admin is down (a new zone, a cold start), ship a bootstrap file. Export one from admin (**Versions → Download bootstrap file**, or the API below) and refresh it at least weekly: files older than `BOOTSTRAP_MAX_AGE` (7 days) are refused unless `BOOTSTRAP_ALLOW_STALE=true`.
 

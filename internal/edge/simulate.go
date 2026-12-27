@@ -81,8 +81,8 @@ type SimSettings struct {
 	UpstreamTimeout  snapshot.Duration `json:"upstream_timeout"`
 	RateLimitHeaders bool              `json:"ratelimit_headers"`
 	Block            string            `json:"block"`
-	// Ban is how long a block here bans the client IP on the edge that
-	// serves it; simulation records no ban.
+	// Ban is how long a block here bans the client IP on every edge;
+	// simulation records no ban.
 	Ban snapshot.Duration `json:"ban,omitempty"`
 }
 

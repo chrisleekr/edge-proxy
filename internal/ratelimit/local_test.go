@@ -507,6 +507,30 @@ func TestBans(t *testing.T) {
 		b.Lift(v4, 101) // no ban: nothing to do
 	})
 
+	t.Run("a trip after the lift is reported as a new ban, once, whenever the lift arrives", func(t *testing.T) {
+		b := NewBans(100)
+		first, _, _ := b.Add(v4, Ban{Rule: "trap", Start: 0, End: 3_600_000}, live)
+		b.MarkReported(v4, first)
+		// Lifted at 500, but the client trips the trap before the lift gets here.
+		if _, report, _ := b.Add(v4, Ban{Rule: "trap", Start: 1000, End: 3_601_000}, live); report {
+			t.Fatal("a renewal a second later was reported")
+		}
+		b.Lift(v4, 500)
+		got := b.Pending(2000, 10)
+		if len(got) != 1 || got[v4].Start != 1000 || got[v4].End != 3_601_000 {
+			t.Fatalf("pending %+v, want the ban that started after the lift", got)
+		}
+		b.MarkReported(v4, first) // a sync sent before the lift is answered after it
+		if len(b.Pending(2000, 10)) != 1 {
+			t.Fatal("a report from before the lift marked the ban that outlived it")
+		}
+		b.MarkReported(v4, got[v4])
+		b.Lift(v4, 500) // edges get the same lift again
+		if got := b.Pending(2000, 10); len(got) != 0 {
+			t.Fatalf("reported again: %+v", got)
+		}
+	})
+
 	t.Run("sweeping drops ended bans", func(t *testing.T) {
 		b := NewBans(100)
 		b.Add(v4, Ban{Rule: "trap", End: 1000}, live)
@@ -530,6 +554,54 @@ func TestBans(t *testing.T) {
 		b.Add(v4, Ban{Rule: "trap", End: 1000, Host: "a.example.com", Path: "/wp-login.php"}, live)
 		if n := testing.AllocsPerRun(100, func() { b.Get(v4, 0) }); n != 0 {
 			t.Fatalf("%v allocations", n)
+		}
+	})
+}
+
+// Which ban is kept when another edge's arrives.
+func TestImportBan(t *testing.T) {
+	ip := netip.MustParseAddr("198.51.100.7")
+	live := map[string]bool{"a": true, "b": true}
+	for _, tc := range []struct {
+		name     string
+		old, x   Ban
+		wantRule string
+	}{
+		{"a longer imported ban replaces a shorter one, even one that started later", Ban{Rule: "a", Start: 50, End: 200}, Ban{Rule: "b", Start: 10, End: 900}, "b"},
+		{"a shorter imported ban does not cut a longer one", Ban{Rule: "a", Start: 10, End: 900}, Ban{Rule: "b", Start: 50, End: 200}, "a"},
+		{"an enforced ban is not hidden by a longer one whose rule is gone", Ban{Rule: "a", Start: 10, End: 200}, Ban{Rule: "gone", Start: 10, End: 900}, "a"},
+		{"a longer ban whose rule is gone gives way to an enforced one", Ban{Rule: "gone", Start: 10, End: 900}, Ban{Rule: "a", Start: 10, End: 200}, "a"},
+		{"an ended ban is replaced", Ban{Rule: "a", Start: 1, End: 90}, Ban{Rule: "gone", Start: 1, End: 150}, "gone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBans(100)
+			b.Add(ip, tc.old, map[string]bool{tc.old.Rule: true})
+			if !b.Import(ip, tc.x, 100, live) {
+				t.Fatal("refused")
+			}
+			if got, _ := b.Get(ip, 100); got.Rule != tc.wantRule {
+				t.Fatalf("kept %+v, want rule %s", got, tc.wantRule)
+			}
+		})
+	}
+	t.Run("an imported ban is pending only once a trip here renews it by a minute", func(t *testing.T) {
+		b := NewBans(100)
+		hour := int64(time.Hour / time.Millisecond)
+		b.Import(ip, Ban{Rule: "a", Start: 0, End: hour}, 0, live)
+		b.Add(ip, Ban{Rule: "a", Start: 1000, End: hour + 1000}, live)
+		if p := b.Pending(1000, 10); len(p) != 0 {
+			t.Fatalf("pending %+v", p)
+		}
+		b.Add(ip, Ban{Rule: "a", Start: banReportEvery, End: hour + banReportEvery}, live)
+		if p := b.Pending(banReportEvery, 10); len(p) != 1 || p[ip].End != hour+banReportEvery {
+			t.Fatalf("pending %+v", p)
+		}
+	})
+	t.Run("an ended ban is not pending", func(t *testing.T) {
+		b := NewBans(100)
+		b.Add(ip, Ban{Rule: "a", Start: 0, End: 1000}, live)
+		if p := b.Pending(1000, 10); len(p) != 0 {
+			t.Fatalf("pending %+v", p)
 		}
 	})
 }

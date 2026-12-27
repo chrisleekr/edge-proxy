@@ -377,6 +377,28 @@ func TestIPListLoopPollsRepeatedly(t *testing.T) {
 	}
 }
 
+// A failed poll is tried again in about a second, not a whole interval later:
+// until the first good answer no rule that names a list matches.
+func TestIPListLoopRetriesSoonAfterAFailure(t *testing.T) {
+	a := newFakeIPLists(t, awsBody)
+	a.status.Store(503)
+	h := ipListHarness(t, a)
+	h.load(envelope(denyConfig(1)))
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() { h.srv.ipLists.run(ctx) })
+	defer func() { cancel(); wg.Wait() }()
+	waitFor(t, func() bool { return h.metrics()["edge_ip_list_fetch_failures_total"] == 1 })
+	if h.served() != 200 {
+		t.Fatal("blocked by a list that never loaded")
+	}
+	a.status.Store(0)
+	waitFor(t, func() bool { return h.served() == 403 })
+	if n := a.requests.Load(); n != 2 {
+		t.Fatalf("%d polls, want the failure and one retry", n)
+	}
+}
+
 // A lift ends a ban that started before it. A client that trips the trap
 // again afterwards is banned again, and the same lift, sent again, leaves
 // that new ban alone.
@@ -445,67 +467,6 @@ func TestTrapOnlyConfigAppliesLiftsAndHoldsTheSet(t *testing.T) {
 	h.pollIPLists()
 	if h.served() != 200 || h.srv.edge.lists.Load() == nil || h.metrics()["edge_ip_list_entries"] != 1 || h.metrics()["edge_ip_list_fetch_failures_total"] != 0 {
 		t.Fatal("lift not applied, or the set was not kept")
-	}
-}
-
-// The bans an edge records go out with the next stats report, once.
-func TestBanReportsReachTheNextStatsReport(t *testing.T) {
-	var mu sync.Mutex
-	var got []StatsReport
-	admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var rep StatsReport
-		_ = json.NewDecoder(r.Body).Decode(&rep)
-		mu.Lock()
-		got = append(got, rep)
-		mu.Unlock()
-	}))
-	defer admin.Close()
-	h := newHarness(t, map[string]string{"ADMIN_URL": admin.URL, "EDGE_SERVICE_TOKEN": "t0k"})
-	h.load(envelope(trapConfig(1)))
-	trip(t, h, "a.example.com")
-	trip(t, h, "b.example.com", "CloudFront-Viewer-Address", "[2001:db8:1:2::9]:1")
-	h.srv.reporter.report(t.Context())
-	h.srv.reporter.report(t.Context())
-	if len(got) != 2 || len(got[0].Bans) != 2 || len(got[1].Bans) != 0 {
-		t.Fatalf("reports %+v", got)
-	}
-	v4, v6 := got[0].Bans[0], got[0].Bans[1]
-	if v4.IP != "198.51.100.7" || v4.Rule != "trap" || v4.Host != "a.example.com" || v4.Path != "/wp-login.php" || v4.End-v4.Start != time.Hour.Milliseconds() || v6.IP != "2001:db8:1:2::" {
-		t.Fatalf("bans %+v", got[0].Bans)
-	}
-}
-
-// More bans than a report holds are dropped and counted, and a failed
-// report loses what it carried.
-func TestBanReportsBeyondTheCapAreDropped(t *testing.T) {
-	var got atomic.Pointer[StatsReport]
-	var status atomic.Int32
-	admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var rep StatsReport
-		_ = json.NewDecoder(r.Body).Decode(&rep)
-		got.Store(&rep)
-		if s := status.Load(); s != 0 {
-			w.WriteHeader(int(s))
-		}
-	}))
-	defer admin.Close()
-	h := newHarness(t, map[string]string{"ADMIN_URL": admin.URL, "EDGE_SERVICE_TOKEN": "t0k"})
-	h.load(envelope(trapConfig(1)))
-	for i := range MaxBanReports + 5 {
-		trip(t, h, "a.example.com", "CloudFront-Viewer-Address", fmt.Sprintf("10.9.%d.%d:1", i/250, i%250))
-	}
-	if n := h.metrics()["edge_ban_reports_dropped_total"]; n != 5 {
-		t.Fatalf("dropped %v", n)
-	}
-	status.Store(500)
-	h.srv.reporter.report(t.Context())
-	if n := len(got.Load().Bans); n != MaxBanReports {
-		t.Fatalf("report carried %d bans", n)
-	}
-	status.Store(0)
-	h.srv.reporter.report(t.Context())
-	if n := len(got.Load().Bans); n != 0 {
-		t.Fatalf("the failed report's bans came back: %d", n)
 	}
 }
 

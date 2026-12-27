@@ -228,8 +228,8 @@ func (p *Penalties) Len() int { return p.t.len() }
 // Ban is one banned client: the config rule ID that set it, when it started
 // (the tripping request's arrival) and ends in Unix milliseconds, and the host
 // and path of the request that tripped the rule, for the access log.
-// Reported is the End last queued for admin (see MarkReported), so renewals
-// are reported once per banReportEvery, not per request. Gen is the Start of
+// Reported is the End admin last accepted (see MarkReported), so renewals are
+// reported once per banReportEvery, not per request. Gen is the Start of
 // the first ban of this run of same-rule renewals, so a report of an earlier
 // ban, lifted or replaced since, is never taken for this one's.
 type Ban struct {
@@ -241,8 +241,8 @@ type Ban struct {
 }
 
 // banReportEvery is how far a renewal must move End past the last reported
-// End to be reported again, so a client that keeps tripping a trap can't
-// fill the report queue.
+// End to be reported again, so a client that keeps tripping a trap is
+// not reported on every request.
 const banReportEvery = int64(time.Minute / time.Millisecond)
 
 func (b Ban) expiry() int64 { return b.End }
@@ -254,7 +254,8 @@ const (
 	maxBanHost = 255
 )
 
-// Bans holds IP bans set by trap rules, per replica.
+// Bans holds the IP bans this replica enforces: those its trap rules set and
+// those imported from other replicas.
 type Bans struct{ t *table[netip.Addr, Ban] }
 
 // NewBans returns an empty table holding at most maxEntries bans.
@@ -283,11 +284,9 @@ func (b *Bans) Get(ip netip.Addr, now int64) (Ban, bool) {
 // rule is in live (the client's pinned version); a dead one is replaced even by
 // a shorter x, as it is not enforced. A live ban that ends no earlier than x
 // stays, so a short trap never cuts a long ban; otherwise x replaces it. report
-// says whether the caller should queue cur for admin: a new or different-rule
-// ban always, a renewal of the same rule once End has moved banReportEvery past
-// the last reported End, and a kept ban whose End was never queued. Add does not
-// advance Reported: the caller calls MarkReported once the queue accepts, so a
-// dropped report is offered again on the next trip. ok is false when a full
+// says whether cur is now pending for admin: a new or different-rule ban always,
+// a renewal of the same rule once End has moved banReportEvery past the last
+// reported End, and a kept ban admin has not accepted. ok is false when a full
 // table refuses a new client: it is then not banned (fail open) and the caller
 // counts the drop.
 // Host and path are copied, so the entry never keeps the request's buffers.
@@ -317,13 +316,50 @@ func (b *Bans) Add(ip netip.Addr, x Ban, live map[string]bool) (cur Ban, report,
 	return cur, report && ok, ok
 }
 
-// MarkReported records that a report of r, the ban on ip, was queued. It
+// Pending returns at most n running bans admin has not accepted: new ones, and
+// renewals that moved the end banReportEvery past the end it knows. The table
+// is the queue, so a report is offered until it is marked and needs no memory
+// of its own.
+func (b *Bans) Pending(now int64, n int) map[netip.Addr]Ban {
+	out := map[netip.Addr]Ban{}
+	for i := range b.t.shards {
+		s := &b.t.shards[i]
+		s.mu.RLock()
+		for k, x := range s.m {
+			if len(out) < n && x.End > now && x.End-x.Reported >= banReportEvery {
+				out[k] = x
+			}
+		}
+		s.mu.RUnlock()
+	}
+	return out
+}
+
+// Import stores x, a ban another edge set. A ban whose rule is in live wins
+// over one whose rule is not, which is not enforced; otherwise the one that
+// ends later wins. x counts as reported: admin sent it. ok is false when a full
+// table refuses a new client.
+func (b *Bans) Import(ip netip.Addr, x Ban, now int64, live map[string]bool) (ok bool) {
+	x.Reported, x.Gen = x.End, x.Start
+	_, ok = b.t.upsert(BanKey(ip), func(old Ban, found bool) (Ban, bool) {
+		if found && old.End > now {
+			if live[old.Rule] != live[x.Rule] {
+				return x, live[x.Rule]
+			}
+			return x, x.End > old.End
+		}
+		return x, true
+	})
+	return ok
+}
+
+// MarkReported records that admin accepted r, the ban on ip. It
 // marks only a renewal of r itself (same rule and Gen): a late report of a ban
 // that was lifted or replaced since must not stand in for the new ban's own
 // report. It never moves Reported backwards and does nothing if the ban is
 // gone or ends before r.
-// Trips between Add and MarkReported may queue a duplicate report; admin
-// upserts, so that is harmless.
+// A failed sync marks nothing, so the same ban is sent again; admin upserts, so
+// that is harmless.
 func (b *Bans) MarkReported(ip netip.Addr, r Ban) {
 	b.t.upsert(BanKey(ip), func(old Ban, found bool) (Ban, bool) {
 		if !found || old.Rule != r.Rule || old.Gen != r.Gen || old.End < r.End || old.Reported >= r.End {
@@ -335,9 +371,21 @@ func (b *Bans) MarkReported(ip netip.Addr, r Ban) {
 }
 
 // Lift ends the ban on ip if it started before at (Unix ms), so a client
-// that trips a trap again after the lift is banned again.
+// that trips a trap again after the lift is banned again. A ban renewed after
+// at, before this replica heard of the lift, stays but is a new ban to admin,
+// which holds the old one as lifted: it is pending again. The new Gen keeps a
+// report still in flight from marking it, and makes the same lift, applied
+// again, a no-op.
 func (b *Bans) Lift(ip netip.Addr, at int64) {
-	b.t.deleteIf(BanKey(ip), func(x Ban) bool { return x.Start < at })
+	k := BanKey(ip)
+	b.t.deleteIf(k, func(x Ban) bool { return x.Start < at })
+	b.t.upsert(k, func(x Ban, found bool) (Ban, bool) {
+		renewed := found && x.Start >= at && x.Gen < at
+		if renewed {
+			x.Gen, x.Reported = x.Start, 0
+		}
+		return x, renewed
+	})
 }
 
 // Sweep drops bans that have ended.

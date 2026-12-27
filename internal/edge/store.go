@@ -159,6 +159,11 @@ type poller struct {
 	log    *slog.Logger
 	now    func() time.Time
 	etag   string
+	// prepare runs once, before the first policy from admin is served, with the
+	// policy's rules that set bans. Run sets it.
+	prepare func(live map[string]bool)
+	// serving is closed once the first policy is served.
+	serving chan struct{}
 }
 
 // loadInitial tries each source in order until one validates and compiles.
@@ -310,7 +315,15 @@ func (p *poller) apply(e *snapshot.Envelope, source string, bootstrapAge time.Du
 		fleet = p.cfg.ExpectedReplicas
 	}
 	p.store.fleet.Store(int64(fleet))
+	// A cache or bootstrap file is used because admin just failed, so it never
+	// waits for admin again.
+	if prev == nil && source == "admin" && p.prepare != nil {
+		p.prepare(ld.active.banRules)
+	}
 	p.store.p.Store(ld)
+	if prev == nil {
+		close(p.serving)
+	}
 	p.keys.retain(ld)
 	p.m.snapshotLoads.Add(1)
 	p.m.snapshotVersion.Store(s.Active.Config.Version)

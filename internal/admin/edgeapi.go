@@ -205,8 +205,9 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, _ *principal) (e
 	if len(rep.Upstream) > 2048 || strings.ContainsRune(rep.Upstream, 0) {
 		return fail(http.StatusUnprocessableEntity, "upstream must be at most 2048 characters, without NUL")
 	}
-	if !bansOK(rep.Bans, s.now()) {
-		return fail(http.StatusUnprocessableEntity, fmt.Sprintf("bans must be at most %d, each with a ban key address, bounded text without NUL, a span of at most a week and an end at most a week and an hour from now", edge.MaxBanReports))
+	bans, err := s.shareable(rep.Instance, rep.Bans)
+	if err != nil {
+		return err
 	}
 	_, err = s.edgeDB.Exec(r.Context(), `INSERT INTO fleet (instance, last_seen, config_source, bootstrap_age_seconds, versions, max_schema, deployment, upstream) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (instance) DO UPDATE SET last_seen = $2, config_source = $3, bootstrap_age_seconds = $4, versions = $5, max_schema = $6, deployment = $7, upstream = $8`,
@@ -218,7 +219,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, _ *principal) (e
 	// are kept either way.
 	s.agg.add(s.now(), rep.Versions)
 	ingested = true
-	if err := s.recordBans(r.Context(), rep.Instance, rep.Bans); err != nil {
+	if err := s.recordBans(r.Context(), rep.Instance, bans); err != nil {
 		return err
 	}
 	var a edge.ReportAnswer

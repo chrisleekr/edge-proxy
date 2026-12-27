@@ -68,7 +68,7 @@ File formats:
 - The edges take at most 500,000 entries in all: typed lists come first, then downloaded lists in the order they were added.
 - A list that would pass that limit is left out whole, so a name never means part of a list; a later, smaller list that still fits is served.
 
-An address on several lists carries every name, because one provider's ranges can overlap another's (GitHub Actions runners are in both `github` and `azure`). Until an edge's first poll after it starts, `client.ip_lists` is empty, as `client.verified_bot` is: a rule that names a list does not match, and an exclusion does not exempt.
+An address on several lists carries every name, because one provider's ranges can overlap another's (GitHub Actions runners are in both `github` and `azure`). A new edge fetches the lists before it takes traffic, and waits up to 5 seconds for them. If admin does not answer in time, or the edge started from a cache or bootstrap file, it serves without them and tries again after about a second, then at growing waits up to a minute. Until a fetch works, `client.ip_lists` is empty, as `client.verified_bot` is: a rule that names a list does not match, and an exclusion does not exempt.
 
 ## Use lists in rules
 
@@ -153,11 +153,11 @@ Many hosted clients are your own monitors and webhooks, such as Datadog, StatusC
 
 ## Banned IPs
 
-The same page lists **Banned IPs**: addresses a [trap rule](bots.md#trap-paths) banned, as the edges reported them, that have not ended or been lifted. Each row shows the rule, the host and path that tripped it, and the edge. See [Banning a client](policy.md#banning-a-client) for what ends a ban early.
+The same page lists **Banned IPs**: addresses a [trap rule](bots.md#trap-paths) banned, as the edges last reported them, that have not ended or been lifted. Each row shows the rule, the host and path that tripped it, and the edge. See [Banning a client](policy.md#banning-a-client) for what ends a ban early.
 
-- Each edge reports a ban within about a minute of recording it.
-- An edge restart ends a ban, and removing its rule suspends it, without admin knowing. It applies again if a rule with that ID that sets `ban` returns before the ban ends.
-- **Lift ban** ends the ban on every edge within about a minute; the address is banned again if it trips the trap again.
+- Every edge enforces a ban, whichever edge reported it.
+- Removing its rule sets a ban aside, without admin knowing. It applies again if a rule with that ID that sets `ban` returns before the ban ends.
+- **Lift ban** ends the ban on every edge within a few seconds; the address is banned again if it trips the trap again.
 - For an IPv6 address the ban covers its whole /64.
 - A lift ends only the ban: it does not change any rule, and it is not the allowlist, which skips blocking, bans and rate-limit rules and needs a [publish](policy.md#trusted-clients).
 

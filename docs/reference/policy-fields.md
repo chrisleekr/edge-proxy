@@ -60,7 +60,7 @@ Every setting in a policy version and in the admin settings, by its JSON path. `
 | `config_rules[].settings.upstream_timeout` | duration | Upstream timeout for matching requests. | [Policy](../use/policy.md) |
 | `config_rules[].settings.ratelimit_headers` | bool | Whether matching responses carry rate-limit headers. | [Policy](../use/policy.md) |
 | `config_rules[].settings.block` | string | `block` answers 403 forbidden; `log` only logs it. | [Policy](../use/policy.md) |
-| `config_rules[].settings.ban` | duration | Refuses every later request from the client IP on that edge for this long. Only with block set to `block`. | [Policy](../use/policy.md) |
+| `config_rules[].settings.ban` | duration | Refuses every later request from the client IP on every edge for this long, whole seconds from 1s to 720h (30 days). Only with block set to `block`. | [Policy](../use/policy.md) |
 | `config_rules[].settings.allow` | bool | Lets a matching request through every block, ban, rate limit and token requirement. Needs an expression that requires the client IP, an IP list or a verified crawler, and cannot be set with block. | [Policy](../use/policy.md) |
 | `rate_limit_rules[].id` | string | Rule identifier, unique, 1 to 64 lowercase letters, digits, `-` or `_`. | [Rate limiting](../use/rate-limiting.md) |
 | `rate_limit_rules[].hosts` | list of strings | Hosts the rule is for, in the same form as `config_rules[].hosts`. Empty means every host. A rule with hosts is never site-wide, even when its expression matches everything. | [Rules for one host](../use/policy.md#rules-for-one-host) |

@@ -162,6 +162,10 @@ export const timeUnits: [string, string, number][] = [
   ['s', 'seconds', 1000],
   ['ms', 'milliseconds', 1],
 ];
+// Units for spans that run to days. The server reads no day unit, so Amount
+// writes days as hours.
+const spanUnits: [string, string, number][] = [['d', 'days', 86_400_000], ...timeUnits.slice(0, 2)];
+const banUnits: [string, string, number][] = [...spanUnits, timeUnits[2]!];
 export const sizeUnits: [string, string, number][] = [
   ['MiB', 'MiB', 1 << 20],
   ['KiB', 'KiB', 1 << 10],
@@ -202,7 +206,7 @@ export function Amount({
   const write = (n: string, u: string) => {
     if (n === '') return onChange(undefined);
     const k = Math.trunc(Number(n));
-    onChange(duration ? `${k}${u}` : k * sizeOf(u));
+    onChange(duration ? (u === 'd' ? `${k * 24}h` : `${k}${u}`) : k * sizeOf(u));
   };
   return (
     <span className="flex max-w-md gap-2">
@@ -457,10 +461,10 @@ function SettingsForm({ value, onChange, choices, config, at }: { value: JsonObj
       </Labeled>
       {s.block === 'block' && (
         <Labeled
-          label="Ban the client IP on this edge for"
-          hint="Optional, 1 second to 24 hours. Once this rule blocks a request and the edge stores the ban, every later request from the same client IP is refused on every host until the time is up, unless the client is on the trusted client allowlist, which is never banned or refused as banned, or the block kill switch is on, which stops refusals as banned. An edge sets the ban aside while this rule is absent or sets no ban, but it applies again if the rule returns before the time is up. An IPv6 client is banned by its /64. Each edge keeps its own bans, and a restart clears them. An edge with a full ban table stores no ban, so only the blocked request is refused."
+          label="Ban the client IP for"
+          hint="Optional, 1 second to 30 days. Once this rule blocks a request and the edge stores the ban, every later request from the same client IP is refused on every host until the time is up, unless the client is on the trusted client allowlist, which is never banned or refused as banned, or the block kill switch is on, which stops refusals as banned. An edge sets the ban aside while this rule is absent or sets no ban, but it applies again if the rule returns before the time is up. An IPv6 client is banned by its /64. Once admin has the ban, other edges refuse the client within a few seconds and a restart does not clear it. If this rule bans the wrong clients, give the fixed rule a new ID: bans follow the rule ID. An edge with a full ban table, about 100,000 clients for all rules together, stores no ban, so only the blocked request is refused, and the longer the ban, the sooner a busy rule fills it. A shorter time here does not shorten bans already set."
           issues={at('settings.ban')}>
-          <Amount value={s.ban} units={timeUnits.slice(0, 3)} fallback="h" duration onChange={(x) => set('ban', x)} />
+          <Amount value={s.ban} units={banUnits} fallback="h" duration onChange={(x) => set('ban', x)} />
         </Labeled>
       )}
       <Labeled

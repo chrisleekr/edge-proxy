@@ -73,7 +73,7 @@ type metrics struct {
 	rulesCapped, backstopUntracked, localUntracked atomic.Uint64
 	penaltyHits, penaltyDropped                    atomic.Uint64
 	banHits, banDropped                            atomic.Uint64
-	ipListFailures, banReportsDropped              atomic.Uint64
+	ipListFailures, banSyncFailures                atomic.Uint64
 	ipListEntries                                  atomic.Int64
 	valkeyErrors, valkeyBreakerOpen                atomic.Uint64
 
@@ -145,7 +145,7 @@ func (m *metrics) writeTo(w io.Writer) {
 	p("# TYPE edge_ratelimit_penalty_cache_dropped_total counter\nedge_ratelimit_penalty_cache_dropped_total %d\n", m.penaltyDropped.Load())
 	p("# TYPE edge_ban_hits_total counter\nedge_ban_hits_total %d\n", m.banHits.Load())
 	p("# TYPE edge_ban_dropped_total counter\nedge_ban_dropped_total %d\n", m.banDropped.Load())
-	p("# TYPE edge_ban_reports_dropped_total counter\nedge_ban_reports_dropped_total %d\n", m.banReportsDropped.Load())
+	p("# TYPE edge_ban_sync_failures_total counter\nedge_ban_sync_failures_total %d\n", m.banSyncFailures.Load())
 	p("# TYPE edge_ip_list_entries gauge\nedge_ip_list_entries %d\n", m.ipListEntries.Load())
 	p("# TYPE edge_ip_list_fetch_failures_total counter\nedge_ip_list_fetch_failures_total %d\n", m.ipListFailures.Load())
 	p("# TYPE edge_bans gauge\nedge_bans %d\n", m.bans.Len())

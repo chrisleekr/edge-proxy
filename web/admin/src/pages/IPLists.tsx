@@ -323,8 +323,8 @@ function Bans({ canManage }: { canManage: boolean }) {
     <Card
       id="bans"
       title="Banned IPs"
-      intro="Addresses a trap rule banned, newest first, as the edges last reported them. A reported ban that has not ended or been lifted is listed; an edge restart ends one, and removing its rule suspends it, without admin knowing. A ban lifted in the last 5 minutes is also listed, marked as still reaching the edges."
-      info="An IPv6 address is banned as its whole /64, shown by that range's first address. Each edge reports a ban within about a minute of recording it. At most 500 are shown."
+      intro="Addresses a trap rule banned, newest first, as the edges last reported them. A ban that has not ended or been lifted is listed; removing its rule sets it aside, without admin knowing. A ban lifted in the last 5 minutes is also listed, marked as still reaching the edges."
+      info="An IPv6 address is banned as its whole /64, shown by that range's first address. Every edge enforces a ban, whichever edge reported it. At most 500 are shown."
     >
       <div className="flex flex-col gap-3">
         <ErrorBox error={q.error ?? lift.error} />
@@ -352,7 +352,7 @@ function Bans({ canManage }: { canManage: boolean }) {
                         variant="danger"
                         title={`Lift the ban on ${b.ip}?`}
                         action="Lift ban"
-                        confirm={<>The ban on {b.ip} ends on every edge within about a minute. Other rules still apply, and {b.ip} is banned again if it trips the trap.</>}
+                        confirm={<>The ban on {b.ip} ends on every edge within a few seconds. Other rules still apply, and {b.ip} is banned again if it trips the trap.</>}
                         onConfirm={() => lift.mutate(b.ip)}
                       >
                         Lift ban

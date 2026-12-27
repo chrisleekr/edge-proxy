@@ -11,12 +11,10 @@ import (
 	"time"
 
 	"github.com/chrisleekr/edge-proxy/internal/expr"
-	"github.com/chrisleekr/edge-proxy/internal/ratelimit"
 )
 
 const (
-	// MaxBanReports bounds the bans one stats report carries and the queue
-	// that feeds it. Admin refuses a report with more.
+	// MaxBanReports bounds the bans one sync sends. Admin refuses more.
 	MaxBanReports = 200
 	// MaxIPListPrefixes bounds the prefixes of one IP list response. Admin
 	// cuts its list here, and an edge refuses a response with more.
@@ -25,6 +23,9 @@ const (
 	// text fit well inside it.
 	maxIPListBytes = 64 << 20
 	ipListInterval = time.Minute
+	// ipListRetry is the wait after a failed poll. It doubles up to the
+	// interval: until the first good answer no rule that names a list matches.
+	ipListRetry = time.Second
 )
 
 // newIPLists is a variable so a test can inject the refusal, which no valid
@@ -53,7 +54,7 @@ type BanLift struct {
 	At int64  `json:"at"`
 }
 
-// BanReport is one ban an edge recorded, sent in StatsReport.Bans.
+// BanReport is one ban an edge recorded, sent in BanSync.Bans.
 type BanReport struct {
 	IP    string `json:"ip"` // the ban key: IPv4, or the IPv6 /64 network address
 	Rule  string `json:"rule"`
@@ -61,23 +62,6 @@ type BanReport struct {
 	Path  string `json:"path"`
 	Start int64  `json:"start"` // Unix ms
 	End   int64  `json:"end"`
-}
-
-// reportBan queues b for the next stats report. A full queue drops it and
-// counts: reports never block or grow. b is the ban in force, not the trip
-// that asked for it. Host and path are already bounded. It returns whether the
-// queue took the report, so the caller marks it reported only then.
-func (e *Edge) reportBan(ip netip.Addr, b ratelimit.Ban) bool {
-	if e.banReports == nil {
-		return false
-	}
-	select {
-	case e.banReports <- BanReport{IP: ratelimit.BanKey(ip).String(), Rule: b.Rule, Host: b.Host, Path: b.Path, Start: b.Start, End: b.End}:
-		return true
-	default:
-		e.m.banReportsDropped.Add(1)
-		return false
-	}
 }
 
 // ipListPoller keeps the edge's IP list set and ban lifts current from
@@ -91,6 +75,7 @@ type ipListPoller struct {
 
 func (d *ipListPoller) run(ctx context.Context) {
 	wait := time.Duration(0) // first poll right after start
+	failures := 0
 	for {
 		t := time.NewTimer(wait)
 		select {
@@ -99,17 +84,25 @@ func (d *ipListPoller) run(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		guard(d.p.m, d.p.log, "ip list poller", func() { d.poll(ctx) })
-		wait = jitter(d.every)
+		ok := false
+		guard(d.p.m, d.p.log, "ip list poller", func() { ok = d.poll(ctx) })
+		if ok {
+			failures, wait = 0, jitter(d.every)
+			continue
+		}
+		wait = jitter(min(ipListRetry<<min(failures, 6), d.every))
+		failures++
 	}
 }
 
-// poll fetches once and counts and logs a failure.
-func (d *ipListPoller) poll(ctx context.Context) {
-	if err := d.fetch(ctx); err != nil {
+// poll fetches once, reports whether it worked, and counts and logs a failure.
+func (d *ipListPoller) poll(ctx context.Context) bool {
+	err := d.fetch(ctx)
+	if err != nil {
 		d.p.m.ipListFailures.Add(1)
 		d.p.log.Warn("ip list fetch failed; keeping current set", "error", err.Error())
 	}
+	return err == nil
 }
 
 func (d *ipListPoller) fetch(ctx context.Context) error {

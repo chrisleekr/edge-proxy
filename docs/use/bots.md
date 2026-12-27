@@ -43,7 +43,7 @@ starts_with(http.request.uri.path, "/wp-") or starts_with(http.request.uri.path,
 { "settings": { "block": "block", "ban": "24h" } }
 ```
 
-The first request that matches gets 403, and every later request from that client IP on that edge gets 403 with the action `banned` for 24 hours, on every host. See [Banning a client](policy.md#banning-a-client) for what ends a ban early and what clears it. Bans an edge records show under [Banned IPs](ip-lists.md#banned-ips) on the IP lists page, where a person can lift one.
+The first request that matches gets 403, and every later request from that client IP gets 403 with the action `banned` for 24 hours, on every host and, within a few seconds, on every edge. See [Banning a client](policy.md#banning-a-client) for what ends a ban early. Bans an edge records show under [Banned IPs](ip-lists.md#banned-ips) on the IP lists page, where a person can lift one.
 
 Anchor the expression on paths your own sites and services never use. `/wp-` also matches a top-level path such as a GitLab group, a user or a MinIO bucket named `wp-something`, and would ban its owner on every host. Start with `"block": "log"` and no `ban`, check the lines whose `edge.logged_rules` contains this rule in the [access log](../operate/monitoring.md#logs) against your real traffic, and only then switch to `block` with `ban`.
 

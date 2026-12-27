@@ -23,7 +23,7 @@ type rejectCase struct {
 func TestCompileRejects(t *testing.T) {
 	cases := []rejectCase{
 		// Top level.
-		{"newer schema than this build reads", func(c *Config) { c.Schema = SupportedSchema + 1 }, nil, "schema", "schema 19 is not supported"},
+		{"newer schema than this build reads", func(c *Config) { c.Schema = SupportedSchema + 1 }, nil, "schema", "schema 20 is not supported"},
 		{"version zero", func(c *Config) { c.Version = 0 }, nil, "version", "at least 1"},
 		{"config over 8 MB", addHugeHeaderRules, nil, "", "bytes as JSON"},
 
@@ -38,9 +38,9 @@ func TestCompileRejects(t *testing.T) {
 		// Ban.
 		{"ban without block", func(c *Config) { addTrap(c, nil, "10m") }, nil, "config_rules[3].settings.ban", `needs block set to "block"`},
 		{"ban with block log", func(c *Config) { addTrap(c, new("log"), "10m") }, nil, "config_rules[3].settings.ban", `needs block set to "block"`},
-		{"ban of zero seconds", func(c *Config) { addTrap(c, new("block"), "0s") }, nil, "config_rules[3].settings.ban", "whole seconds from 1s to 24h0m0s"},
-		{"ban of fractional seconds", func(c *Config) { addTrap(c, new("block"), "1500ms") }, nil, "config_rules[3].settings.ban", "whole seconds from 1s to 24h0m0s"},
-		{"ban over 24 hours", func(c *Config) { addTrap(c, new("block"), "25h") }, nil, "config_rules[3].settings.ban", "whole seconds from 1s to 24h0m0s"},
+		{"ban of zero seconds", func(c *Config) { addTrap(c, new("block"), "0s") }, nil, "config_rules[3].settings.ban", "whole seconds from 1s to 720h0m0s"},
+		{"ban of fractional seconds", func(c *Config) { addTrap(c, new("block"), "1500ms") }, nil, "config_rules[3].settings.ban", "whole seconds from 1s to 720h0m0s"},
+		{"ban over 30 days", func(c *Config) { addTrap(c, new("block"), "721h") }, nil, "config_rules[3].settings.ban", "whole seconds from 1s to 720h0m0s"},
 
 		// Backstop.
 		{"backstop limit zero", func(c *Config) { c.Global.Backstop.Limit = 0 }, nil, "global.backstop.limit", "must be 1 to"},

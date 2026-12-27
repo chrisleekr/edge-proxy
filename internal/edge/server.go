@@ -2,6 +2,7 @@ package edge
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,6 +25,16 @@ var sweepEvery = 10 * time.Second
 // timeout.
 const valkeyWarmup = 2 * time.Second
 
+// startupLoadTimeout bounds how long the first policy waits for the IP lists
+// and bans. 100,000 bans and 500,000 list prefixes load in well under a second
+// next to admin, so 5s leaves room for a slow network and for an admin that is
+// restarting, and holds a new replica back only briefly when admin can't
+// answer. Tests shorten it.
+var startupLoadTimeout = 5 * time.Second
+
+// startupRetry spaces attempts within startupLoadTimeout.
+const startupRetry = 250 * time.Millisecond
+
 // Server is one edge replica: the public proxy, the internal port and the
 // background loops.
 type Server struct {
@@ -36,8 +46,8 @@ type Server struct {
 	poller   *poller
 	reporter *reporter
 	ipLists  *ipListPoller
+	bans     *banSyncer
 	alog     *accessLog
-	draining atomic.Bool
 }
 
 // New wires a replica from deployment config. Nothing starts until Run.
@@ -64,13 +74,14 @@ func New(cfg *Config, log *slog.Logger, tp *tracing.Provider) *Server {
 		s.edge.valkey = ratelimit.NewValkey(*cfg.Valkey, cfg.ValkeyTimeout, log)
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	s.poller = &poller{cfg: cfg, dep: cfg.Deployment(), client: client, store: st, reg: reg, keys: keys, m: m, log: log, now: time.Now}
+	s.poller = &poller{cfg: cfg, dep: cfg.Deployment(), client: client, store: st, reg: reg, keys: keys, m: m, log: log, now: time.Now, serving: make(chan struct{})}
 	if cfg.AdminURL != nil {
-		s.edge.banReports = make(chan BanReport, MaxBanReports)
+		s.edge.banWake = make(chan struct{}, 1)
+		s.bans = &banSyncer{p: s.poller, edge: s.edge, every: banSyncEvery}
 		s.ipLists = &ipListPoller{p: s.poller, edge: s.edge, every: ipListInterval}
 		s.reporter = &reporter{
 			url: cfg.AdminURL.JoinPath("v1", "edge", "report").String(), token: cfg.ServiceToken, instance: cfg.Instance, deployment: cfg.Deployment().Fingerprint(), upstream: cfg.Upstream.String(),
-			interval: cfg.StatsInterval, client: client, reg: reg, store: st, m: m, log: log, bans: s.edge.banReports,
+			interval: cfg.StatsInterval, client: client, reg: reg, store: st, m: m, log: log,
 		}
 	}
 	return s
@@ -117,14 +128,16 @@ func (s *Server) Run(ctx context.Context, public, internal net.Listener) error {
 	}
 	wg.Go(func() { s.sweep(bg) })
 
+	if s.cfg.AdminURL != nil {
+		s.poller.prepare = func(live map[string]bool) { s.loadListsAndBans(ctx, live) }
+	}
 	// Livez answers while the first snapshot loads; readyz waits for it.
 	s.poller.loadInitial(ctx)
 	wg.Go(func() { s.poller.run(bg) })
 	wg.Go(func() { s.poller.keys.run(bg) })
 	if s.ipLists != nil {
-		wg.Go(func() { s.ipLists.run(bg) })
-	}
-	if s.reporter != nil {
+		wg.Go(func() { s.onceServing(bg, s.ipLists.run) })
+		wg.Go(func() { s.onceServing(bg, s.bans.run) })
 		wg.Go(func() { s.reporter.run(bg) })
 	}
 	go func() { errc <- pub.Serve(public) }()
@@ -136,7 +149,7 @@ func (s *Server) Run(ctx context.Context, public, internal net.Listener) error {
 		s.log.Error("server stopped unexpectedly", "error", runErr.Error())
 	}
 
-	s.draining.Store(true)
+	s.edge.draining.Store(true)
 	// Give the LB time to see /readyz fail and stop sending. Skipped when a
 	// listener already failed: there is no traffic to drain from it.
 	if runErr == nil {
@@ -158,6 +171,48 @@ func (s *Server) Run(ctx context.Context, public, internal net.Listener) error {
 	}
 	s.log.Info("stopped")
 	return runErr
+}
+
+// loadListsAndBans fills the IP lists and bans before this replica takes
+// traffic, or it would serve clients the replica it replaces refuses. It gives
+// up after startupLoadTimeout: a new replica must start without them.
+func (s *Server) loadListsAndBans(ctx context.Context, live map[string]bool) {
+	ctx, cancel := context.WithTimeout(ctx, startupLoadTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		s.untilLoaded(ctx, "IP lists", func() (bool, error) { return false, s.ipLists.fetch(ctx) })
+	})
+	wg.Go(func() {
+		s.untilLoaded(ctx, "bans", func() (bool, error) { return s.bans.sync(ctx, live) })
+	})
+	wg.Wait()
+}
+
+// untilLoaded repeats load until it succeeds with nothing more to fetch, or
+// ctx ends.
+func (s *Server) untilLoaded(ctx context.Context, what string, load func() (more bool, err error)) {
+	for {
+		more, err := false, errors.New("panic")
+		guard(s.m, s.log, "startup load", func() { more, err = load() })
+		if err == nil && !more {
+			return
+		}
+		if err != nil && !pause(ctx, startupRetry, nil) {
+			s.log.Warn("taking traffic before "+what+" loaded", "error", err.Error())
+			return
+		}
+	}
+}
+
+// onceServing starts run when the first policy is served. Until then the
+// startup load owns the lists and bans, and nothing reads them.
+func (s *Server) onceServing(ctx context.Context, run func(context.Context)) {
+	select {
+	case <-ctx.Done():
+	case <-s.poller.serving:
+		run(ctx)
+	}
 }
 
 // flushTraces exports buffered spans once the handlers that cancelBase
@@ -202,7 +257,7 @@ func (s *Server) sweep(ctx context.Context) {
 	}
 }
 
-func (s *Server) ready() bool { return s.store.load() != nil && !s.draining.Load() }
+func (s *Server) ready() bool { return s.store.load() != nil && !s.edge.draining.Load() }
 
 func (s *Server) internalMux() http.Handler {
 	mux := http.NewServeMux()

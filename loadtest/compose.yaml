@@ -245,6 +245,11 @@ services:
     image: edge-proxy/tools:dev
     command: [lb, -backends, "http://edge-1:8080,http://edge-2:8080,http://edge-3:8080"]
     depends_on: [edge-1, edge-2, edge-3]
+  # Balances connections, not requests, as a Kubernetes Service does.
+  service:
+    image: edge-proxy/tools:dev
+    command: [lb, -per-connection, -backends, "http://edge-1:8080,http://edge-2:8080,http://edge-3:8080"]
+    depends_on: [edge-1, edge-2, edge-3]
 
   # Three-shard Valkey cluster, fixed IPs because nodes
   # announce addresses, not names.

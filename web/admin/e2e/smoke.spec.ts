@@ -2174,7 +2174,7 @@ test('an IP list is added and fetched, and a banned IP is lifted after a confirm
   const ban = page.getByRole('row').filter({ hasText: '203.0.113.9' });
   await expect(ban).toContainText('/wp-login.php');
   await ban.getByRole('button', { name: 'Lift ban' }).click();
-  await expect(page.getByRole('dialog')).toContainText('ends on every edge within about a minute. Other rules still apply, and 203.0.113.9 is banned again if it trips the trap');
+  await expect(page.getByRole('dialog')).toContainText('ends on every edge within a few seconds. Other rules still apply, and 203.0.113.9 is banned again if it trips the trap');
   // The table cell's nowrap must not reach the dialog, or its text is cut off.
   expect(await page.getByRole('dialog').evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(true);
   await confirm('Lift ban');

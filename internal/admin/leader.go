@@ -447,12 +447,13 @@ func (s *Server) dropOldStats(ctx context.Context) error {
 	if _, err := s.db.Exec(ctx, "DELETE FROM anomalies WHERE resolved_at < $1", cutoff); err != nil {
 		return err
 	}
-	// A reported ban is shown while it runs; a week after it ended nothing needs it.
-	if _, err := s.db.Exec(ctx, "DELETE FROM bans WHERE ends_at < $1", s.now().Add(-7*24*time.Hour)); err != nil {
+	// No ban runs longer, so no report still needs an older lift.
+	if _, err := s.db.Exec(ctx, "DELETE FROM ban_lifts WHERE lifted_at < $1", s.now().Add(-banLiftKeep)); err != nil {
 		return err
 	}
-	// No ban outlasts a day, so no edge needs an older lift.
-	if _, err := s.db.Exec(ctx, "DELETE FROM ban_lifts WHERE lifted_at < $1", s.now().Add(-banLiftKeep)); err != nil {
+	// The row carries the lift of its address to edges that missed it, so it
+	// stays as long as the lift.
+	if _, err := s.db.Exec(ctx, "DELETE FROM bans WHERE ends_at < $1 AND NOT EXISTS (SELECT FROM ban_lifts l WHERE l.ip = bans.ip)", s.now().Add(-banEndedKeep)); err != nil {
 		return err
 	}
 	// A route with no hours left has not been seen within retention.
