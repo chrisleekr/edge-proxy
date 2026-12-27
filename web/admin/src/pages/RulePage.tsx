@@ -55,6 +55,9 @@ interface Texts {
   lists: Record<string, Written<{ groups: ListGroup[] }>>;
 }
 
+// own reads a name people chose: constructor is on every object.
+const own = <T,>(m: Record<string, T> | undefined, name: string) => (m && Object.hasOwn(m, name) ? m[name] : undefined);
+
 const textsQuery = { queryKey: ['texts'], queryFn: () => api<Texts>('GET', '/api/texts') };
 
 // useTexts is what people wrote about rules and lists. A rename waiting to be
@@ -66,8 +69,8 @@ export function useTexts() {
   return {
     error: q.error,
     loaded: !!q.data,
-    rule: (id: string) => q.data?.rules[was('rule', id)],
-    list: (name: string) => q.data?.lists[was('list', name)],
+    rule: (id: string) => own(q.data?.rules, was('rule', id)),
+    list: (name: string) => own(q.data?.lists, was('list', name)),
   };
 }
 
@@ -345,11 +348,13 @@ function WhyForm({ id, text, onClose }: { id: string; text: Written<RuleTexts> |
         save.mutate(body);
       }}
     >
-      <Input label="In a few words" maxLength={120} placeholder="such as: Stops attack attempts in web addresses" value={body.headline} onChange={(e) => setBody({ ...body, headline: e.target.value })} />
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="font-medium text-heading">Why it is here</span>
-        <textarea rows={4} maxLength={500} placeholder="such as: Scanners try these on every site. We refuse them before they reach the app." value={body.why} onChange={(e) => setBody({ ...body, why: e.target.value })} />
-      </label>
+      <fieldset disabled={save.isPending} className="contents">
+        <Input label="In a few words" maxLength={120} placeholder="such as: Stops attack attempts in web addresses" value={body.headline} onChange={(e) => setBody({ ...body, headline: e.target.value })} />
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="font-medium text-heading">Why it is here</span>
+          <textarea rows={4} maxLength={500} placeholder="such as: Scanners try these on every site. We refuse them before they reach the app." value={body.why} onChange={(e) => setBody({ ...body, why: e.target.value })} />
+        </label>
+      </fieldset>
       <p className="text-sm text-body">Everyone who can read the policy sees this. It saves now, without a publish.</p>
       {theirs && <Theirs by={theirs} onTake={() => setBody(theirs.body)} />}
       <ErrorBox error={error} />
@@ -442,10 +447,12 @@ export function Lately({ rule, published }: { rule: Rule; published: boolean }) 
 // Mostly names the routes the rule matched most on, or for a rate limit, went
 // over it most. It needs the edges' access logs, so it can have nothing to say.
 function Mostly({ rule, r }: { rule: Rule; r: Range }) {
-  const hours = Math.ceil(r.minutes / 60);
+  // Routes are counted by the hour, so this covers every hour the range touches.
+  const hour = 3_600_000;
+  const span = `from=${new Date(Math.floor(r.from / hour) * hour).toISOString()}&to=${new Date(Math.ceil(r.to / hour) * hour).toISOString()}`;
   const q = useQuery({
-    queryKey: ['routes', 'rule', rule.id, hours],
-    queryFn: () => api<{ routes: RouteStats[] }>('GET', `/api/observed-routes?rule=${encodeURIComponent(rule.id)}&hours=${hours}&limit=3`),
+    queryKey: ['routes', 'rule', rule.id, span],
+    queryFn: () => api<{ routes: RouteStats[] }>('GET', `/api/observed-routes?rule=${encodeURIComponent(rule.id)}&${span}&limit=3`),
     enabled: useCan()('stats.read'),
   });
   if (!q.data?.routes.length) return null;
@@ -472,7 +479,7 @@ export function Explained({ list }: { list: string }) {
   const canWrite = useContext(CanWrite);
   const t = useTexts();
   const [editing, setEditing] = useState(false);
-  const saved = ((d.draft.config.global.lists ?? {}) as Lists)[list];
+  const saved = own((d.draft.config.global.lists ?? {}) as Lists, list);
   const text = t.list(list);
   const { groups, rest } = grouped(saved?.values ?? [], text?.body.groups);
   return (
@@ -542,26 +549,28 @@ function GroupsForm({ list, values, text, onClose }: { list: string; values: str
       }}
     >
       <p className="max-w-prose text-sm text-body">Add a group and it takes every entry not explained yet. Delete the lines that don't belong, then add the next group for those.</p>
-      {groups.map((g, i) => (
-        <fieldset key={i} className="flex max-w-2xl flex-col gap-3 border-l border-line pl-4">
-          <legend className="sr-only">Group {i + 1}</legend>
-          <Input label="Heading" required maxLength={60} placeholder="such as: SQL injection" value={g.heading} onChange={(e) => set(i, { heading: e.target.value })} />
-          <Input label="What these are" maxLength={200} placeholder="such as: Commands that read or slow down a database" value={g.about} onChange={(e) => set(i, { about: e.target.value })} />
-          <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium text-heading">Entries, one per line</span>
-            <textarea className="font-mono" rows={Math.min(12, g.text.split('\n').length + 1)} value={g.text} onChange={(e) => set(i, { text: e.target.value })} />
-          </label>
-          <div>
-            <Button onClick={() => setGroups((gs) => gs.filter((_, n) => n !== i))}>Remove group</Button>
-          </div>
-        </fieldset>
-      ))}
-      <p className="text-sm text-body">{rest.length === 0 ? 'Every entry is explained.' : `Not explained yet: ${rest.length} of ${values.length}.`}</p>
-      <div>
-        <Button disabled={rest.length === 0 || groups.length >= 50} onClick={() => setGroups((gs) => [...gs, { heading: '', about: '', text: rest.join('\n') }])}>
-          Add group
-        </Button>
-      </div>
+      <fieldset disabled={save.isPending} className="contents">
+        {groups.map((g, i) => (
+          <fieldset key={i} className="flex max-w-2xl flex-col gap-3 border-l border-line pl-4">
+            <legend className="sr-only">Group {i + 1}</legend>
+            <Input label="Heading" required maxLength={60} placeholder="such as: SQL injection" value={g.heading} onChange={(e) => set(i, { heading: e.target.value })} />
+            <Input label="What these are" maxLength={200} placeholder="such as: Commands that read or slow down a database" value={g.about} onChange={(e) => set(i, { about: e.target.value })} />
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="font-medium text-heading">Entries, one per line</span>
+              <textarea className="font-mono" rows={Math.min(12, g.text.split('\n').length + 1)} value={g.text} onChange={(e) => set(i, { text: e.target.value })} />
+            </label>
+            <div>
+              <Button onClick={() => setGroups((gs) => gs.filter((_, n) => n !== i))}>Remove group</Button>
+            </div>
+          </fieldset>
+        ))}
+        <p className="text-sm text-body">{rest.length === 0 ? 'Every entry is explained.' : `Not explained yet: ${rest.length} of ${values.length}.`}</p>
+        <div>
+          <Button disabled={rest.length === 0 || groups.length >= 50} onClick={() => setGroups((gs) => [...gs, { heading: '', about: '', text: rest.join('\n') }])}>
+            Add group
+          </Button>
+        </div>
+      </fieldset>
       {theirs && <Theirs by={theirs} onTake={() => setGroups(toForm(theirs.body.groups))} />}
       <ErrorBox error={error} where={(path) => path.replace(/^groups\[(\d+)\].*/, (_, n) => `Group ${Number(n) + 1}`)} />
       <div className="flex gap-2">

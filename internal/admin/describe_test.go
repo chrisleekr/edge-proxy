@@ -154,7 +154,23 @@ func TestDescribeAccessRule(t *testing.T) {
 		},
 		"an always allow names every protection it skips": {
 			when: `client.ip_lists in {"monitors"} and http.request.uri.path eq "/health"`, settings: snapshot.Settings{Allow: true},
-			want: "Lets a request skip every block, ban, rate limit and token requirement when the client is on the IP list “monitors”, and its path is “/health”. A token it sends is still checked.",
+			want: "Lets a request skip every block, ban, rate limit and token requirement when the client is on the IP list “monitors”, and its path is “/health”. A token it sends is still checked if another rule checks tokens.",
+		},
+		"an always allow that needs a token itself still checks one": {
+			when: `http.request.uri.path eq "/health"`, settings: snapshot.Settings{Allow: true, Auth: &snapshot.AuthSetting{Mode: "optional"}},
+			want: "Lets a request skip every block, ban, rate limit and token requirement when its path is “/health”. A token it sends is still checked. It also changes what is listed under What happens then.",
+		},
+		"the kill switch for tokens leaves an always allow checking none": {
+			when: `http.request.uri.path eq "/health"`, settings: snapshot.Settings{Allow: true}, kill: snapshot.KillSwitch{Auth: true},
+			want: "Lets a request skip every block, ban, rate limit and token requirement when its path is “/health”. The kill switch for tokens is on, so no token is checked.",
+		},
+		"a missing User-Agent is empty text, so it is not among the others": {
+			when: `http.user_agent ne ""`, settings: snapshot.Settings{Block: block},
+			want: "Refuses a request when the browser or tool it says it is (User-Agent) is not empty text.",
+		},
+		"a missing User-Agent is in a list that holds empty text": {
+			when: `not http.user_agent in {"" "curl"}`, settings: snapshot.Settings{Block: block},
+			want: "Refuses a request when the browser or tool it says it is (User-Agent) is none of “”, “curl”.",
 		},
 		"either of two paths is one comparison": {
 			when: `(http.request.uri.path eq "/login" or http.request.uri.path eq "/login/") and http.request.method eq "POST"`, settings: snapshot.Settings{Block: block},

@@ -143,6 +143,7 @@ export function ValueListEditor({ list }: { list: string }) {
     navigate('/value-lists', { force: true });
   };
   const remove = () => {
+    if (old) d.rename('list', old, '');
     d.setConfig((c) => ({ ...c, global: { ...c.global, lists: Object.fromEntries(Object.entries(c.global.lists ?? {}).filter(([n]) => n !== old)) } }));
     navigate('/value-lists', { force: true });
   };

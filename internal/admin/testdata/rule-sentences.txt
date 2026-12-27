@@ -19,7 +19,7 @@ role-sign-in-countries: Refuses a request when it meets the conditions below.
       - it has a JSON body field “role” that is one of “admin”, “staff”
       - it has a form field “role” that is one of “admin”, “staff”
       - the result of reading its body is one of 4 values
-monitors-always-allowed: Lets a request skip every block, ban, rate limit and token requirement when the client is on the IP list “monitors”, and its path is “/health”. A token it sends is still checked.
+monitors-always-allowed: Lets a request skip every block, ban, rate limit and token requirement when the client is on the IP list “monitors”, and its path is “/health”. A token it sends is still checked if another rule checks tokens.
 block-tools: Refuses a request when it names a scripting tool or scanner, such as curl.
 per-ip: Counts every request. Each client address may send up to 300 of these every minute. Over that, they are refused.
 block-bad-agents: Refuses a request when the browser or tool it says it is (User-Agent) contains one of the 3 values in the list “bad-agents”.

@@ -61,11 +61,13 @@ interface DraftState {
   setTests: (t: Json[]) => void;
   // pendingNotes are reasons applied with a rule but not yet saved with the draft.
   pendingNotes: Reason[];
-  // setNote replaces a rule's pending reason; an empty text drops it.
+  // setNote replaces a rule's pending reason; an empty text takes it away, also
+  // from a save that is running and then fails.
   setNote: (rule: string, text: string) => void;
   // renamed are the rules and value lists given a new name since the last
   // save, so what people wrote about them is copied to it.
   renamed: Renamed[];
+  // An empty to says it was deleted, so its name can go to another.
   rename: (kind: Renamed['kind'], from: string, to: string) => void;
   markInvalid: (key: string, bad: boolean) => void;
   // landed is this tab's last save as it was sent, under its revision.
@@ -122,11 +124,14 @@ const explaining = (notes: Reason[], from: Config, to: Config) => {
 
 const withRename = (rs: Renamed[], { kind, from, to }: Renamed) => {
   // A second rename still starts from the saved name.
-  const first = rs.find((r) => r.kind === kind && r.to === from)?.from ?? from;
-  return [...rs.filter((r) => r.kind !== kind || r.from !== first), ...(first === to ? [] : [{ kind, from: first, to }])];
+  const had = rs.find((r) => r.kind === kind && r.to === from);
+  // The saved one gave this name up, so this is a new one, with no saved name.
+  if (!had && rs.some((r) => r.kind === kind && r.from === from)) return rs;
+  const first = had?.from ?? from;
+  return [...rs.filter((r) => r !== had), ...(first === to ? [] : [{ kind, from: first, to }])];
 };
 
-const folded = (rs: Renamed[]) => rs.reduce(withRename, []);
+const folded = (rs: Renamed[]) => rs.reduce(withRename, []).filter((r) => r.to);
 
 export function DraftProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
@@ -184,7 +189,7 @@ export function DraftProvider({ children }: { children: ReactNode }) {
       // Edits keep the revision they started from, so saving over someone
       // else's newer save fails with 412 instead of overwriting it.
       const now = edit ?? drawn!;
-      const { notes } = unsaved;
+      const notes = unsaved.notes.filter((n) => n.text);
       const renamed = folded(unsaved.renamed);
       setUnsaved({ notes: [], renamed: [], sent: { edit: now, before: unsaved }, landed: unsaved.landed });
       let res: Saved;
@@ -225,7 +230,7 @@ export function DraftProvider({ children }: { children: ReactNode }) {
       const was = u.edit ?? base;
       const now = { ...was, ...f(was) };
       const same = now.revision === base.revision && canon([now.config, now.tests]) === canon([base.config, base.tests]);
-      return { ...u, edit: same ? undefined : now, notes: explaining(u.notes, base.config, now.config) };
+      return { ...u, edit: same ? undefined : now, notes: explaining(u.notes, base.config, now.config), renamed: same ? [] : u.renamed };
     });
   };
   const errors = (check?.checked?.errors ?? []).map((i) => ({ ...i, path: i.path.replace(/^config\./, '') }));
@@ -243,9 +248,10 @@ export function DraftProvider({ children }: { children: ReactNode }) {
     markInvalid,
     setConfig: (f) => change((c) => ({ config: f(c.config) })),
     setTests: (t) => change(() => ({ tests: t })),
-    pendingNotes: unsaved.notes,
-    setNote: (rule, text) => setUnsaved((u) => ({ ...u, notes: [...u.notes.filter((n) => n.rule !== rule), ...(text ? [{ rule, text }] : [])] })),
-    renamed: folded([...(sent?.before.renamed ?? []), ...unsaved.renamed]),
+    pendingNotes: unsaved.notes.filter((n) => n.text),
+    setNote: (rule, text) => setUnsaved((u) => ({ ...u, notes: [...u.notes.filter((n) => n.rule !== rule), { rule, text }] })),
+    // One made since the last save has no saved texts to show.
+    renamed: folded([...(sent?.before.renamed ?? []), ...unsaved.renamed]).filter((r) => (r.kind === 'rule' ? ruleBodies(drawn.config).has(r.from) : Object.hasOwn(drawn.config.global.lists ?? {}, r.from))),
     rename: (kind, from, to) => setUnsaved((u) => ({ ...u, renamed: [...u.renamed, { kind, from, to }] })),
     landed: unsaved.landed?.edit,
     save,

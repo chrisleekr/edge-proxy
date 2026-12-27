@@ -2394,14 +2394,15 @@ test('the page of a banned address says in words what its rule does now, and nev
     await other.clock.install();
     await other.route('**/api/rules/describe', async (r) => {
       const res = await r.fetch();
-      await r.fulfill({ response: res, json: { ...((await res.json()) as object), live } });
+      await r.fulfill({ response: res, json: { ...((await res.json()) as object), live, live_version: 77 } });
     });
     const why = other.locator('dd').first();
     await other.goto('/banned-ips/203.0.113.88');
     await expect(why).toContainText('Refuses a request when its path is one of “/wp-login.php”, “/.env”. It also bans the client address for 24 hours.');
     await expect(why).toContainText('What it does now, in the live version. It may have been different when it set this ban.');
     await expect(why).not.toContainText('http.request');
-    await expect(why.getByRole('link', { name: 'live version' })).toHaveAttribute('href', /^\/versions\/\d+$/);
+    // Somebody can publish without changing the rule: the link is to the version the words are about.
+    await expect(why.getByRole('link', { name: 'live version' })).toHaveAttribute('href', '/versions/77');
     await expect(why.getByRole('link', { name: 'trap-paths' })).toHaveAttribute('href', '/rules/config/trap-paths');
 
     // A condition too long for a sentence is listed under it. The draft no
@@ -2857,6 +2858,63 @@ test('a rule page says what the rule does, why it is here and what its list cove
   });
 });
 
+test('a rule keeps its page with a name every object has, and with an expiry that is not a time', async () => {
+  await withSavedDraft({}, [{ ...slowRule, id: 'constructor' }], async () => {
+    await page.goto('/rules/config/constructor');
+    await expect(page.getByText('Only records a request when its path is “/slow-save”.')).toBeVisible();
+    await expect(page.getByText('Nobody has written this yet.')).toBeVisible();
+    await editRule();
+    await page.getByRole('button', { name: 'Edit as JSON' }).click();
+    const json = page.getByLabel('Rule settings', { exact: true });
+    const wrong = JSON.stringify({ settings: { block: 'log' }, expires_at: 'tomorrow' });
+    await json.fill(wrong);
+    await expect(page.getByText('Before your last edit:')).toBeVisible();
+    await expect(json).toHaveText(wrong);
+    await page.goto('/rules');
+  });
+});
+
+test('an explanation cannot be changed while it is being saved', async () => {
+  await withSavedDraft({ 'slow-list': { field: 'http.user_agent', values: ['curl'] } }, [{ ...slowRule, id: 'slow-explained' }], async () => {
+    for (const [path, open, field, button] of [
+      ['/rules/config/slow-explained', 'Add', 'In a few words', 'Save'],
+      ['/value-lists/slow-list', 'Explain the entries', 'Heading', 'Save explanations'],
+    ] as const) {
+      let end!: () => void;
+      const ended = new Promise<void>((r) => (end = r));
+      await page.route('**/texts', async (r) => {
+        if (r.request().method() === 'PUT') await ended;
+        await r.fallback();
+      });
+      await page.goto(path);
+      await page.getByRole('button', { name: open, exact: true }).click();
+      if (field === 'Heading') await page.getByRole('button', { name: 'Add group' }).click();
+      await page.getByLabel(field).fill('First');
+      await page.getByRole('button', { name: button, exact: true }).click();
+      await expect(page.getByLabel(field)).toBeDisabled();
+      end();
+      await expect(page.getByLabel(field)).toBeHidden();
+      await page.unroute('**/texts');
+    }
+  });
+});
+
+test('the routes a rule matched on are for the hours its counts are for', async () => {
+  const minute = new Date(Math.floor(Date.now() / 60_000) * 60_000 - 40 * 60_000).toISOString();
+  const row = { minute, version: 1, requests: 9, edge_5xx: 0, upstream_5xx: 0, auth_failures: 0, rate_limit_rules: null, top_limited: null, rules: [{ phase: 'config', id: 'slow-save', matched: 4, blocked: 0, logged: 4, lifted: 0 }], status_codes: {}, upstream_errors: {}, client_signals: null };
+  await withSavedDraft({}, [slowRule], async () => {
+    await page.route('**/api/stats?*', (r) => r.fulfill({ json: [row] }));
+    const asked = page.waitForRequest((r) => r.url().includes('/api/observed-routes?rule=slow-save&'));
+    await page.goto('/rules/config/slow-save?range=1h');
+    const q = new URL((await asked).url()).searchParams;
+    await page.unroute('**/api/stats?*');
+    const [from, to] = [Date.parse(q.get('from')!), Date.parse(q.get('to')!)];
+    expect(from).toBeLessThanOrEqual(Date.parse(minute));
+    expect(to).toBeGreaterThan(Date.now() - 60_000);
+    expect([from % 3_600_000, to % 3_600_000]).toEqual([0, 0]);
+  });
+});
+
 test('the Value lists link from a user agent condition opens the editor holding user agents', async () => {
   const cond = await newAccessRule('ua-link');
   await cond.locator('.rule-fields').selectOption('http.user_agent');
@@ -3306,6 +3364,77 @@ test('a rule renamed again while its new name is being saved keeps its texts and
     await expect(page.getByText('Unsaved changes to the draft.')).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
     await discardDraft();
+    await page.unroute('**/api/draft');
+  }, allOn);
+});
+
+test('a text follows the rule it was written for when its old name is used again', async () => {
+  const open = async (id: string) => {
+    await nav('Rules');
+    await page.getByRole('link', { name: id, exact: true }).click();
+    await editRule();
+  };
+  const apply = async (id: string) => {
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await expect(page.getByRole('link', { name: id, exact: true })).toBeVisible();
+  };
+  const rename = async (from: string, to: string) => {
+    await open(from);
+    await page.getByLabel('Rule ID').fill(to);
+    await apply(to);
+  };
+  const remove = async (id: string) => {
+    await open(id);
+    await page.getByRole('button', { name: 'Delete rule' }).click();
+    await confirm('Delete rule');
+    await expect(page.getByRole('link', { name: id, exact: true })).toHaveCount(0);
+  };
+  const create = async (id: string) => {
+    const cond = await newAccessRule(id);
+    await cond.getByLabel('Value').fill('/new');
+    await page.getByLabel(/^Action/).selectOption('log');
+    await apply(id);
+  };
+  const saved = async () => {
+    const put = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/api/draft'));
+    await saveDraft();
+    return ((await put).postDataJSON() as { renamed: object[] }).renamed;
+  };
+  await withSavedDraft({}, [slowRule, { ...slowRule, id: 'slow-two' }], async () => {
+    // Its name goes to a new rule, which is renamed in turn: only the first was explained.
+    await rename('slow-save', 'slow-b');
+    await create('slow-save');
+    await rename('slow-save', 'slow-new');
+    expect(await saved()).toEqual([{ kind: 'rule', from: 'slow-save', to: 'slow-b' }]);
+
+    // A new name is given up by a deleted rule and taken by another.
+    await rename('slow-b', 'slow-tmp');
+    await remove('slow-tmp');
+    await rename('slow-two', 'slow-tmp');
+    await rename('slow-tmp', 'slow-c');
+    expect(await saved()).toEqual([{ kind: 'rule', from: 'slow-two', to: 'slow-c' }]);
+  }, allOn);
+});
+
+test('a reason taken away while a save runs stays away when that save fails', async () => {
+  await withSavedDraft({}, [slowRule], async () => {
+    const edit = async (path: string, why: string) => {
+      await nav('Rules');
+      await page.getByRole('link', { name: 'slow-save', exact: true }).click();
+      await editRule();
+      await page.locator('.rule').getByLabel('Value').fill(path);
+      await page.getByLabel('Why this change').fill('typed');
+      await page.getByLabel('Why this change').fill(why);
+      await page.getByRole('button', { name: 'Apply to draft' }).click();
+      await expect(page.getByRole('link', { name: 'slow-save', exact: true })).toBeVisible();
+    };
+    await edit('/one', 'a reason');
+    const save = await holdSave(page, 'waits before it');
+    await edit('/two', '');
+    save.end('fail');
+    await expect(page.getByRole('alert').filter({ hasText: 'Postgres is restarting' })).toBeVisible();
+    await saveDraft();
+    expect(save.sent.map((s) => s.notes)).toEqual([[{ rule: 'slow-save', text: 'a reason' }], []]);
     await page.unroute('**/api/draft');
   }, allOn);
 });
