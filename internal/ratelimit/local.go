@@ -227,7 +227,10 @@ func (p *Penalties) Len() int { return p.t.len() }
 
 // Ban is one banned client: the config rule ID that set it, when it started
 // (the tripping request's arrival) and ends in Unix milliseconds, and the host
-// and path of the request that tripped the rule, for the access log.
+// and path of the request that tripped the rule, for the access log. Country,
+// ASN and UserAgent describe the client that sent it, for the person who
+// decides on the ban; they are empty or 0 when unknown and on a ban another
+// edge set. A ban a person set has no Rule.
 // Reported is the End admin last accepted (see MarkReported), so renewals are
 // reported once per banReportEvery, not per request. Gen is the Start of
 // the first ban of this run of same-rule renewals, so a report of an earlier
@@ -236,6 +239,9 @@ type Ban struct {
 	Rule       string
 	Start, End int64
 	Host, Path string
+	Country    string
+	ASN        int64
+	UserAgent  string
 	Reported   int64
 	Gen        int64
 }
@@ -247,11 +253,12 @@ const banReportEvery = int64(time.Minute / time.Millisecond)
 
 func (b Ban) expiry() int64 { return b.End }
 
-// maxBanPath and maxBanHost bound the stored strings: the client picks them
-// and the table holds up to maxEntries of them.
+// maxBanPath, maxBanHost and maxBanUserAgent bound the stored strings: the
+// client picks them and the table holds up to maxEntries of them.
 const (
-	maxBanPath = 128
-	maxBanHost = 255
+	maxBanPath      = 128
+	maxBanHost      = 255
+	maxBanUserAgent = 128
 )
 
 // Bans holds the IP bans this replica enforces: those its trap rules set and
@@ -289,7 +296,7 @@ func (b *Bans) Get(ip netip.Addr, now int64) (Ban, bool) {
 // reported End, and a kept ban admin has not accepted. ok is false when a full
 // table refuses a new client: it is then not banned (fail open) and the caller
 // counts the drop.
-// Host and path are copied, so the entry never keeps the request's buffers.
+// The strings are copied, so the entry never keeps the request's buffers.
 func (b *Bans) Add(ip netip.Addr, x Ban, live map[string]bool) (cur Ban, report, ok bool) {
 	cur, ok = b.t.upsert(BanKey(ip), func(old Ban, found bool) (Ban, bool) {
 		report = true
@@ -311,6 +318,7 @@ func (b *Bans) Add(ip netip.Addr, x Ban, live map[string]bool) (cur Ban, report,
 			}
 		}
 		x.Host, x.Path = strings.Clone(x.Host[:min(len(x.Host), maxBanHost)]), strings.Clone(x.Path[:min(len(x.Path), maxBanPath)])
+		x.Country, x.UserAgent = strings.Clone(x.Country), strings.Clone(x.UserAgent[:min(len(x.UserAgent), maxBanUserAgent)])
 		return x, true
 	})
 	return cur, report && ok, ok

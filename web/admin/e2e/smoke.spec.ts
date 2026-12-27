@@ -1586,7 +1586,7 @@ test('the sidebar groups pages by job', async () => {
   // Not the host links, which come from traffic and drafts.
   await expect(main.locator('p, div > a')).toHaveText([
     'Monitor', 'Dashboard', 'Stats', 'War room', 'Routes', 'Fleet', 'Notifications', 'Autopilot',
-    'Policy', 'Rules', 'Value lists', 'IP lists', 'Templates', 'CORS policies', 'Issuers', 'Settings',
+    'Policy', 'Rules', 'Value lists', 'IP lists', 'Banned IPs', 'Templates', 'CORS policies', 'Issuers', 'Settings',
     'Release', 'Tests and simulate', 'Publish', 'Versions',
     'Admin', 'Audit log', 'Users and tokens',
   ]);
@@ -1877,6 +1877,8 @@ test('at 1280 pixels wide no page scrolls sideways or has a serious accessibilit
     ['/users', 'Users and tokens'],
     ['/account', 'Account'],
     ['/subjects/198.51.100.7', '198.51.100.7'],
+    ['/banned-ips', 'Banned IPs'],
+    ['/banned-ips/203.0.113.9', '203.0.113.9'],
   ];
   // Soft, so one run lists every page that fails.
   for (const [path, heading] of pages) {
@@ -2152,7 +2154,225 @@ test('a draft that fails to load shows the error instead of a blank page', async
   await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
 });
 
-test('an IP list is added and fetched, and a banned IP is lifted after a confirmation', async () => {
+test('an address is checked, banned, given a new end and lifted, and each step is in its history', async () => {
+  await page.goto('/');
+  await nav('Banned IPs');
+  await page.getByLabel('IP address').fill('2001:db8:1:2::7');
+  await page.getByRole('button', { name: 'Check before banning' }).click();
+  // The page names what the ban would cover: the whole /64.
+  await expect(page.getByRole('heading', { name: '2001:db8:1:2::', exact: true })).toBeVisible();
+  await expect(page.getByText('No ban on this address in the last week. A ban would cover every address in this /64.')).toBeVisible();
+  await expect(page.getByText('On none of the lists that are on.')).toBeVisible();
+  const ban = page.getByRole('button', { name: 'Ban 2001:db8:1:2::' });
+  await expect(ban).toBeDisabled(); // no reason yet
+  await page.getByLabel('Reason').fill('Card testing');
+  await expect(ban).toBeDisabled(); // and no end yet
+  await page.getByLabel('Ban for').fill('31');
+  await page.getByLabel('Unit').selectOption('days');
+  await expect(page.getByText('Enter from 1 minute to 30 days from now.')).toBeVisible();
+  await expect(ban).toBeDisabled();
+  await page.getByRole('button', { name: '7 days', exact: true }).click();
+  await expect(page.getByLabel('Ban for')).toHaveValue('7');
+  await expect(page.getByRole('status').filter({ hasText: /^Ends / })).toBeVisible();
+  await ban.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Edges apply it within a few seconds' })).toBeVisible();
+  await expect(page.getByText('In force', { exact: true })).toBeVisible();
+  await expect(page.getByText('in 7 days')).toBeVisible();
+
+  // A new reason keeps the end unless a length is picked.
+  await page.getByRole('button', { name: 'Change ban' }).click();
+  await expect(page.getByLabel('Reason')).toHaveValue('Card testing');
+  await expect(page.getByLabel('The ban ends')).toHaveValue('keep');
+  await page.getByLabel('The ban ends').selectOption('After a length of time');
+  await page.getByLabel('New length, from now').fill('1');
+  await page.getByLabel('Reason').fill('Fixed on their side');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText(/in (1 hour|60 minutes)/)).toBeVisible();
+  const history = page.getByRole('listitem').filter({ hasText: user });
+  await expect(history.filter({ hasText: 'changed the ban, until' }).filter({ hasText: 'Fixed on their side' })).toBeVisible();
+  // An exact end is read in the person's own time zone.
+  const [end, words] = await page.evaluate(() => {
+    const d = new Date(Date.now() + 3 * 86_400_000);
+    d.setSeconds(0, 0);
+    return [new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16), new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(d)];
+  });
+  await page.getByRole('button', { name: 'Change ban' }).click();
+  await page.getByLabel('The ban ends').selectOption('At a date and time');
+  await page.getByLabel('End date and time').fill(end);
+  await expect(page.getByRole('status').filter({ hasText: `Ends ${words}` })).toBeVisible();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: `The ban ends ${words}` })).toBeVisible();
+  await expect(history.filter({ hasText: 'banned it, until' }).filter({ hasText: 'Card testing' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Lift ban' }).click();
+  await expect(page.getByRole('dialog')).toContainText('ends on every edge within a few seconds. Other rules still apply.');
+  await confirm('Lift ban');
+  await expect(history.filter({ hasText: 'lifted the ban' })).toBeVisible();
+  await expect(page.getByText('Edges stop refusing it within a few seconds')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ban 2001:db8:1:2::' })).toBeVisible();
+
+  // An address the policy lets through, here the signed-in person's own.
+  await page.goto('/banned-ips/127.0.0.1');
+  await expect(page.getByText('This address can’t be banned, because it is the address you are using now.')).toBeVisible();
+  await page.goto('/banned-ips/not-an-ip');
+  await expect(page.getByRole('alert')).toContainText('must be an IPv4 or IPv6 address');
+});
+
+test('the change form stays usable when the ban it changes ends meanwhile', async ({ browser }) => {
+  const other = await (await browser.newContext({ storageState: await page.context().storageState() })).newPage();
+  await other.clock.install();
+  const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  const trap = {
+    edge: 'edge-a', rule: 'trap', host: 'www.example.com', path: '/wp-login.php', country: 'NL', asn: 64500, user_agent: 'curl', tripped_at: at(-1), ends_at: at(5), lifted_at: null, in_force: true, run_at: at(-1), first_at: at(-1), times: 1,
+  };
+  const manual = { reason: 'Card testing', created_by: `user:${user}`, created_at: at(-2), updated_by: null, updated_at: null, ends_at: at(1) };
+  const ban = { ip: '203.0.113.88', state: 'in_force', last_at: at(-1), ends_at: at(5), trap, manual };
+  let now: object | null = ban;
+  await other.route('**/api/bans/203.0.113.88', (r) => r.fulfill({ json: { ip: '203.0.113.88', ban: now, exempt: [], own: false, lists: [], crawlers: [], edges: [], max_length: '720h0m0s' } }));
+  await other.goto('/banned-ips/203.0.113.88');
+  await other.getByRole('button', { name: 'Change ban' }).click();
+  await expect(other.getByLabel('The ban ends')).toHaveValue('keep');
+  await other.getByLabel('Reason').fill('Seen again on login');
+  // The person's ban ends while a rule's still runs: there is no end of theirs left to keep.
+  now = { ...ban, manual: null };
+  await other.clock.runFor(31_000);
+  await expect(other.getByLabel('The ban ends')).toHaveValue('for');
+  await expect(other.getByLabel('Reason')).toHaveValue('Seen again on login');
+  await expect(other.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  // Then nothing is left to change, so the page offers a new ban.
+  now = null;
+  await other.clock.runFor(31_000);
+  await expect(other.getByRole('button', { name: 'Ban 203.0.113.88' })).toBeVisible();
+  await expect(other.getByRole('heading', { name: 'Change this ban' })).toHaveCount(0);
+  await other.context().close();
+});
+
+test('the limits on bans set by people are saved in Settings and bound the ban form', async () => {
+  await page.goto('/settings');
+  const card = page.locator('#ban-limits');
+  await card.getByLabel('Longest ban').fill('366');
+  await card.getByRole('button', { name: 'Save limits' }).click();
+  await expect(card.getByRole('alert')).toContainText('from 1 minute to 365 days');
+  await card.getByLabel('Longest ban').fill('2');
+  await card.getByLabel('Most at once').fill('50');
+  await card.getByRole('button', { name: 'Save limits' }).click();
+  await expect(card.getByText('Saved. It applies to the next ban a person sets or changes.')).toBeVisible();
+  await page.goto('/banned-ips/203.0.113.77');
+  await expect(page.getByText('At most 2 days, the limit in Settings.')).toBeVisible();
+  await expect(page.getByRole('button', { name: '24 hours', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '7 days', exact: true })).toHaveCount(0);
+  await page.goto('/audit');
+  await expect(page.getByRole('cell', { name: 'settings.bans' }).first()).toBeVisible();
+  await page.goto('/settings');
+  await card.getByLabel('Longest ban').fill('30');
+  await card.getByLabel('Most at once').fill('1000');
+  await card.getByRole('button', { name: 'Save limits' }).click();
+  await expect(card.getByText('Saved. It applies to the next ban a person sets or changes.')).toBeVisible();
+});
+
+test('a ban a rule set says whether it is in force and what tripped it, is found by filters and is lifted from the list', async () => {
+  await page.goto('/banned-ips');
+  const row = page.getByRole('row').filter({ hasText: '203.0.113.9' });
+  await expect(row).toContainText('Not in force');
+  await expect(row).toContainText('This ban is not refusing its requests: its rule is not in the live version');
+  // Text the client chose is shown as text, with a hidden reordering mark written out.
+  await expect(row).toContainText('www.example.com/wp-login.php<b>\\u{202e}gnp');
+  await page.getByLabel('Show').selectOption('In force');
+  await expect(row).toHaveCount(0);
+  await page.getByLabel('Show').selectOption('Not in force');
+  await expect(row).toBeVisible();
+  await page.getByLabel('Set by').selectOption('A person');
+  await expect(page.getByText('No ban matches these filters.')).toBeVisible();
+  await page.getByLabel('Set by').selectOption('A rule');
+  await page.getByLabel('Address, rule or reason').fill('trap');
+  await page.getByRole('button', { name: 'Search' }).click();
+  await expect(page).toHaveURL(/q=trap/);
+  await expect(row).toBeVisible();
+  await row.getByRole('link', { name: '203.0.113.9' }).click();
+  await expect(page.getByText('trap, which is not in the live version')).toBeVisible();
+  await expect(page.getByText('python-requests/2.32')).toBeVisible();
+  await expect(page.getByText(/^3 times since /)).toBeVisible();
+  // It can be replaced by a person's ban, not changed.
+  await expect(page.getByRole('button', { name: 'Change ban' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Ban 203.0.113.9' })).toBeVisible();
+  await page.goto('/banned-ips');
+  await row.getByRole('button', { name: 'Lift ban' }).click();
+  // The table cell's nowrap must not reach the dialog, or its text is cut off.
+  expect(await page.getByRole('dialog').evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(true);
+  await expect(page.getByRole('dialog')).toContainText('203.0.113.9 is banned again if it trips a rule that bans');
+  await confirm('Lift ban');
+  await expect(row).toContainText('Edges stop refusing it within a few seconds');
+  await expect(row.getByRole('button', { name: 'Lift ban' })).toHaveCount(0);
+  await nav('Audit log');
+  await expect(page.getByRole('cell', { name: 'ban.lifted' }).first()).toBeVisible();
+});
+
+test('the Banned IPs list and the page of an address never scroll sideways, however long the rule, reason and address are', async ({ browser }) => {
+  const other = await (await browser.newContext({ storageState: await page.context().storageState() })).newPage();
+  const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  const trap = {
+    edge: 'edge-proxy-7d9f8b5c4d-x2x9k', rule: `block_${'credential_stuffing_'.repeat(3)}`, host: 'checkout.www.example.com', path: `/${'a'.repeat(120)}`, country: 'NL', asn: 64500, user_agent: 'curl', tripped_at: at(-1), ends_at: at(5), lifted_at: null, in_force: true, run_at: at(-1), first_at: at(-1), times: 1,
+  };
+  const manual = { reason: `Card testing, see https://tickets.example.com/${'0'.repeat(150)}`, created_by: `user:${user}`, created_at: at(-2), updated_by: null, updated_at: null, ends_at: at(1) };
+  await other.route('**/api/bans', (r) =>
+    r.fulfill({
+      json: [
+        { ip: '2001:db8:1234:5678::', state: 'in_force', last_at: at(-1), ends_at: at(5), trap, manual: null },
+        { ip: '203.0.113.88', state: 'not_in_force', why_not: 'exempt', last_at: at(-2), ends_at: at(1), trap: null, manual },
+      ],
+    }),
+  );
+  const ip = '2001:db8:1234:5678::';
+  await other.route(`**/api/bans/${encodeURIComponent(ip)}`, (r) =>
+    r.fulfill({ json: { ip, ban: { ip, state: 'in_force', last_at: at(-1), ends_at: at(5), trap, manual: null }, exempt: [], own: false, lists: [], crawlers: [], edges: [trap], max_length: '720h0m0s' } }),
+  );
+  const fits = async (what: string) => {
+    expect(await other.locator('.data-table').evaluate((t) => t.parentElement!.scrollWidth - t.parentElement!.clientWidth), `table, ${what}`).toBe(0);
+    expect(await other.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `page, ${what}`).toBe(0);
+  };
+  // Below 640 pixels a row is a card, and from 1024 the sidebar takes its part.
+  for (const width of [375, 640, 900, 1024, 1280]) {
+    await other.setViewportSize({ width, height: 900 });
+    await other.goto('/banned-ips');
+    await expect(other.getByRole('button', { name: 'Lift ban' })).toHaveCount(2);
+    await fits(`list at ${width}`);
+    await other.goto(`/banned-ips/${encodeURIComponent(ip)}`);
+    await expect(other.getByRole('heading', { name: 'Reported by each edge' })).toBeVisible();
+    await fits(`address at ${width}`);
+  }
+  await other.context().close();
+});
+
+test('a person who may only read stats sees a ban without its controls, history or condition', async ({ browser }) => {
+  const other = await (await browser.newContext({ viewport: { width: 375, height: 812 } })).newPage();
+  // No built-in role is this narrow.
+  await other.route('**/api/auth/me', async (r) => {
+    const res = await r.fetch();
+    const me = (await res.json()) as Record<string, unknown>;
+    await r.fulfill({ response: res, json: { ...me, permissions: ['stats.read'] } });
+  });
+  const asked: string[] = [];
+  other.on('request', (r) => asked.push(new URL(r.url()).pathname));
+  await other.goto('/');
+  await other.getByLabel('Username').fill(viewer);
+  await other.getByLabel('Password').fill(password);
+  await other.getByRole('button', { name: 'Sign in' }).click();
+  await expect(other.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
+  await other.goto('/banned-ips');
+  await expect(other.getByRole('row').filter({ hasText: '203.0.113.9' })).toBeVisible();
+  await expect(other.getByRole('button', { name: 'Lift ban' })).toHaveCount(0);
+  // The cell for it takes no room in the card a row is on a phone.
+  await expect(other.getByRole('row').filter({ hasText: '203.0.113.9' }).locator('td').last()).toBeHidden();
+  await other.getByRole('link', { name: '203.0.113.9' }).click();
+  await expect(other.getByRole('heading', { name: 'What else is known' })).toBeVisible();
+  await expect(other.getByRole('heading', { name: 'Ban this address' })).toHaveCount(0);
+  await expect(other.getByRole('heading', { name: 'What people did' })).toHaveCount(0);
+  await other.waitForLoadState('networkidle');
+  expect(asked.filter((p) => p === '/api/audit' || p.startsWith('/api/versions'))).toEqual([]);
+  await other.context().close();
+});
+
+test('an IP list is added and fetched, and rules can name it', async () => {
   await nav('IP lists');
   await expect(page.getByRole('heading', { name: 'IP lists', exact: true })).toBeVisible();
   await page.getByLabel('Name', { exact: true }).fill('smoke-list');
@@ -2171,16 +2391,7 @@ test('an IP list is added and fetched, and a banned IP is lifted after a confirm
   await page.getByLabel('Is this IP listed?').fill('203.0.113.50');
   await page.getByRole('button', { name: 'Check' }).click();
   await expect(page.getByText('203.0.113.50 is on smoke-list (203.0.113.50/32)')).toBeVisible();
-  const ban = page.getByRole('row').filter({ hasText: '203.0.113.9' });
-  await expect(ban).toContainText('/wp-login.php');
-  await ban.getByRole('button', { name: 'Lift ban' }).click();
-  await expect(page.getByRole('dialog')).toContainText('ends on every edge within a few seconds. Other rules still apply, and 203.0.113.9 is banned again if it trips the trap');
-  // The table cell's nowrap must not reach the dialog, or its text is cut off.
-  expect(await page.getByRole('dialog').evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(true);
-  await confirm('Lift ban');
-  await expect(ban.getByText('lifted, reaching the edges')).toBeVisible();
   await nav('Audit log');
-  await expect(page.getByRole('cell', { name: 'ban.lifted' })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'ip_list.added' })).toBeVisible();
   // The rule builder offers every IP list to pick, with whether it is on.
   await nav('Rules');

@@ -88,6 +88,11 @@ test('docs screenshots', async ({ page }) => {
   await page.waitForLoadState('networkidle');
   await expect(page).toHaveScreenshot('ip-lists.png');
 
+  await page.goto('/banned-ips');
+  await shot(page, 'banned-ips', 'Banned IPs');
+  await page.goto('/banned-ips/198.51.100.23');
+  await shot(page, 'banned-ip', '198.51.100.23');
+
   // The docs explain the traffic chart's release marks from a close-up.
   await page.goto('/?range=1h');
   const traffic = page.getByRole('region', { name: 'Traffic, last hour' });

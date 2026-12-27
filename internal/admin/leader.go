@@ -451,9 +451,14 @@ func (s *Server) dropOldStats(ctx context.Context) error {
 	if _, err := s.db.Exec(ctx, "DELETE FROM ban_lifts WHERE lifted_at < $1", s.now().Add(-banLiftKeep)); err != nil {
 		return err
 	}
-	// The row carries the lift of its address to edges that missed it, so it
-	// stays as long as the lift.
-	if _, err := s.db.Exec(ctx, "DELETE FROM bans WHERE ends_at < $1 AND NOT EXISTS (SELECT FROM ban_lifts l WHERE l.ip = bans.ip)", s.now().Add(-banEndedKeep)); err != nil {
+	// Ended bans are shown for a week. A trap's ban that a person extended is
+	// kept while theirs runs: it holds the request that explains it. The row
+	// also carries the lift of its address to edges that missed it, so it stays
+	// as long as the lift.
+	if _, err := s.db.Exec(ctx, "DELETE FROM bans b WHERE ends_at < $1 AND NOT EXISTS (SELECT 1 FROM manual_bans m WHERE m.ip = b.ip AND m.ends_at > $2) AND NOT EXISTS (SELECT FROM ban_lifts l WHERE l.ip = b.ip)", s.now().Add(-banEndedKeep), s.now()); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(ctx, "DELETE FROM manual_bans WHERE ends_at < $1", s.now().Add(-banEndedKeep)); err != nil {
 		return err
 	}
 	// A route with no hours left has not been seen within retention.

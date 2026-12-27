@@ -164,7 +164,7 @@ export const timeUnits: [string, string, number][] = [
 ];
 // Units for spans that run to days. The server reads no day unit, so Amount
 // writes days as hours.
-const spanUnits: [string, string, number][] = [['d', 'days', 86_400_000], ...timeUnits.slice(0, 2)];
+export const spanUnits: [string, string, number][] = [['d', 'days', 86_400_000], ...timeUnits.slice(0, 2)];
 const banUnits: [string, string, number][] = [...spanUnits, timeUnits[2]!];
 export const sizeUnits: [string, string, number][] = [
   ['MiB', 'MiB', 1 << 20],
@@ -172,7 +172,7 @@ export const sizeUnits: [string, string, number][] = [
   ['B', 'bytes', 1],
 ];
 const goUnit: Record<string, number> = { h: 3_600_000, m: 60_000, s: 1000, ms: 1, us: 1e-3, µs: 1e-3, ns: 1e-6 };
-const toMillis = (v: string) => {
+export const toMillis = (v: string) => {
   let total = 0;
   const rest = v.replace(/(\d+(?:\.\d+)?)(ms|us|µs|ns|h|m|s)/g, (_, n: string, u: string) => ((total += Number(n) * goUnit[u]!), ''));
   return rest === '' && v !== '' ? total : undefined;

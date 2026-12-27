@@ -16,6 +16,7 @@ type startAdmin struct {
 	srv     *httptest.Server
 	policy  atomic.Pointer[[]byte]
 	bans    []SharedBan
+	manual  *ManualBans  // sent until the edge names its tag
 	down    atomic.Bool  // every path answers 503
 	refuse  atomic.Int32 // list and ban requests left to answer 503
 	hang    atomic.Bool  // list and ban requests never answer
@@ -52,6 +53,10 @@ func newStartAdmin(t *testing.T, bans ...SharedBan) *startAdmin {
 		case "/v1/ip-lists":
 			_, _ = w.Write([]byte(awsBody))
 		case "/v1/bans":
+			if a.manual != nil && in.ManualTag != a.manual.Tag {
+				_ = json.NewEncoder(w).Encode(BanSyncAnswer{Cursor: in.Cursor, More: len(a.bans) > 0, Manual: a.manual})
+				return
+			}
 			i := int(in.Cursor)
 			if i >= len(a.bans) {
 				_, _ = w.Write([]byte(answer(in.Cursor, false)))

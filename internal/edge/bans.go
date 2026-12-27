@@ -33,16 +33,35 @@ const (
 // BanSync is what an edge posts to admin's /v1/bans: the bans admin has not
 // accepted yet, and how far it has read the fleet's.
 type BanSync struct {
-	Instance string      `json:"instance"`
-	Cursor   int64       `json:"cursor"`
-	Bans     []BanReport `json:"bans,omitempty"`
+	Instance string `json:"instance"`
+	Cursor   int64  `json:"cursor"`
+	// ManualTag is the tag of the manual bans this edge holds.
+	ManualTag string      `json:"manual_tag,omitempty"`
+	Bans      []BanReport `json:"bans,omitempty"`
 }
 
-// BanSyncAnswer carries the bans changed since the cursor, oldest first.
+// BanSyncAnswer carries the bans changed since the cursor, oldest first, and
+// the bans people set when they differ from the ones the edge holds.
 type BanSyncAnswer struct {
 	Cursor int64       `json:"cursor"`
 	More   bool        `json:"more"` // the page was full: ask again now
 	Bans   []SharedBan `json:"bans"`
+	// Manual is absent when nothing changed, and from an older admin.
+	Manual *ManualBans `json:"manual,omitempty"`
+}
+
+// ManualBans are all the bans people set that have not ended. Tag names the
+// content, so an edge gets the set again only when it differs.
+type ManualBans struct {
+	Tag  string      `json:"tag"`
+	Bans []ManualBan `json:"bans"`
+}
+
+// ManualBan is one of them. The reason stays in admin.
+type ManualBan struct {
+	IP    string `json:"ip"`    // the ban key, as in BanReport
+	Start int64  `json:"start"` // Unix ms
+	End   int64  `json:"end"`
 }
 
 // SharedBan is one ban any edge reported. Lifted is when a person last lifted
@@ -61,6 +80,11 @@ type banSyncer struct {
 	every  time.Duration
 	cursor int64
 	live   map[string]bool // the rules cursor was read with
+	// manualTag is the tag of the manual bans in service.
+	manualTag string
+	// manualErr is why the last manual set was refused, so a set that stays
+	// bad is logged once and not at every sync.
+	manualErr string
 }
 
 func (d *banSyncer) run(ctx context.Context) {
@@ -113,9 +137,9 @@ func (d *banSyncer) sync(ctx context.Context, live map[string]bool) (more bool, 
 		d.live, d.cursor = live, 0
 	}
 	pending := d.edge.bans.Pending(d.edge.now().UnixMilli(), MaxBanReports)
-	in := BanSync{Instance: d.p.cfg.Instance, Cursor: d.cursor}
+	in := BanSync{Instance: d.p.cfg.Instance, Cursor: d.cursor, ManualTag: d.manualTag}
 	for ip, b := range pending {
-		in.Bans = append(in.Bans, BanReport{IP: ip.String(), Rule: b.Rule, Host: b.Host, Path: b.Path, Start: b.Start, End: b.End})
+		in.Bans = append(in.Bans, BanReport{IP: ip.String(), Rule: b.Rule, Host: b.Host, Path: b.Path, Start: b.Start, End: b.End, Country: b.Country, ASN: b.ASN, UserAgent: b.UserAgent})
 	}
 	body, _ := json.Marshal(in) // only marshalable fields
 	ctx, cancel := context.WithTimeout(ctx, banSyncTimeout)
@@ -164,6 +188,9 @@ func (d *banSyncer) apply(body []byte, live map[string]bool) (more bool, err err
 		}
 		ips[i] = ip
 	}
+	// Before the lifts: a person who changes a trap's ban lifts it and sets
+	// their own, and the client must not get through in between.
+	d.applyManual(a.Manual)
 	now := d.edge.now().UnixMilli()
 	for i, b := range a.Bans {
 		// The lift first: this edge may still hold the ban it ended.
@@ -176,4 +203,51 @@ func (d *banSyncer) apply(body []byte, live map[string]bool) (more bool, err err
 	}
 	d.cursor = a.Cursor
 	return a.More, nil
+}
+
+// applyManual puts the bans people set in service, all of them at once. A set
+// this edge can't use keeps the current one and is counted, but does not fail
+// the sync: trap bans and lifts must still get through.
+func (d *banSyncer) applyManual(m *ManualBans) {
+	if m == nil {
+		return
+	}
+	set, err := manualSet(m.Bans, d.edge.now())
+	if err != nil {
+		d.p.m.banSyncFailures.Add(1)
+		if msg := err.Error(); msg != d.manualErr {
+			d.manualErr = msg
+			d.p.log.Warn("manual bans refused; keeping the current ones", "error", msg)
+		}
+		return
+	}
+	d.manualTag, d.manualErr = m.Tag, ""
+	d.p.m.manualBans.Store(int64(len(set)))
+	if len(set) == 0 {
+		d.edge.manualBans.Store(nil)
+		return
+	}
+	d.edge.manualBans.Store(&set)
+}
+
+// manualSet keys the bans by address. An end past MaxManualBan from now is cut
+// to it, not refused: one bad end must not hold up every other change.
+func manualSet(bans []ManualBan, now time.Time) (map[netip.Addr]ratelimit.Ban, error) {
+	if len(bans) > MaxManualBans {
+		return nil, fmt.Errorf("%d bans, over the limit of %d", len(bans), MaxManualBans)
+	}
+	latest := now.Add(MaxManualBan).UnixMilli()
+	set := make(map[netip.Addr]ratelimit.Ban, len(bans))
+	for i, b := range bans {
+		ip, err := netip.ParseAddr(b.IP)
+		if err != nil {
+			return nil, fmt.Errorf("ban %d: %w", i, err)
+		}
+		// Requests look up the key, so any other address would match no one.
+		if clean(ip) != ip || ratelimit.BanKey(ip) != ip {
+			return nil, fmt.Errorf("ban %d: %s is not a ban key", i, b.IP)
+		}
+		set[ip] = ratelimit.Ban{Start: b.Start, End: min(b.End, latest)}
+	}
+	return set, nil
 }

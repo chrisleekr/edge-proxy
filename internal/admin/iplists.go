@@ -52,11 +52,9 @@ const (
 	// edges apply a lift on their next ban sync, about a second, and those from
 	// before POST /v1/bans on their next list poll, about a minute.
 	banLiftShown = 5 * time.Minute
-	// maxBansListed bounds GET /api/bans.
-	maxBansListed = 500
 	// Bounds on the text of a reported ban, in characters. The edge cuts host
 	// and path by bytes, so a cut may add a replacement character.
-	maxBanRule, maxBanHost, maxBanPath = 200, 255, 128
+	maxBanRule, maxBanHost, maxBanPath, maxBanUserAgent = 200, 255, 128, 128
 	// banEndedKeep is how long an ended ban nobody lifted is kept.
 	banEndedKeep = 7 * 24 * time.Hour
 	// maxBanSpan bounds a reported ban's length: the longest a rule can set.
@@ -77,8 +75,7 @@ func (s *Server) ipListRoutes() {
 	s.handle("PATCH /api/ip-lists/{id}", "ip_lists.manage", s.setIPList)
 	s.handle("DELETE /api/ip-lists/{id}", "ip_lists.manage", s.removeIPList)
 	s.handle("POST /api/ip-lists/{id}/refresh", "ip_lists.manage", s.refreshIPList)
-	s.handle("GET /api/bans", "stats.read", s.listBans)
-	s.handle("POST /api/bans/lift", "ip_lists.manage", s.liftBan)
+	s.banRoutes()
 	s.handle("POST /v1/bans", permEdge, s.syncBans)
 	s.handle("GET /v1/ip-lists", permEdge, s.serveIPLists)
 	// Edges from before the rename poll this path, so an admin-first rollout keeps their lists and ban lifts.
@@ -849,119 +846,63 @@ func (s *Server) lookupIPLists(w http.ResponseWriter, r *http.Request, _ *princi
 	}
 	ip = ip.Unmap()
 	ctx := r.Context()
-	type src struct {
-		ID   int64
-		Name string
-		URL  string
-	}
-	type hit struct {
-		ID     int64  `json:"id"`
-		Name   string `json:"name"`
-		URL    string `json:"url"`
-		Prefix string `json:"prefix"`
-	}
-	hits := []hit{}
+	var hits []listHit
 	// One snapshot, so a list turned off or removed between the reads cannot
-	// be half seen. Lists are still read one at a time to bound memory.
+	// be half seen.
 	err = pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "SELECT d.id, d.name, COALESCE(d.url, '') FROM ip_lists d JOIN ip_list_sets s ON s.source_id = d.id WHERE d.enabled ORDER BY d.name")
-		if err != nil {
-			return err
+		hits, err = listsHolding(ctx, tx, netip.PrefixFrom(ip, ip.BitLen()))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, orEmpty(hits))
+}
+
+// listHit is an enabled IP list that holds an address, or part of a range.
+type listHit struct {
+	ID     int64    `json:"id"`
+	Name   string   `json:"name"`
+	URL    string   `json:"url"`
+	Prefix string   `json:"prefix"`
+	UsedBy []string `json:"used_by,omitempty"` // set by a ban's details only
+	whole  bool     // one entry covers the whole range
+}
+
+// listsHolding reads the lists one at a time, to bound memory.
+func listsHolding(ctx context.Context, q querier, net netip.Prefix) ([]listHit, error) {
+	rows, err := q.Query(ctx, "SELECT d.id, d.name, COALESCE(d.url, '') FROM ip_lists d JOIN ip_list_sets s ON s.source_id = d.id WHERE d.enabled ORDER BY d.name")
+	if err != nil {
+		return nil, err
+	}
+	lists, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (listHit, error) {
+		var l listHit
+		err := r.Scan(&l.ID, &l.Name, &l.URL)
+		return l, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	var hits []listHit
+	for _, l := range lists {
+		var text string
+		if err := q.QueryRow(ctx, "SELECT prefixes FROM ip_list_sets WHERE source_id = $1", l.ID).Scan(&text); err != nil {
+			return nil, err
 		}
-		srcs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[src])
-		if err != nil {
-			return err
-		}
-		for _, d := range srcs {
-			var text string
-			if err := tx.QueryRow(ctx, "SELECT prefixes FROM ip_list_sets WHERE source_id = $1", d.ID).Scan(&text); err != nil {
-				return err
-			}
-			for line := range strings.Lines(text) {
-				// Stored prefixes were written by parseList, so they parse.
-				if p, err := netip.ParsePrefix(strings.TrimSpace(line)); err == nil && p.Contains(ip) {
-					hits = append(hits, hit{d.ID, d.Name, d.URL, p.String()})
+		for line := range strings.Lines(text) {
+			// Stored prefixes were written by parseList, so they parse.
+			if p, err := netip.ParsePrefix(strings.TrimSpace(line)); err == nil && p.Overlaps(net) {
+				l.Prefix = p.String()
+				if l.whole = p.Bits() <= net.Bits(); l.whole {
 					break
 				}
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusOK, hits)
-}
-
-type banView struct {
-	IP        string    `json:"ip"`
-	Rule      string    `json:"rule"`
-	Host      string    `json:"host"`
-	Path      string    `json:"path"`
-	StartedAt time.Time `json:"started_at"`
-	EndsAt    time.Time `json:"ends_at"`
-	Edge      string    `json:"edge"`
-	// LiftPending is set after a lift, until edges have had time to apply it.
-	LiftPending bool `json:"lift_pending"`
-}
-
-// listBans returns the bans still running on any edge, and those lifted a
-// moment ago, newest first.
-func (s *Server) listBans(w http.ResponseWriter, r *http.Request, _ *principal) error {
-	now := s.now()
-	rows, err := s.db.Query(r.Context(), `SELECT ip, rule, host, path, started_at, ends_at, replica, lifted_at IS NOT NULL FROM bans
-		WHERE ends_at > $1 AND (lifted_at IS NULL OR lifted_at > $2) ORDER BY started_at DESC, ip, replica LIMIT $3`, now, now.Add(-banLiftShown), maxBansListed)
-	if err != nil {
-		return err
-	}
-	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[banView])
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusOK, orEmpty(list))
-}
-
-// liftBan ends a ban on every edge. The address is masked as the edges key
-// bans, so an IPv6 address lifts its whole /64.
-func (s *Server) liftBan(w http.ResponseWriter, r *http.Request, p *principal) error {
-	var in struct {
-		IP string `json:"ip"`
-	}
-	if err := readJSON(w, r, &in); err != nil {
-		return err
-	}
-	ip, err := netip.ParseAddr(strings.TrimSpace(in.IP))
-	if err != nil {
-		return &problem{Status: http.StatusUnprocessableEntity, Title: "Invalid address", Errors: []expr.Issue{{Path: "ip", Msg: "must be an IPv4 or IPv6 address"}}}
-	}
-	key := ratelimit.BanKey(ip.Unmap()).String()
-	ctx := r.Context()
-	err = s.change(ctx, p.actor, func(tx pgx.Tx) (admindb.Event, error) {
-		// Serializes lifts, so ids commit in order: the ETag is max(id), and a
-		// lower id committing after a higher one would leave edges on a 304.
-		if _, err := tx.Exec(ctx, "LOCK TABLE ban_lifts IN EXCLUSIVE MODE"); err != nil {
-			return admindb.Event{}, err
+		if l.Prefix != "" {
+			hits = append(hits, l)
 		}
-		// The audit lock comes before bans, so waiting for it never holds a
-		// table every edge's sync writes.
-		if err := admindb.LockAudit(ctx, tx); err != nil {
-			return admindb.Event{}, err
-		}
-		if err := lockBans(ctx, tx); err != nil {
-			return admindb.Event{}, err
-		}
-		now := s.now()
-		if _, err := tx.Exec(ctx, "INSERT INTO ban_lifts (ip, lifted_at, actor) VALUES ($1, $2, $3)", key, now, p.actor); err != nil {
-			return admindb.Event{}, err
-		}
-		_, err := tx.Exec(ctx, "UPDATE bans SET lifted_at = $2, seq = nextval('bans_seq_seq') WHERE ip = $1 AND started_at < $2 AND ends_at > $2", key, now)
-		return admindb.Event{Action: "ban.lifted", Target: key}, err
-	})
-	if err != nil {
-		return err
 	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
+	return hits, nil
 }
 
 // lockBans makes writers of bans take turns, so seq values commit in order: an
@@ -977,6 +918,12 @@ func lockBans(ctx context.Context, tx pgx.Tx) error {
 // replaces a row whose ban started later, so a late report of an earlier ban
 // is ignored; reports with the same start apply in arrival order. Every write
 // takes a new seq, which is how edges learn of it.
+//
+// times counts how often a rule banned the address since first_at, and run_at
+// is when the current ban started. Several edges report one ban, and a new
+// replica has a new name, so they are worked out over every row of the
+// address: a report belongs to the ban of any row that had not ended, or been
+// lifted, when the client tripped the rule.
 func (s *Server) recordBans(ctx context.Context, replica string, bans []edge.BanReport) error {
 	if len(bans) == 0 {
 		return nil
@@ -987,12 +934,16 @@ func (s *Server) recordBans(ctx context.Context, replica string, bans []edge.Ban
 		}
 		var b pgx.Batch
 		for _, x := range bans {
-			b.Queue(`INSERT INTO bans (replica, ip, rule, host, path, started_at, ends_at, lifted_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, (SELECT max(lifted_at) FROM ban_lifts WHERE ip = $2 AND lifted_at > $6))
+			b.Queue(`INSERT INTO bans (replica, ip, rule, host, path, started_at, ends_at, lifted_at, country, asn, user_agent, run_at, first_at, times)
+				SELECT $1, $2, $3, $4, $5, $6, $7, (SELECT max(lifted_at) FROM ban_lifts WHERE ip = $2 AND lifted_at > $6), $8, $9, $10,
+					LEAST(min(COALESCE(run_at, started_at)) FILTER (WHERE same), $6), LEAST(min(COALESCE(first_at, started_at)), $6),
+					COALESCE(max(times), 0) + CASE WHEN bool_or(same) THEN 0 ELSE 1 END
+				FROM (SELECT *, ends_at > $6 AND (lifted_at IS NULL OR lifted_at > $6) AS same FROM bans WHERE ip = $2) b
 				ON CONFLICT (replica, ip) DO UPDATE SET rule = $3, host = $4, path = $5, started_at = $6, ends_at = $7,
-					lifted_at = (SELECT max(lifted_at) FROM ban_lifts WHERE ip = $2 AND lifted_at > $6), seq = EXCLUDED.seq
+					lifted_at = EXCLUDED.lifted_at, seq = EXCLUDED.seq, country = $8, asn = $9, user_agent = $10,
+					run_at = EXCLUDED.run_at, first_at = EXCLUDED.first_at, times = EXCLUDED.times
 				WHERE bans.started_at <= EXCLUDED.started_at`,
-				replica, x.IP, x.Rule, x.Host, x.Path, time.UnixMilli(x.Start), time.UnixMilli(x.End))
+				replica, x.IP, x.Rule, x.Host, x.Path, time.UnixMilli(x.Start), time.UnixMilli(x.End), x.Country, x.ASN, x.UserAgent)
 		}
 		return tx.SendBatch(ctx, &b).Close()
 	})
@@ -1028,6 +979,9 @@ func (s *Server) syncBans(w http.ResponseWriter, r *http.Request, _ *principal) 
 		from = 0
 	}
 	if from == last {
+		if out.Manual, err = s.manualSince(ctx, in.ManualTag); err != nil {
+			return err
+		}
 		return writeJSON(w, http.StatusOK, out)
 	}
 	// The latest lift of the address goes with a ban that started after it too:
@@ -1053,6 +1007,11 @@ func (s *Server) syncBans(w http.ResponseWriter, r *http.Request, _ *principal) 
 	out.Cursor = max(seq, last)
 	if out.More {
 		out.Cursor = seq
+	}
+	// Read after the bans: a person's change to a trap's ban commits a lift and
+	// a manual ban together, and the lift must never go out alone.
+	if out.Manual, err = s.manualSince(ctx, in.ManualTag); err != nil {
+		return err
 	}
 	return writeJSON(w, http.StatusOK, out)
 }
@@ -1089,7 +1048,8 @@ func banFault(b edge.BanReport, now time.Time) string {
 	// Compared as text, because a lift finds the row by the key's text.
 	case err != nil || ratelimit.BanKey(ip).String() != b.IP || ip.Is4In6():
 		return "its address is not one an edge bans by"
-	case !textFits(b.Rule, maxBanRule) || !textFits(b.Host, maxBanHost) || !textFits(b.Path, maxBanPath):
+	case !textFits(b.Rule, maxBanRule) || !textFits(b.Host, maxBanHost) || !textFits(b.Path, maxBanPath) ||
+		!textFits(b.UserAgent, maxBanUserAgent) || !textFits(b.Country, 2):
 		return "its text is too long or holds NUL"
 	case b.Start <= 0 || b.End < b.Start || b.End-b.Start > maxBanSpan.Milliseconds():
 		return "it lasts over " + spanText(maxBanSpan) + " or ends before it starts"
@@ -1099,39 +1059,30 @@ func banFault(b edge.BanReport, now time.Time) string {
 	return ""
 }
 
-// spanText writes d, whole minutes, in its largest whole unit: "30 days".
-func spanText(d time.Duration) string {
-	for _, u := range []struct {
-		d    time.Duration
-		name string
-	}{{24 * time.Hour, "day"}, {time.Hour, "hour"}, {time.Minute, "minute"}} {
-		if n := d / u.d; n > 0 && d%u.d == 0 {
-			if n == 1 {
-				return "1 " + u.name
-			}
-			return fmt.Sprintf("%d %ss", n, u.name)
-		}
-	}
-	return d.String()
-}
-
 // textFits says whether s has at most n characters and no NUL, which
 // Postgres text refuses.
 func textFits(s string, n int) bool {
 	return utf8.RuneCountInString(s) <= n && !strings.ContainsRune(s, 0)
 }
 
+// banLiftHeld is true for a lift l that a running ban set by a person stands in
+// for. This answer carries no such bans, so an edge that applied the lift would
+// let the client through until its next ban sync. $1 is now.
+const banLiftHeld = `EXISTS (SELECT FROM manual_bans m WHERE m.ip = l.ip AND m.ends_at > $1)`
+
 // ipListState is everything the edge response reads except the lifts'
-// ages, in one cheap row. Row versions change on every write.
-const ipListState = `SELECT format('%s|%s|%s',
+// ages, in one cheap row. Row versions change on every write. The lifts held
+// back are part of it, so one goes out when the ban that holds it ends.
+const ipListState = `SELECT format('%s|%s|%s|%s',
 	(SELECT string_agg(concat_ws(',', id, enabled, xmin), ';' ORDER BY id) FROM ip_lists),
 	(SELECT string_agg(concat_ws(',', source_id, xmin), ';' ORDER BY source_id) FROM ip_list_sets),
-	(SELECT COALESCE(max(id), 0) FROM ban_lifts))`
+	(SELECT COALESCE(max(id), 0) FROM ban_lifts),
+	(SELECT string_agg(id::text, ',' ORDER BY id) FROM ban_lifts l WHERE lifted_at > $2 AND ` + banLiftHeld + `))`
 
 // ipListTag is the ETag of the response.
-func ipListTag(ctx context.Context, q querier) (string, error) {
+func ipListTag(ctx context.Context, q querier, now time.Time) (string, error) {
 	var state string
-	if err := q.QueryRow(ctx, ipListState).Scan(&state); err != nil {
+	if err := q.QueryRow(ctx, ipListState, now, now.Add(-banLiftSent)).Scan(&state); err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(state))
@@ -1153,7 +1104,8 @@ type ipListsCache struct {
 // edges recompile their config.
 func (s *Server) serveIPLists(w http.ResponseWriter, r *http.Request, _ *principal) error {
 	ctx := r.Context()
-	tag, err := ipListTag(ctx, s.edgeDB)
+	now := s.now()
+	tag, err := ipListTag(ctx, s.edgeDB, now)
 	if err != nil {
 		return err
 	}
@@ -1168,14 +1120,14 @@ func (s *Server) serveIPLists(w http.ResponseWriter, r *http.Request, _ *princip
 	// first read. A body already built for that tag is kept.
 	err = pgx.BeginTxFunc(ctx, s.edgeDB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		if tag, err = ipListTag(ctx, tx); err != nil || tag == c.tag {
+		if tag, err = ipListTag(ctx, tx, now); err != nil || tag == c.tag {
 			return err
 		}
 		var out edge.IPListsResponse
 		if out.Lists, out.Dropped, err = servedLists(ctx, tx); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, "SELECT ip, ceil(extract(epoch FROM lifted_at) * 1000)::bigint FROM ban_lifts WHERE lifted_at > $1 ORDER BY id DESC LIMIT $2", s.now().Add(-banLiftSent), banLifts)
+		rows, err := tx.Query(ctx, "SELECT ip, ceil(extract(epoch FROM lifted_at) * 1000)::bigint FROM ban_lifts l WHERE lifted_at > $2 AND NOT "+banLiftHeld+" ORDER BY id DESC LIMIT $3", now, now.Add(-banLiftSent), banLifts)
 		if err != nil {
 			return err
 		}

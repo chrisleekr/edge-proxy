@@ -85,8 +85,10 @@ type metrics struct {
 	snapshotVersion atomic.Int64
 	bootstrapAge    atomic.Int64 // seconds; 0 unless serving a bootstrap file
 	// bans is read for the edge_bans gauge.
-	bans  *ratelimit.Bans
-	ready atomic.Bool
+	bans *ratelimit.Bans
+	// manualBans is how many bans people set this edge holds.
+	manualBans atomic.Int64
+	ready      atomic.Bool
 }
 
 func (m *metrics) writeTo(w io.Writer) {
@@ -149,6 +151,7 @@ func (m *metrics) writeTo(w io.Writer) {
 	p("# TYPE edge_ip_list_entries gauge\nedge_ip_list_entries %d\n", m.ipListEntries.Load())
 	p("# TYPE edge_ip_list_fetch_failures_total counter\nedge_ip_list_fetch_failures_total %d\n", m.ipListFailures.Load())
 	p("# TYPE edge_bans gauge\nedge_bans %d\n", m.bans.Len())
+	p("# TYPE edge_manual_bans gauge\nedge_manual_bans %d\n", m.manualBans.Load())
 	p("# TYPE edge_trace_export_errors_total counter\nedge_trace_export_errors_total %d\n", m.tracing.ExportErrors())
 	p("# TYPE edge_trace_capped_total counter\nedge_trace_capped_total %d\n", m.tracing.Capped())
 	p("# TYPE edge_valkey_errors_total counter\nedge_valkey_errors_total %d\n", m.valkeyErrors.Load())

@@ -86,6 +86,7 @@ nav:
       - Rate limiting: use/rate-limiting.md
       - Value lists: use/value-lists.md
       - IP lists: use/ip-lists.md
+      - Banned IPs: use/banned-ips.md
       - Response templates: use/templates.md
       - CORS: use/cors.md
       - Issuers and tokens: use/tokens.md

@@ -529,19 +529,20 @@ func ban(ip string, start time.Time, d time.Duration) edge.BanReport {
 	return edge.BanReport{IP: ip, Rule: "trap", Host: "www.example.com", Path: "/wp-login.php", Start: start.UnixMilli(), End: start.Add(d).UnixMilli()}
 }
 
-type banBody struct {
-	IP          string    `json:"ip"`
-	Rule        string    `json:"rule"`
-	Host        string    `json:"host"`
-	Path        string    `json:"path"`
-	Edge        string    `json:"edge"`
-	EndsAt      time.Time `json:"ends_at"`
-	LiftPending bool      `json:"lift_pending"`
+func bans(t *testing.T, c *client) []banView {
+	t.Helper()
+	return decode[[]banView](t, c.do("GET", "/api/bans", nil))
 }
 
-func bans(t *testing.T, c *client) []banBody {
+// liftedOn says, for each edge that reported a ban on ip, whether a person
+// lifted it.
+func liftedOn(t *testing.T, c *client, ip string) map[string]bool {
 	t.Helper()
-	return decode[[]banBody](t, c.do("GET", "/api/bans", nil))
+	got := map[string]bool{}
+	for _, b := range decode[banDetails](t, c.do("GET", "/api/bans/"+ip, nil)).Edges {
+		got[b.Edge] = b.LiftedAt != nil
+	}
+	return got
 }
 
 // Bans an edge reports show on the Banned IPs list while they run, newest
@@ -558,7 +559,7 @@ func TestReportedBansAreListedWhileTheyRun(t *testing.T) {
 	), http.StatusOK)
 	got := bans(t, pub)
 	if len(got) != 2 || got[0].IP != "203.0.113.5" || got[1].IP != "2001:db8:1:2::" ||
-		got[0].Rule != "trap" || got[0].Host != "www.example.com" || got[0].Path != "/wp-login.php" || got[0].Edge != "edge-a" || got[0].LiftPending {
+		got[0].Trap.Rule != "trap" || got[0].Trap.Host != "www.example.com" || got[0].Trap.Path != "/wp-login.php" || got[0].Trap.Edge != "edge-a" || got[0].State == "lifting" {
 		t.Fatalf("bans %+v", got)
 	}
 	h.advance(2 * time.Hour)
@@ -620,13 +621,13 @@ func TestLiftingABanIsAuditedAndServedToEdges(t *testing.T) {
 	if len(got.Lifts) != 1 || got.Lifts[0].IP != "2001:db8:1:2::" || got.Lifts[0].At != (now.UnixMicro()+999)/1000 {
 		t.Fatalf("lifts %+v", got.Lifts)
 	}
-	if b := bans(t, pub); len(b) != 1 || !b[0].LiftPending {
+	if b := bans(t, pub); len(b) != 1 || b[0].State != "lifting" {
 		t.Fatalf("bans %+v", b)
 	}
 	// The edge starts the ban again, after the lift.
 	h.advance(time.Minute)
 	status(t, report(e, ban("2001:db8:1:2::", h.now(), time.Hour)), http.StatusOK)
-	if b := bans(t, pub); len(b) != 1 || b[0].LiftPending {
+	if b := bans(t, pub); len(b) != 1 || b[0].State == "lifting" {
 		t.Fatalf("bans %+v", b)
 	}
 	// And the lift is dropped from the list on its own once applied.
@@ -666,13 +667,7 @@ func TestLateReportOfALiftedBanIsListedAsLifted(t *testing.T) {
 	h.advance(time.Second)
 	late := edge.StatsReport{Instance: "edge-b", Bans: []edge.BanReport{ban("203.0.113.5", now.Add(-30*time.Second), time.Hour)}}
 	status(t, e.do("POST", "/v1/edge/report", late), http.StatusOK)
-	pending := func() map[string]bool {
-		got := map[string]bool{}
-		for _, b := range bans(t, pub) {
-			got[b.Edge] = b.LiftPending
-		}
-		return got
-	}
+	pending := func() map[string]bool { return liftedOn(t, pub, "203.0.113.5") }
 	if got := pending(); len(got) != 2 || !got["edge-b"] {
 		t.Fatalf("lift pending after the late report: %v", got)
 	}
@@ -708,7 +703,7 @@ func TestLiftDoesNotMarkABanThatStartedAfterIt(t *testing.T) {
 	h, pub, e, _ := listHarness(t)
 	status(t, report(e, ban("203.0.113.5", h.now().Add(30*time.Second), time.Hour)), http.StatusOK)
 	status(t, pub.do("POST", "/api/bans/lift", map[string]string{"ip": "203.0.113.5"}), http.StatusNoContent)
-	if got := bans(t, pub); len(got) != 1 || got[0].LiftPending {
+	if got := bans(t, pub); len(got) != 1 || got[0].State == "lifting" {
 		t.Fatalf("bans %+v", got)
 	}
 }
@@ -733,10 +728,7 @@ func TestLiftTimeAgreesWithAdminAtMillisecondPrecision(t *testing.T) {
 	if at := lifts[0].At; at <= t0.UnixMilli() || at > t0.UnixMilli()+1 {
 		t.Fatalf("lift at %d: want a ban from %d lifted and one from %d not", at, t0.UnixMilli(), t0.UnixMilli()+1)
 	}
-	got := map[string]bool{}
-	for _, b := range bans(t, pub) {
-		got[b.Edge] = b.LiftPending
-	}
+	got := liftedOn(t, pub, "203.0.113.5")
 	if len(got) != 2 || !got["edge-a"] || got["edge-b"] {
 		t.Fatalf("lift pending by edge: %v", got)
 	}

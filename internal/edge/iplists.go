@@ -14,6 +14,14 @@ import (
 )
 
 const (
+	// MaxManualBans is the most bans people can ever have running, whatever
+	// admin's setting. An edge keeps its set when admin sends more. Every edge's
+	// sync, each second, costs admin a read of the whole set: about 12 ms at
+	// 5,000 bans and 27 ms at 10,000.
+	MaxManualBans = 5000
+	// MaxManualBan is the longest a ban a person set can still run, whatever
+	// admin's setting. An edge cuts a later end to it.
+	MaxManualBan = 365 * 24 * time.Hour
 	// MaxBanReports bounds the bans one sync sends. Admin refuses more.
 	MaxBanReports = 200
 	// MaxIPListPrefixes bounds the prefixes of one IP list response. Admin
@@ -62,6 +70,11 @@ type BanReport struct {
 	Path  string `json:"path"`
 	Start int64  `json:"start"` // Unix ms
 	End   int64  `json:"end"`
+	// The client that tripped the rule. Admin shows them and does not send
+	// them to the other edges.
+	Country   string `json:"country,omitempty"`
+	ASN       int64  `json:"asn,omitempty"`
+	UserAgent string `json:"user_agent,omitempty"`
 }
 
 // ipListPoller keeps the edge's IP list set and ban lifts current from

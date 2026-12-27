@@ -20,6 +20,7 @@ export const nav: { group: string; links: { to: string; label: string; perm: str
       { to: '/rules', label: 'Rules', perm: 'config.read' },
       { to: '/value-lists', label: 'Value lists', perm: 'config.read' },
       { to: '/ip-lists', label: 'IP lists', perm: 'stats.read' },
+      { to: '/banned-ips', label: 'Banned IPs', perm: 'stats.read' },
       { to: '/templates', label: 'Templates', perm: 'config.read' },
       { to: '/cors', label: 'CORS policies', perm: 'config.read' },
       { to: '/issuers', label: 'Issuers', perm: 'config.read' },

@@ -91,7 +91,7 @@ Every setting in a policy version and in the admin settings, by its JSON path. `
 
 ## Admin settings
 
-Each prefix is the body of its settings endpoint: `guard`, `notifications` and `autopilot` are `GET` and `PUT /api/settings/<prefix>`, and `traffic_map` is `/api/settings/traffic-map`.
+Each prefix is the body of its settings endpoint: `guard`, `notifications` and `autopilot` are `GET` and `PUT /api/settings/<prefix>`, `traffic_map` is `/api/settings/traffic-map`, and `bans` is `/api/settings/bans`.
 
 | Field | Type | What it is | Read |
 |---|---|---|---|
@@ -149,3 +149,5 @@ Each prefix is the body of its settings endpoint: `guard`, `notifications` and `
 | `traffic_map.edge.lat` | float | Latitude of the edges for the war room map, -90 to 90. | [Settings](../use/settings.md) |
 | `traffic_map.edge.long` | float | Longitude of the edges, -180 to 180. | [Settings](../use/settings.md) |
 | `traffic_map.edge.name` | string | Label for where the edges are, at most 60 characters. | [Settings](../use/settings.md) |
+| `bans.max_length` | duration | Longest ban a person can set, from now, 1 minute to 365 days. | [Settings](../use/settings.md) |
+| `bans.max_running` | integer | Most bans set by people at once, 1 to 5,000. | [Settings](../use/settings.md) |

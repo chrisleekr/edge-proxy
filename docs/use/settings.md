@@ -2,16 +2,16 @@
 
 ![Settings](../assets/screenshots/settings.png)
 
-**Settings** (under **Policy** in the admin UI) holds the policy settings that apply to every request unless a rule overrides them, and two settings admin stores itself. The cards are listed in the order the page shows them, and the **On this page** links at the top jump to them.
+**Settings** (under **Policy** in the admin UI) holds the policy settings that apply to every request unless a rule overrides them, and three settings admin stores itself. The cards are listed in the order the page shows them, and the **On this page** links at the top jump to them.
 
 Two kinds of setting live here:
 
 | Kind | Cards | Takes effect |
 |---|---|---|
 | Policy settings, stored in the draft as `kill_switch` and `global` | **Kill switch**, **Trusted client allowlist**, **Backstop**, **Requests in progress**, **Oldest browser version**, **Trusted CDN headers**, **Defaults**, **Locale**, **Request headers** | When you **Save draft** and **Publish**. A canary applies the settings of the version each request is pinned to. Publish ships the whole draft, including other people's saved edits |
-| Admin settings, stored by admin outside the policy | **Rollback guard**, **Where the edges are** | When saved, with an audit row. They are not part of any version and a revert does not change them |
+| Admin settings, stored by admin outside the policy | **Rollback guard**, **Where the edges are**, **Bans set by people** | When saved, with an audit row. They are not part of any version and a revert does not change them |
 
-- Reading the page needs `config.read`. Changing the draft needs `config.write`; without it the fields are disabled and a note says so. Saving the rollback guard or **Where the edges are** needs `settings.manage`, and **Where the edges are** is shown only to roles that have it.
+- Reading the page needs `config.read`. Changing the draft needs `config.write`; without it the fields are disabled and a note says so. Saving the rollback guard, **Where the edges are** or **Bans set by people** needs `settings.manage`, and the last two are shown only to roles that have it.
 - Every policy setting is checked by `snapshot.Compile` on every save, so a value outside its bounds is refused with the field named and nothing is saved. Bounds below are what that check enforces.
 - A setting an older edge does not read makes admin refuse the publish while a live edge reads an older schema: `max_inflight` needs schema 3, `client_allowlist` schema 6, `browser_floor` schema 7 and `cdn_trusted_headers` schema 8. The refusal names the edge and the schema it reads.
 - The [policy fields reference](../reference/policy-fields.md) lists every field with its type. [Policy](policy.md) covers rules, and the [tour](../tour/policy.md#settings) shows the page.
@@ -300,3 +300,16 @@ With every optional setting used, `global` also holds `max_inflight`, `client_al
 ```
 
 The second block shows only the fields it adds to the first, with other `global` fields as in the starter.
+
+## Bans set by people
+
+`bans`, set with `PUT /api/settings/bans`: limits on the bans people set on the [Banned IPs](banned-ips.md) page. Not part of the policy. They apply when you press **Save limits**, to the next ban a person sets or changes: a ban that runs keeps its end, even past a lower limit. Each save is audited as `settings.bans` with the values before and after. How long a rule bans is set in the rule, see [Banning a client](policy.md#banning-a-client).
+
+| Field | UI label | Default | Allowed |
+|---|---|---|---|
+| `max_length` | **Longest ban** | 30 days | Whole minutes from 1 minute to 365 days, counted from when the ban is set or changed |
+| `max_running` | **Most at once** | 1,000 | 1 to 5,000. Ended bans do not count |
+
+- The most each can be is fixed, whatever admin stores: an edge refuses a set of more than 5,000 and cuts an end more than 365 days away to 365 days.
+- Every edge holds all the bans, about 1.2 MB at 5,000, and fetches them all, about 350 KB, each time one changes. Every edge's sync, each second, makes admin read them all, about 12 ms at 5,000. For more addresses use an [IP list](ip-lists.md) that a blocking rule names.
+- Raise **Longest ban** with care. Addresses change hands, so a long ban ends up refusing someone else.

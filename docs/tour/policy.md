@@ -122,9 +122,21 @@ Named lists of addresses: your own, typed on the page, and downloaded lists of a
 - A list allows or blocks nothing by itself; the rule that names it decides.
 - Changes reach the edges within about a minute, with no publish.
 - **Edit** a list, see the rules that use each one, and check an address with **Is this IP listed?**.
-- **Banned IPs** lists current bans, with **Lift ban**.
 
 More: [IP lists](../use/ip-lists.md).
+
+## Banned IPs
+
+![Banned IPs](../assets/screenshots/banned-ips.png)
+
+Addresses the edges refuse for a time, because they tripped a rule that bans or a person banned them.
+
+- Each row says whether the client is refused now, why it was banned and when the ban ends, with **Lift ban**.
+- Open an address, or check one that is not banned, for the request that tripped the rule, the lists it is on and what people did.
+- **Ban** an address for a time you enter, up to 30 days unless **Settings** says otherwise, or **Change ban** to end one sooner or later.
+- Edges apply a change within a few seconds, with no publish.
+
+More: [Banned IPs](../use/banned-ips.md).
 
 ## Templates
 
@@ -178,9 +190,9 @@ Templates, CORS policies and issuers are each a form that edits the draft direct
 
 ![Settings](../assets/screenshots/settings.png)
 
-Policy-wide values, one card each: **Kill switch**, **Trusted client allowlist**, **Backstop**, **Requests in progress**, **Oldest browser version**, **Trusted CDN headers**, **Defaults**, **Locale**, **Request headers**, **Rollback guard** and **Where the edges are**.
+Policy-wide values, one card each: **Kill switch**, **Trusted client allowlist**, **Backstop**, **Requests in progress**, **Oldest browser version**, **Trusted CDN headers**, **Defaults**, **Locale**, **Request headers**, **Rollback guard**, **Where the edges are** and **Bans set by people**.
 
-- Every card saves to the draft and goes live when you publish, except **Rollback guard** and **Where the edges are**, which apply when saved.
+- Every card saves to the draft and goes live when you publish, except **Rollback guard**, **Where the edges are** and **Bans set by people**, which apply when saved.
 - **Publish** ships the whole draft, including anyone else's unpublished edits.
 
 More: [Settings](../use/settings.md).
