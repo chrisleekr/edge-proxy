@@ -472,7 +472,7 @@ func (w *captureWorker) effect(ex *CaptureExample, q *captureRequest) {
 			ex.Notes = append(ex.Notes, s)
 		}
 	}
-	note(q.early() || w.phase == expr.PhaseRequestHeaders && q.limited(), "earlier")
+	note(q.early() || w.phase == expr.PhaseRequestHeaders && (q.limited() || q.noHeaders), "earlier")
 	if w.phase == expr.PhaseRequestHeaders {
 		return
 	}
@@ -649,8 +649,9 @@ func visible(s string) string {
 	return b.String()
 }
 
-// visibleJSON is visible for a JSON text. Its value stays the same: only
-// strings hold such characters, and JSON has an escape for each.
+// visibleJSON is visible for a JSON text without space between its tokens. Its
+// value stays the same: only strings hold such characters then, and JSON has an
+// escape for each.
 func visibleJSON(b []byte) []byte {
 	out := make([]byte, 0, len(b))
 	for _, r := range string(b) {

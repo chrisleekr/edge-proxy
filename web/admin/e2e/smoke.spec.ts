@@ -2929,8 +2929,15 @@ test('a rule is tested on live traffic from its page, which marks what matched a
     await editRule();
     await page.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill('2');
     await expect(live.getByText(/^Results are for the rule as it was at /)).toBeVisible();
+    // Stop would end the test that is being replaced, and the new one would start all the same.
+    let begin!: () => void;
+    const begun = new Promise<void>((r) => (begin = r));
+    await page.route('**/api/capture', async (r) => (await begun, await r.fallback()), { times: 1 });
     await live.getByRole('button', { name: 'Test the new version' }).click();
+    await expect(live.getByRole('button', { name: 'Stop' })).toBeDisabled();
+    begin();
     await expect(live.getByText(/^Results are for the rule as it was at /)).toBeHidden();
+    await expect(live.getByRole('button', { name: 'Stop' })).toBeEnabled();
 
     // Someone else has to say that they want to stop it.
     const other = await page.context().newPage();
@@ -3000,10 +3007,37 @@ test('a rule is checked on pasted log lines from its page, and an edit does not 
 
     await editRule();
     await page.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill('2');
-    await expect(past.getByText('The rule has changed since. These results are for the rule as it was.')).toBeVisible();
+    await expect(past.getByText('The rule or a value list has changed since. These results are for the rule as it was.')).toBeVisible();
     await page.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill('');
     // A test above left the kill switch for blocks on, which makes a block only log.
   }, { kill_switch: { rate_limit: false, auth: false } });
+});
+
+test('results are not those of the rule on screen once a value list it names is another one', async () => {
+  const rule = { ...traversal, expression: { combinator: 'and', rules: [{ field: 'http.request.uri.query.decoded', operator: 'contains', value: { list: 'climbs' } }] } };
+  await withSavedDraft({ climbs: { field: 'http.request.uri.query.decoded', values: ['../'] } }, [rule], async () => {
+    await page.goto('/value-lists/climbs');
+    await page.getByLabel('Values', { exact: true }).fill('../\n..;/');
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await nav('Rules');
+    await page.getByRole('link', { name: 'block-traversal', exact: true }).click();
+    const live = page.getByRole('region', { name: 'Live traffic', exact: true });
+    const past = page.getByRole('region', { name: 'Past requests', exact: true });
+    await live.getByRole('button', { name: 'Test on live traffic', exact: true }).click();
+    await expect(live.getByRole('button', { name: 'Stop' })).toBeVisible();
+    await past.getByLabel(/^Access log lines/).fill('not a line');
+    await past.getByRole('button', { name: 'Check these lines', exact: true }).click();
+    await expect(past.getByText('0 lines were checked.')).toBeVisible();
+    const old = [live.getByText(/^Results are for the rule as it was at /), past.getByText('The rule or a value list has changed since. These results are for the rule as it was.')];
+    for (const o of old) await expect(o).toHaveCount(0);
+    await page.getByRole('button', { name: 'Discard' }).click();
+    await confirm('Discard changes');
+    for (const o of old) await expect(o).toBeVisible();
+    await live.getByRole('button', { name: 'Test the new version' }).click();
+    await expect(old[0]!).toHaveCount(0);
+    await live.getByRole('button', { name: 'Stop' }).click();
+    await expect(live.getByText('Stopped.')).toBeVisible();
+  });
 });
 
 test('past requests from Datadog are plain counts when every request is logged, and estimates or a warning when not', async () => {
@@ -3090,6 +3124,28 @@ test('past requests from Datadog are plain counts when every request is logged, 
     await check.click();
     await expect(past.getByText('The log holds 21,100 of the 22,250 requests that went through.')).toBeVisible();
     await expect(past).not.toContainText('complete');
+
+    // Agreeing totals don't say that every line was read.
+    answer = { ...whole, log: { ...whole.log, partial: true } };
+    await check.click();
+    await expect(past.getByText('The log holds 22,250 of the 22,250 requests that went through, but not all of them may have been read.')).toBeVisible();
+    await expect(past.getByText('At least 3 got through and would be blocked')).toBeVisible();
+    answer = { ...whole, log: { ...whole.log, partial: true, sampled: true, rate: 0.05 } };
+    await check.click();
+    await expect(past.getByText('The edges log 1 in 20 allowed requests, so the numbers below are the least there were. The log agrees with what the edges counted.')).toBeVisible();
+
+    // The part that matched is marked at its own place, or shown apart when the line writes the text before it in another way.
+    const query = (path: string, q: string, text: object) => ({ at: Date.parse('2026-12-26T22:05:00Z'), class: 'match', why: [{ condition: 0, says: 'yes', text: { attr: 'url.query', same: true, ...text } }], line: { ...line(path), 'url.query': q } });
+    const long = 'x'.repeat(200);
+    answer = { ...whole, checked: 3, counts: { matched: 3 }, examples: [query('/plain', 'ab=1&q=ab', { before: 'ab=1&q=', match: 'ab' }), query('/backslash', 'q=ab\\ab', { before: 'q=ab\\', match: 'ab' }), query('/long', `ab${long}ab`, { skipped: 102, before: 'x'.repeat(100), match: 'ab' })] };
+    await check.click();
+    const logged = (path: string) => shown(path).getByLabel('Request as logged');
+    await expect(logged('/plain').locator('mark')).toHaveText('ab');
+    await expect(logged('/plain')).toContainText('"url.query": "ab=1&q=ab"');
+    expect(await logged('/plain').locator('mark').evaluate((m) => m.previousSibling?.textContent)).toBe('"ab=1&q=');
+    await expect(logged('/backslash').locator('mark')).toHaveCount(0);
+    await expect(shown('/backslash')).toContainText('As the rule reads it: q=ab\\ab');
+    expect(await logged('/long').locator('mark').evaluate((m) => m.previousSibling?.textContent)).toBe(`"ab${long}`);
 
     // Reading that stopped goes on from where it did.
     answer = { ...whole, log: { ...whole.log, lines: 5000, could: 38000, oldest: '2026-12-26T13:20:00Z' } };

@@ -642,6 +642,15 @@ func TestCaptureOfAHeaderRule(t *testing.T) {
 	if ex := h.seen(a, "GET", "/v1/no", nil); ex.Class != "match" || !slices.Equal(ex.Notes, []string{"earlier"}) {
 		t.Fatalf("refused earlier: %+v", ex)
 	}
+	// Over the body limit: refused before the header rules when the length is
+	// declared, and once they have run when it is not.
+	big := strings.Repeat("x", 4096)
+	if ex := h.seen(a, "POST", "/v1/a", strings.NewReader(big)); ex.line(t)["http.response.status_code"] != 413.0 || !slices.Equal(ex.Notes, []string{"earlier"}) {
+		t.Fatalf("declared length: %+v", ex)
+	}
+	if ex := h.seen(a, "POST", "/v1/a", io.MultiReader(strings.NewReader(big))); ex.line(t)["http.response.status_code"] != 413.0 || ex.Notes != nil {
+		t.Fatalf("streamed: %+v", ex)
+	}
 	h2, a2 := captureHarness(t, draft)
 	a2.testing(expr.PhaseRequestHeaders, "mark", draft)
 	h2.join(a2)

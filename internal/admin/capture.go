@@ -154,6 +154,10 @@ func (c *captureStore) forget(keep string) {
 // captureOffer is what a ban sync answer says about a running capture. A
 // failure here only means no edge joins: it never fails the ban sync.
 func (s *Server) captureOffer(ctx context.Context) *edge.CaptureOffer {
+	// An edge gives a ban sync 5 seconds, so a table that is locked must not
+	// take them.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
 	var o edge.CaptureOffer
 	err := s.edgeDB.QueryRow(ctx, "SELECT id, floor(extract(epoch FROM least(lease_ends, ends_at) - now()) * 1000)::bigint FROM live_captures WHERE "+captureOn).Scan(&o.ID, &o.ValidMS)
 	if err == nil {
@@ -600,9 +604,11 @@ func (s *Server) forgetCapture(ctx context.Context) error {
 	defer cancel()
 	var id string
 	err := s.db.QueryRow(ctx, "SELECT id FROM live_captures WHERE "+captureOn).Scan(&id)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
+	// Also when Postgres does not answer: no page can renew its lease then, and
+	// visitors' requests must not stay for as long as that lasts.
 	s.captures.forget(id)
-	return nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
 }

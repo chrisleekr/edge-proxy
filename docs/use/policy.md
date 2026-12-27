@@ -192,7 +192,7 @@ Below it are the totals, then examples to look at:
 - **Don't match:** a few of the rest, each with the condition it failed.
 - **Can't tell:** shown when a rule reads something that is not kept for a test, such as the body.
 
-Each example says what happened to the request and why it matches, then shows the JSON line as the edge logs it. The part that matched is highlighted and underlined. When the rule reads a decoded value, that text is shown above the line. `Authorization` and `Cookie` values are never shown.
+Each example says what happened to the request and why it matches, then shows the JSON line as the edge logs it. The part that matched is highlighted and underlined. When the rule reads a decoded value, that text is shown above the line. `Authorization` and `Cookie` values are never shown. The query string is shown as it was sent, also when your log shipper removes secrets from it, because the edges send these requests straight to admin.
 
 If nothing matches, that says only that nothing like it arrived. Send a request the rule should match, from another tab or a terminal.
 
@@ -218,7 +218,7 @@ The page says what the numbers are worth, because a log can lack requests withou
 
 | The page says | What it means |
 |---|---|
-| The log is complete | Every request is logged and none is missing. The counts are exact |
+| The log is complete | Every request is logged and none is missing. The counts are exact, unless the page also says that Datadog's answer is incomplete |
 | The log holds 960 of the 1,000 requests | Up to a tenth is missing, so a count can be short by that much |
 | The numbers are estimates | The edges log a share of allowed requests ([`LOG_SAMPLE_RATE`](../deploy/edge.md)), so a line stands for several. Each number has its likely range |
 | Too few lines to tell | The same, with too few lines to notice a gap |
@@ -235,9 +235,10 @@ A line holds less than the request did, so more of the answers are **Can't tell*
 
 An access rule that has not changed since the line was written needs none of these: the line says whether it matched. For a rate limit or header rule it says so only when the rule matched.
 
-Three things the page can't notice:
+Four things the page can't notice:
 
 - The log keeps only the first value of a header sent twice.
+- A line without `url.query` from an older edge doesn't tell a query of only `&` from none. It is read as none.
 - IP lists are as they were when the line was written.
 - A log shipper that rewrites a value makes the rule read the new one.
 

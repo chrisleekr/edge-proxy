@@ -210,7 +210,9 @@ func (l *LineCheck) Check(raw []byte, at time.Time) {
 	ex, class, match := w.check(q)
 	if l.taken[class] < lineKeeps[class] {
 		w.describe(&ex, q, match)
-		ex.Line = visibleJSON(bytes.TrimSpace(text))
+		var line bytes.Buffer
+		_ = json.Compact(&line, text) // valid: it was read above
+		ex.Line = visibleJSON(line.Bytes())
 		if b, _ := json.Marshal(ex); len(b) > MaxCaptureExample {
 			w.counts.TooLong++
 		} else {

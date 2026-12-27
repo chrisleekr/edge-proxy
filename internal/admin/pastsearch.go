@@ -354,12 +354,17 @@ func (s *Server) readPast(ctx context.Context, p *pastSearch) error {
 			}
 		}
 	}
-	if narrowed != "" && !s.ruleShapes(ctx, p, shapes) {
-		narrowed = ""
-	}
 	if narrowed != "" {
-		query += " AND (" + narrowed + ")"
-		l.Narrowed = true
+		if known, ok := s.ruleVersions(ctx, p, shapes); ok {
+			// A line can arrive hours after its request, decided by a version
+			// that no edge counted in the range. All of those are read.
+			other := []string{"@edge.config_version:*"}
+			for _, v := range known {
+				other = append(other, fmt.Sprintf("-@edge.config_version:%d", v))
+			}
+			query += " AND ((" + narrowed + ") OR (" + strings.Join(other, " AND ") + "))"
+			l.Narrowed = true
+		}
 	}
 	// The counts below need some of the time.
 	rctx, cancel := context.WithTimeout(ctx, s.pastTimeout*2/3)
@@ -409,19 +414,19 @@ func (s *Server) readPast(ctx context.Context, p *pastSearch) error {
 // ruleLists names the rules of a phase in a stored policy.
 var ruleLists = map[expr.Phase]string{expr.PhaseConfig: "config_rules", expr.PhaseRateLimit: "rate_limit_rules", expr.PhaseRequestHeaders: "request_header_rules"}
 
-// ruleShapes reports whether the live version and those that decided requests in
-// the range have the rule in want different forms: 1 when all have the live
+// ruleVersions lists the live version and those that decided requests in the
+// range, if they have the rule in want different forms: 1 when all have the live
 // one, 0 when none has the rule. If not, or if that can't be told, the search is
 // not narrowed: a request only an older version matched would be missing
 // without a word. The edges' counts name the versions, also a canary and what
 // an edge that lagged behind ran.
-func (s *Server) ruleShapes(ctx context.Context, p *pastSearch, want int64) bool {
-	var n int64
-	err := s.pastCount(ctx, &n, `SELECT count(DISTINCT jsonb_build_array(r->'expression', r->'hosts', v.config->'global'->'lists'))
-		FROM config_versions v, jsonb_path_query(v.config->$3::text, '$[*] ? (@.id == $id)', jsonb_build_object('id', $4::text)) r
-		WHERE v.status = 'active' OR v.version IN (SELECT version FROM edge_stats_minute WHERE minute >= $1 AND minute <= $2)`,
-		p.log.From.Truncate(time.Minute), p.log.To, ruleLists[p.phase], p.rule)
-	return err == nil && n == want
+func (s *Server) ruleVersions(ctx context.Context, p *pastSearch, want int64) (known []int64, ok bool) {
+	err := s.pastCount(ctx, &known, `SELECT array_agg(DISTINCT v.version)
+		FROM config_versions v LEFT JOIN LATERAL jsonb_path_query(v.config->$3::text, '$[*] ? (@.id == $id)', jsonb_build_object('id', $4::text)) AS r(rule) ON true
+		WHERE v.status = 'active' OR v.version IN (SELECT version FROM edge_stats_minute WHERE minute >= $1 AND minute <= $2)
+		HAVING count(DISTINCT jsonb_build_array(r.rule->'expression', r.rule->'hosts', v.config->'global'->'lists')) FILTER (WHERE r.rule IS NOT NULL) = $5`,
+		p.log.From.Truncate(time.Minute), p.log.To, ruleLists[p.phase], p.rule, want)
+	return known, err == nil
 }
 
 // left is the error of a request whose sender is gone. A search that ran out
@@ -433,8 +438,8 @@ func left(ctx context.Context) error {
 	return nil
 }
 
-// pastCount reads one count from Postgres, also when the search is out of time.
-func (s *Server) pastCount(ctx context.Context, n *int64, sql string, args ...any) error {
+// pastCount reads one value from Postgres, also when the search is out of time.
+func (s *Server) pastCount(ctx context.Context, n any, sql string, args ...any) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
 	defer cancel()
 	return s.db.QueryRow(ctx, sql, args...).Scan(n)
@@ -486,6 +491,17 @@ func (s *Server) weighPast(ctx context.Context, p *pastSearch) error {
 		}
 		if l.Rate = edge.LineRate(page.Data[0].Attributes.Attributes); l.Rate == 0 {
 			return nil
+		}
+	}
+	if sampled > 0 {
+		// The lines read may leave out those logged at another rate.
+		same, err := s.ddLogCount(ctx, base+"@edge.upstream_answered:true AND @edge.sample_rate:"+strconv.FormatFloat(l.Rate, 'f', -1, 64), from, to)
+		if err != nil || same < sampled {
+			l.Rate = 0
+			if same > 0 {
+				l.Check = logMixed
+			}
+			return left(ctx)
 		}
 	}
 	l.Check, l.Logged = judgeLog(written, sampled, l.Rate, l.Counted)

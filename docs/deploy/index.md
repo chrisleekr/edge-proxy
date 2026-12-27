@@ -177,7 +177,7 @@ Run these from a host that can reach the edge. `EDGE_HOST` is an edge's address,
 3. `POST` them to admin's `/v1/logs/access` as newline-delimited JSON, with `Authorization: Bearer <token>`, in bodies of at most 4 MiB.
 4. Retry on `429`: admin answers it while busy, and counts nothing from a refused body.
 
-Lines carry each request's query string in `url.query`. If your services put secrets in URLs, remove them in every shipper that sends these lines to a log store ([what is logged](../operate/monitoring.md#logs)). Admin ignores the field.
+Lines carry each request's query string in `url.query` and its parameter names in `edge.query_keys`. If your services put secrets in URLs, remove them in every shipper that sends these lines to a log store ([what is logged](../operate/monitoring.md#logs)). Admin ignores `url.query` and groups routes by the names.
 
 ## Where an edge gets its policy
 

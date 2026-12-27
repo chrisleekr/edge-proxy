@@ -663,6 +663,7 @@ func TestPastSearchGivesUpOnAHungPostgres(t *testing.T) {
 		}
 		answered := make(chan int, 1)
 		go func() {
+			defer close(answered)
 			answered <- pub.do("POST", "/api/past-requests", map[string]any{"config": attackDraft(), "phase": "config", "rule": "attack", "hours": 24}).StatusCode
 		}()
 		select {
@@ -682,6 +683,41 @@ func TestPastSearchGivesUpOnAHungPostgres(t *testing.T) {
 		}
 		if a := searches(t, pub, nil); a.Log.Lines != 12 || a.Log.Check != logComplete {
 			t.Fatalf("%s: log %+v", table, a.Log)
+		}
+	}
+}
+
+// The rule was edited before the time searched, and a request its older version
+// refused reached the store hours late. No edge counted that version in the
+// range, so only the line itself shows that it is there.
+func TestPastSearchReadsALateLineOfAnOlderVersion(t *testing.T) {
+	h, pub, d := pastHarness(t)
+	c := attackDraft()
+	i := slices.IndexFunc(c.ConfigRules, func(r snapshot.ConfigRule) bool { return r.ID == "attack" })
+	c.ConfigRules[i].Expression = mustParse(`http.request.uri.path eq "/new"`)
+	c.Global.Lists = nil
+	status(t, pub.save(pub.revision(), c, adminTest), 200)
+	status(t, pub.do("POST", "/api/publish", map[string]any{"message": "test"}, "If-Match", pub.revision()), 201)
+	d.add(h, time.Hour, 1, attackDenied) // by version 1
+	d.add(h, time.Hour, 7, map[string]any{"edge.config_version": 2})
+	d.add(h, time.Hour, 3, with(with(attackDenied, "edge.config_version", 2), "url.path", "/new"))
+	a := searches(t, pub, map[string]any{"config": c})
+	if !a.Log.Narrowed || a.Log.Lines != 4 || a.Counts["would_unblock"] != 1 || a.Counts["matched"] != 3 {
+		t.Fatalf("log %+v, counts %v", a.Log, a.Counts)
+	}
+}
+
+// Edges log at two rates, and the lines the rule could match, or the one line
+// looked at when there are none, show only one of them.
+func TestPastSearchSeesARateItDidNotRead(t *testing.T) {
+	for _, attacks := range []int{0, 12} {
+		h, pub, d := pastHarness(t)
+		d.add(h, time.Hour, attacks, with(attackQuery, "edge.sample_rate", 0.05))
+		d.add(h, time.Hour, 1000-attacks, map[string]any{"edge.sample_rate": 0.05})
+		d.add(h, 2*time.Hour, 5, map[string]any{"edge.sample_rate": 0.001})
+		h.counted(21_000, 0)
+		if a := searches(t, pub, nil); !a.Log.Narrowed || a.Log.Check != logMixed || a.Log.Rate != 0 || a.Estimates != nil {
+			t.Fatalf("%d attacks: log %+v, estimates %v", attacks, a.Log, a.Estimates)
 		}
 	}
 }

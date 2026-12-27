@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type Config, type JsonObject, type Phase, Problem, type Rule, useCan } from '../api';
 import { Button, Card, Confirm, ErrorBox, Notice, plural, useNow } from '../ui';
 import { clock, count } from './Fleet';
@@ -56,8 +56,8 @@ interface Answer {
 interface Run {
   capture: Capture;
   conditions: string[];
-  // rule is the tested rule as text, to tell when the one on screen moved on.
-  rule: string;
+  // version is what was tested, to tell when what is on screen moved on.
+  version: string;
   edges: Answer['edges'];
   counts: Counts;
   examples: Record<Class, (Held & { replica: string })[]>;
@@ -167,12 +167,21 @@ function useLiveTest() {
     // oxlint-disable-next-line react/exhaustive-deps
   }, [id]);
 
-  const start = async (config: Config, phase: Phase, rule: Rule, takeOver?: string) => {
+  const start = async (config: Config, phase: Phase, rule: Rule, version: string, takeOver?: string) => {
     const s = await api<{ capture: Capture; conditions: string[] }>('POST', '/api/capture', { config, phase, rule: rule.id, ...(takeOver ? { take_over: takeOver } : {}) });
     if (!here.current) return bye(s.capture.id);
-    set({ ...s, rule: JSON.stringify(rule), edges: [], counts: {}, examples: { change: [], match: [], no_match: [], unknown: [] }, seen: {} });
+    set({ ...s, version, edges: [], counts: {}, examples: { change: [], match: [], no_match: [], unknown: [] }, seen: {} });
   };
   return { run, start, stop: () => stop('stopped') };
+}
+
+// useVersion is what a test's answer depends on, as text: the rule and the value
+// lists it may name, which can change without it.
+export function useVersion(config: Config | undefined, rule: Rule | undefined) {
+  const lists = config?.global.lists;
+  // Saving sorts the names, which changes nothing.
+  const text = useMemo(() => JSON.stringify(Object.entries(lists ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))), [lists]);
+  return rule && JSON.stringify(rule) + text;
 }
 
 // LiveTest offers the test and shows its results. rule is undefined while the
@@ -186,14 +195,15 @@ export function LiveTest({ config, phase, rule, live }: { config: Config | undef
   const [other, setOther] = useState<Capture>();
   const run = t.run;
   const on = !!run && !run.ended;
-  const moved = !!run && !!rule && JSON.stringify(rule) !== run.rule;
+  const version = useVersion(config, rule);
+  const moved = !!run && !!rule && version !== run.version;
 
   const start = async (takeOver?: string) => {
-    if (!config || !rule) return;
+    if (!config || !rule || !version) return;
     setStarting(true);
     setError(undefined);
     try {
-      await t.start(config, phase, rule, takeOver);
+      await t.start(config, phase, rule, version, takeOver);
     } catch (e) {
       const c = e instanceof Problem && e.status === 409 ? await api<{ capture: Capture | null }>('GET', '/api/capture').then((r) => r.capture, () => null) : null;
       if (c) setOther(c);
@@ -220,7 +230,12 @@ export function LiveTest({ config, phase, rule, live }: { config: Config | undef
           <>
             {!run && <p className="max-w-prose text-body">{live ? 'See the requests this rule matches as they arrive.' : 'See which of the requests arriving now this rule would match, before you publish it. Nothing is blocked by the test.'}</p>}
             <div className="flex flex-wrap items-center gap-3">
-              {on && <Button onClick={() => void t.stop()}>Stop</Button>}
+              {on && (
+                // While a new version starts, this would stop the one it replaces.
+                <Button disabled={starting} onClick={() => void t.stop()}>
+                  Stop
+                </Button>
+              )}
               {!on && button(run ? 'Start again' : live ? 'Watch live traffic' : 'Test on live traffic')}
               {on && moved && button('Test the new version')}
               {!rule && <span className="text-body">Fix or finish the rule to test it.</span>}
@@ -546,8 +561,12 @@ function lineOf(line: JsonObject, texts: Text[]) {
         continue;
       }
       const m = quote(t.match);
-      const lead = `"${quote(t.before)}`;
-      const from = t.same && !t.skipped && value.startsWith(lead + m) ? lead.length : value.indexOf(m);
+      const lead = `${t.skipped ? '' : '"'}${quote(t.before)}`;
+      const found = value.indexOf(t.same ? lead + m : m);
+      // A backslash is written in two ways, so the place may not be found. The
+      // text is then shown apart: another place would be a wrong answer.
+      if (t.same && (t.skipped ? value.lastIndexOf(lead + m) !== found : found > 0)) continue;
+      const from = t.same && found >= 0 ? found + lead.length : found;
       if (from < 0) continue;
       at.push([from, from + m.length]);
       if (t.same) marked.add(t);

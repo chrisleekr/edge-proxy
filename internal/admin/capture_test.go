@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -314,6 +315,19 @@ func TestCaptureEndsByItself(t *testing.T) {
 			}
 		}
 	})
+	t.Run("Postgres is down, so no replica can tell that it ended", func(t *testing.T) {
+		h, pub, e := banHarness(t)
+		id := startsCapture(t, pub).Capture.ID
+		status(t, reports(t, e, id, edge.CaptureReport{Instance: "edge-1", Run: "a", Examples: []edge.CaptureExample{example("match", 1)}}), 200)
+		down, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := h.s.forgetCapture(down); err == nil {
+			t.Fatal("no error")
+		}
+		if h.s.captures.held != nil {
+			t.Fatal("requests are still held")
+		}
+	})
 	t.Run("the open page keeps it going", func(t *testing.T) {
 		h, pub, e := banHarness(t)
 		id := startsCapture(t, pub).Capture.ID
@@ -327,6 +341,33 @@ func TestCaptureEndsByItself(t *testing.T) {
 			t.Fatal("no longer offered")
 		}
 	})
+}
+
+// A locked table of tests holds up no ban: the edges give the sync 5 seconds.
+func TestCaptureNeverHoldsUpTheBanSync(t *testing.T) {
+	h, pub, e := banHarness(t)
+	startsCapture(t, pub)
+	tx, err := h.owner.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), "LOCK TABLE live_captures IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan edge.BanSyncAnswer, 1)
+	go func() {
+		defer close(answered)
+		answered <- syncBans(t, e, "edge-1", 0, ban("198.51.100.7", h.now(), time.Hour))
+	}()
+	select {
+	case a := <-answered:
+		if len(a.Bans) != 1 || a.Capture != nil {
+			t.Fatalf("got %+v", a)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("no answer in 4s")
+	}
 }
 
 // Only one capture runs at a time. A second person is told whose it is and can

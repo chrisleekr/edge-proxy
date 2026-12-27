@@ -142,6 +142,10 @@ type captureJob struct {
 	trusted bool
 	// hit is set when the live version of the tested rule matched.
 	hit bool
+	// noHeaders is set when the header rules did not run. A log line can't tell:
+	// a body over the limit is refused before them when its length is declared,
+	// and after them when it is not.
+	noHeaders bool
 }
 
 // capture is one capture this edge joined. Requests touch only the atomics and
@@ -203,7 +207,7 @@ func (c *capture) offer(e *Edge, st *reqState, r *http.Request, elapsed time.Dur
 	case c.jobs <- captureJob{
 		at: at, rec: e.alog.record(st, r, elapsed, action, by), client: st.client, header: r.Header, url: r.URL,
 		claims: st.fields.claims, loc: st.fields.loc, bots: st.fields.bots, lists: st.fields.lists,
-		reason: st.reason, refused: st.rejected, trusted: st.set.allowed(), hit: hit,
+		reason: st.reason, refused: st.rejected, trusted: st.set.allowed(), hit: hit, noHeaders: st.hdrMatch == nil,
 	}:
 	default:
 		c.dropped.Add(1)

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, type Config, type Phase, type Rule, useCan } from '../api';
 import { Button, Card, ErrorBox, Notice, plural, when } from '../ui';
 import { count } from './Fleet';
-import { type Class, type Counts, Effects, type Example, Requests } from './LiveTest';
+import { type Class, type Counts, Effects, type Example, Requests, useVersion } from './LiveTest';
 
 interface Figure {
   lines: number;
@@ -44,8 +44,7 @@ interface Answer {
 
 interface Result extends Answer {
   id: number;
-  // rule is the checked rule, and version its text, to tell when the one on
-  // screen moved on.
+  // version is what was checked, to tell when what is on screen moved on.
   rule: string;
   version: string;
 }
@@ -76,10 +75,11 @@ export function PastRequests({ config, phase, rule }: { config: Config | undefin
   const [error, setError] = useState<unknown>();
   const [result, setResult] = useState<Result>();
   const running = useRef<AbortController>(undefined);
+  const version = useVersion(config, rule);
   useEffect(() => () => running.current?.abort(), []);
 
   const check = async (asked: Asked) => {
-    if (!config || !rule) return;
+    if (!config || !rule || !version) return;
     const stop = new AbortController();
     running.current = stop;
     setBusy(stop);
@@ -87,7 +87,7 @@ export function PastRequests({ config, phase, rule }: { config: Config | undefin
     setResult(undefined);
     try {
       const a = await api<Answer>('POST', '/api/past-requests', { config, phase, rule: rule.id, ...asked }, {}, stop.signal);
-      if (!stop.signal.aborted) setResult({ ...a, id: Date.now(), rule: rule.id, version: JSON.stringify(rule) });
+      if (!stop.signal.aborted) setResult({ ...a, id: Date.now(), rule: rule.id, version });
     } catch (e) {
       if (!stop.signal.aborted) setError(e);
     }
@@ -153,7 +153,7 @@ export function PastRequests({ config, phase, rule }: { config: Config | undefin
           </div>
         )}
         <ErrorBox error={error} />
-        {result && <Results key={result.id} r={result} phase={phase} moved={!!rule && JSON.stringify(rule) !== result.version} older={busy || !rule ? undefined : (from, to) => void check({ from, to })} />}
+        {result && <Results key={result.id} r={result} phase={phase} moved={!!rule && version !== result.version} older={busy || !rule ? undefined : (from, to) => void check({ from, to })} />}
       </div>
     </Card>
   );
@@ -174,7 +174,7 @@ function Results({ r, phase, moved, older }: { r: Result; phase: Phase; moved: b
   const order = log ? 'newest first' : 'in the order you pasted them';
   return (
     <>
-      {moved && <p className="text-body">The rule has changed since. These results are for the rule as it was.</p>}
+      {moved && <p className="text-body">The rule or a value list has changed since. These results are for the rule as it was.</p>}
       {log?.problem && <Notice tone="amber">{log.problem} {log.lines > 0 && 'What was read until then is below.'}</Notice>}
       <div className="flex max-w-prose flex-col gap-2 text-body">
         {(!log || log.lines > 0 || !log.problem) && (
@@ -208,9 +208,10 @@ const oneIn = (rate: number) => `1 in ${count(Math.round(1 / rate))}`;
 function Worth({ log }: { log: Log }) {
   const c = log.counted;
   const got = log.rate ? `about ${count(log.logged.about)}` : count(log.logged.about);
+  const share = `The edges log ${oneIn(log.rate ?? 1)} allowed requests, so the numbers below are ${log.partial ? 'the least there were' : 'estimates'}.`;
   const words: Record<Log['check'], ReactNode> = {
-    complete: log.rate ? `The edges log ${oneIn(log.rate)} allowed requests, so the numbers below are estimates. The log agrees with what the edges counted.` : log.logged.about >= c ? `The log is complete: it holds all ${count(c)} requests that went through.` : `The log holds ${got} of the ${count(c)} requests that went through.`,
-    too_few: `The edges log ${oneIn(log.rate ?? 1)} allowed requests, so the numbers below are estimates. There are too few lines to tell whether the log is complete.`,
+    complete: log.rate ? `${share} The log agrees with what the edges counted.` : log.partial ? `The log holds ${got} of the ${count(c)} requests that went through, but not all of them may have been read.` : log.logged.about >= c ? `The log is complete: it holds all ${count(c)} requests that went through.` : `The log holds ${got} of the ${count(c)} requests that went through.`,
+    too_few: `${share} There are too few lines to tell whether the log is complete.`,
     incomplete: `Requests are missing from the log: ${count(c)} went through, and it accounts for ${got}. So the numbers below are the least there were.`,
     no_allowed: `Allowed requests are not in the log: ${count(c)} went through, and it accounts for ${got}. So this can't show whether visitors would be blocked. Use the live test.`,
     too_many: `The log accounts for ${got} requests that went through, and the edges counted ${count(c)}. DATADOG_EDGE_LOGS_QUERY may also find the logs of other edges.`,

@@ -360,7 +360,17 @@ func FuzzLineCheckAgrees(f *testing.F) {
 		if problem != "" {
 			t.Fatal(problem)
 		}
+		if one%2 == 0 { // a tool laid it out
+			var out bytes.Buffer
+			if err := json.Indent(&out, text.Bytes(), "\t", "\t"); err != nil {
+				t.Fatal(err)
+			}
+			text = out
+		}
 		l.Check(text.Bytes(), time.Time{})
+		if ex := l.Result().Examples; len(ex) > 0 && !json.Valid(ex[0].Line) {
+			t.Fatalf("not JSON: %s", ex[0].Line)
+		}
 		if msg := disagree(c.worker.examples[0], l.Result()); msg != "" {
 			t.Fatalf("%s: %s\nlive %+v\nline %+v", expr.Render(cfg.ConfigRules[2].Expression), msg, c.worker.examples[0], l.Result())
 		}
@@ -380,6 +390,21 @@ func TestLineCheckReadsNamesALogStoreSplit(t *testing.T) {
 	}
 	if m := res.Examples[0].line(t); m["url.query"] != "q=drop" || m["http.request.method"] != "GET" || m["http.response.status_code"] != 200.0 {
 		t.Fatalf("line %v", m)
+	}
+}
+
+// A tool that lays JSON out puts tabs and line ends between the members of a
+// line. It is shown without them, and its values are unchanged.
+func TestLineCheckOfALineLaidOut(t *testing.T) {
+	l := lineCheck(t, withRules(blockRule("r", `http.request.method eq "GET"`)), "r", noVersion)
+	var out bytes.Buffer
+	if err := json.Indent(&out, pastLine(t, map[string]any{"user_agent.original": "a\tb \u202e"}), "", "\t"); err != nil {
+		t.Fatal(err)
+	}
+	l.Check(out.Bytes(), time.Time{})
+	b, err := json.Marshal(l.Result().Examples)
+	if err != nil || !bytes.Contains(b, []byte(`"user_agent.original":"a\tb \u202e"`)) || bytes.ContainsAny(b, "\t\n") {
+		t.Fatalf("%s, %v", b, err)
 	}
 }
 
