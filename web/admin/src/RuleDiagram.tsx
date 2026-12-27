@@ -1,12 +1,10 @@
 import { Fragment, type ReactNode } from 'react';
-import type { JsonObject, Phase, Schema } from './api';
-import { useSchema } from './pages/Sections';
+import type { JsonObject, Phase } from './api';
 import { say, sizeUnits } from './RuleForms';
-import { plural, when, who } from './ui';
+import { plural } from './ui';
 
-// Shows what a rule does to a request, read from the rule the editor holds.
-// It walks the stored expression AST for labels only. It never parses or
-// checks expression text, and a shape it does not know is not guessed at.
+// Shows what happens to a request a rule matches, read from the rule the
+// editor holds. Admin words the condition, so nothing here reads it.
 // The JSON editor passes on any value that parses, right or not, so nothing
 // here may throw on one: that would replace the editor and lose the edits.
 
@@ -56,54 +54,6 @@ function part(p: string) {
   return `${word(kind)}${i < 0 ? '' : ` ${p.slice(i + 1)}`}`;
 }
 
-// value is undefined for a shape the stored AST should not hold.
-function value(v: unknown, none: boolean): ReactNode | undefined {
-  if (none) return '';
-  if (typeof v === 'string' && v !== '') return <C>{v}</C>;
-  if (typeof v === 'number' || typeof v === 'boolean') return <C>{String(v)}</C>;
-  if (Array.isArray(v)) return v.length > 0 && v.every((x) => typeof x === 'string') ? joined(v) : undefined;
-  const list = typeof v === 'object' && v !== null ? (v as { list?: unknown }).list : undefined;
-  return typeof list === 'string' ? <>the value list <C>{list}</C></> : undefined;
-}
-
-const heads = { and: 'All of these', or: 'Any of these' };
-const notHeads = { and: 'Not all of these', or: 'None of these' };
-
-function tree(n: unknown, s: Schema | undefined): ReactNode | undefined {
-  if (typeof n !== 'object' || n === null) return undefined;
-  const x = n as Record<string, unknown>;
-  if (typeof x.field === 'string') {
-    if (typeof x.operator !== 'string') return undefined;
-    const op = s?.operators.find((o) => o.name === x.operator);
-    const v = value(x.value, !!op?.no_value);
-    if (v === undefined) return undefined;
-    const key = str(x.key);
-    return (
-      <>
-        {s?.fields.find((f) => f.name === x.field)?.label ?? x.field} {key && <C>{key}</C>} {op?.label ?? x.operator} {v}
-      </>
-    );
-  }
-  const combinator = x.combinator;
-  if ((combinator !== 'and' && combinator !== 'or') || !Array.isArray(x.rules) || x.rules.length === 0) return undefined;
-  const kids = x.rules.map((r) => tree(r, s));
-  if (kids.includes(undefined)) return undefined;
-  const not = x.not === true;
-  if (kids.length === 1) return not ? <>Not: {kids[0]}</> : kids[0];
-  return (
-    <>
-      <span className="font-medium text-heading">{(not ? notHeads : heads)[combinator]}</span>
-      <ul className="mt-1 flex flex-col gap-1 border-l border-line pl-3">
-        {kids.map((k, i) => (
-          <li key={i}>{k}</li>
-        ))}
-      </ul>
-    </>
-  );
-}
-
-const isEvery = (e: unknown) => typeof e === 'object' && e !== null && (e as { combinator?: unknown }).combinator === 'and' && !(e as { not?: unknown }).not && Array.isArray((e as { rules?: unknown }).rules) && (e as { rules: unknown[] }).rules.length === 0;
-
 // A step is one box on the main path. A decision also has an exit: where a
 // request leaves the path, drawn beside the box, or under it on a phone.
 interface Step {
@@ -144,6 +94,7 @@ function rateLimitSteps(r: JsonObject): Step[] {
             <li key={k}>{part(k)}</li>
           ))}
         </ul>
+        {key.includes('ip') && <p>An IPv6 client counts by its /64 network.</p>}
         {missing === 'fallback_ip' && <p>If a part is missing from the request, it is counted per client IP instead.</p>}
       </Box>
     ),
@@ -304,53 +255,29 @@ function killed(phase: Phase, rule: JsonObject, kill: Kill | undefined): string[
   return out;
 }
 
+// spares says whether the rule refuses requests that an allow still lets through.
+const spares = (phase: Phase, rule: JsonObject) => (phase === 'rate_limit' ? rule.action === 'block' : (rule.settings as JsonObject | null | undefined)?.block === 'block');
+
 interface Kill {
   rate_limit: boolean;
   auth: boolean;
   block?: boolean | undefined;
 }
 
-// why without at is a reason still being typed. kill is the draft's kill
-// switch, which overrides what the rule says.
-export function RuleDiagram({ phase, rule, why, kill }: { phase: Phase; rule: JsonObject; why?: { text: string; by: string; at?: string } | undefined; kill?: Kill | undefined }) {
+// kill is the draft's kill switch, which overrides what the rule says.
+export function RuleDiagram({ phase, rule, kill }: { phase: Phase; rule: JsonObject; kill?: Kill | undefined }) {
   const overrides = killed(phase, rule, kill);
-  const schema = useSchema().data;
-  const hosts = strs(rule.hosts);
-  const every = isEvery(rule.expression);
-  const conditions = every ? undefined : tree(rule.expression, schema);
-  const expires = str(rule.expires_at);
-  const after = phase === 'rate_limit' ? rateLimitSteps(rule) : phase === 'config' ? accessSteps(rule) : headerSteps(rule);
-  const steps: Step[] = [
-    { node: <Box title="A request arrives">{hosts.length > 0 ? <p>Host is {joined(hosts)}</p> : <p>Any host</p>}</Box> },
-    {
-      node: (
-        <Box title="Does the request match?">
-          {every ? <p>Every request.</p> : conditions ? <div>{conditions}</div> : <p>Conditions: see the expression preview below.</p>}
-        </Box>
-      ),
-      ...(every && hosts.length === 0 ? {} : { exit: { when: hosts.length > 0 ? 'No, or another host' : 'No', tone: 'plain', text: 'This rule does nothing to the request' } }),
-    },
-    ...after,
-  ];
+  const steps = phase === 'rate_limit' ? rateLimitSteps(rule) : phase === 'config' ? accessSteps(rule) : headerSteps(rule);
   // The path goes on the other way from the exit before it.
   const via = (prev: Step | undefined) => (!prev?.exit ? undefined : prev.exit.when === 'Yes' ? 'No' : prev.exit.when.startsWith('No') ? 'Yes' : 'Otherwise');
   return (
     <figure className="min-w-0">
-      <figcaption className="mb-3 font-medium text-heading">What this rule does</figcaption>
+      <figcaption className="mb-3 font-medium text-heading">What happens then</figcaption>
       {overrides.map((t) => (
         <p key={t} role="note" className="mb-3 rounded-control bg-warning-wash p-3 text-sm text-warning">
           {t}
         </p>
       ))}
-      {/* The reason is about the rule, not a step a request takes, so it sits above the flow. */}
-      {why && (
-        <div className="mb-3">
-          <Box title="Why">
-            <p className="whitespace-pre-wrap">{why.text}</p>
-            <p className="text-muted">{why.at ? `By ${who(why.by)}, ${when(why.at)}` : 'Not saved yet. It goes with this change.'}</p>
-          </Box>
-        </div>
-      )}
       <ol className="flex flex-col gap-2">
         {steps.map((s, i) => (
           <li key={i} className="flex flex-col gap-1">
@@ -379,8 +306,10 @@ export function RuleDiagram({ phase, rule, why, kill }: { phase: Phase; rule: Js
           </li>
         ))}
       </ol>
-      {expires && !Number.isNaN(Date.parse(expires)) && <p className="mt-3 text-sm text-body">Runs until {when(expires)}; after that the edge skips it.</p>}
-      <p className="mt-2 text-sm text-body">{notes[phase]}</p>
+      <p className="mt-2 text-sm text-body">
+        {spares(phase, rule) && 'Clients on the allowlist, and requests an always-allow rule matches, are not refused. '}
+        {notes[phase]}
+      </p>
     </figure>
   );
 }

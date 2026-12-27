@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import { api, type Checked, type Config, type Issue, type Json, type JsonObject, type Rendered, type Rule, type Schema, useCan } from '../api';
-import { useDraft } from '../draft';
+import { useDraft, useMoved } from '../draft';
 import { phaseOf, phases, ruleLink, rulesOf, withRule } from '../phases';
 import { Link, navigate, useLeaveGuard, useSearch } from '../router';
 import { RuleBuilder, toAST, usePreview } from '../RuleBuilder';
@@ -11,43 +11,8 @@ import { Errors, Lines, RuleForm, setField } from '../RuleForms';
 import { ipListsQuery } from './IPLists';
 import { Button, CanWrite, Card, CodeEditor, ConfirmButton, Editable, ErrorBox, Hint, Input, Issues, JsonEditor, NotFound, Notice, Page, Pending, ReadOnlyNote, Reference } from '../ui';
 import { Investigate } from './Autopilot';
-import { RuleHistory, useLatestReason } from './Versions';
-import { RangePicker, useRange } from './Fleet';
-import { anomaliesQuery, label, stateWords } from './Notifications';
-import { Live } from './Rules';
-
-// LiveCard shows what a rule in the draft did over the picked range, and any
-// open anomaly on it, before its settings.
-function LiveCard({ id }: { id: string }) {
-  const r = useRange();
-  const anomalies = useQuery(anomaliesQuery);
-  const open = (anomalies.data?.anomalies ?? []).filter((a) => a.rule === id && a.state !== 'resolved');
-  return (
-    <Card title="Traffic" region info="Counts from every edge, for the version each request was served by. Every request is counted, not sampled. A rule not yet published shows 0 matched.">
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {r.q.data ? <Live r={r} id={id} /> : <ErrorBox error={r.q.error} />}
-          <RangePicker r={r} />
-        </div>
-        {open.length > 0 && (
-          <ul className="flex flex-col gap-1 text-sm">
-            {open.map((a) => (
-              <li key={a.id}>
-                <span className="font-medium text-heading">
-                  {stateWords(a)}: {label(a.signal)}
-                </span>{' '}
-                <span className="text-body">{a.summary}.</span>{' '}
-                <Link to="/notifications" className="font-medium text-heading underline">
-                  Notifications
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </Card>
-  );
-}
+import { Covers, Lately, LooksFor, Sentence, StateBadge, useDescribed, useTexts, WhyHere } from './RulePage';
+import { RuleHistory } from './Versions';
 
 // AllowFix adds the condition an always-allow rule lacks, as an AST node.
 function AllowFix({ onAdd }: { onAdd: (list: string) => void }) {
@@ -95,11 +60,12 @@ const placement = (key: PhaseKey, config: Config, index: number, rule: JsonObjec
 // exactly as a save would. A result counts only for the input it checked,
 // so Apply waits until what is on screen has been checked.
 function useRuleCheck(config: Config, key: PhaseKey | undefined, index: number, rule: JsonObject, text: string | undefined, stamp: string) {
-  const [res, setRes] = useState<{ stamp: string; config: Config; checked?: Checked; failed?: string }>();
+  const [res, setRes] = useState<{ stamp: string; config: Config; rule?: Rule; checked?: Checked; failed?: string }>();
   useEffect(() => {
     if (!key) return;
     const ctl = { cancelled: false };
     const base = `config.${key}[${placement(key, config, index, rule)}]`;
+    let parsed: Rule | undefined; // the rule with its text, if any, as the server reads it
     const t = setTimeout(() => {
       // Text is parsed first; a syntax error is the rule's problem, not a failed check.
       const expression = text === undefined ? Promise.resolve(rule.expression) : api<{ ast: Json }>('POST', '/api/expr/parse', { text }).then((r) => r.ast);
@@ -107,12 +73,13 @@ function useRuleCheck(config: Config, key: PhaseKey | undefined, index: number, 
         .then(
           (ast) => {
             // Placed as Apply would, so an all-host rule's errors stay on its own path.
-            const { list: placed } = withRule(key, config[key] ?? [], index, { ...rule, expression: ast } as Rule);
+            parsed = { ...rule, expression: ast } as Rule;
+            const { list: placed } = withRule(key, config[key] ?? [], index, parsed);
             return api<Checked>('POST', '/api/draft/check', { config: { ...config, [key]: placed } });
           },
           (e: Error): Checked => ({ errors: [{ path: `${base}.expression`, message: e.message }], warnings: [] }),
         )
-        .then((checked) => !ctl.cancelled && setRes({ stamp, config, checked }))
+        .then((checked) => !ctl.cancelled && setRes({ stamp, config, checked, ...(parsed ? { rule: parsed } : {}) }))
         .catch((e: Error) => !ctl.cancelled && setRes({ stamp, config, failed: e.message }));
     }, 300);
     return () => {
@@ -151,10 +118,16 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   const canWrite = useContext(CanWrite);
   const stats = useCan()('stats.read');
   const schema = useQuery({ queryKey: ['schema'], queryFn: () => api<Schema>('GET', '/api/expr/schema'), staleTime: Infinity });
-  const existing = p && rulesOf(d.config, p.key).find((r) => r.id === id);
+  const find = (c: Config) => p && rulesOf(c, p.key).find((r) => r.id === id);
+  const existing = find(d.config);
+  const moved = useMoved(find);
   const [ruleID, setRuleID] = useState(existing?.id ?? '');
-  const [why, setWhy] = useState(() => d.pendingNotes.find((n) => n.rule === existing?.id)?.text ?? '');
-  const latest = useLatestReason(existing?.id ?? '');
+  // Until it is typed in, the box follows the draft: a save that fails puts its reasons back.
+  const [typedWhy, setWhy] = useState<string>();
+  const why = typedWhy ?? d.pendingNotes.find((n) => n.rule === existing?.id)?.text ?? '';
+  const texts = useTexts();
+  const [open, setOpen] = useState(!existing);
+  const settings = useRef<HTMLDetailsElement>(null);
   const [query, setQuery] = useState<RuleGroupType>(() => asGroup(existing?.expression ?? start ?? { combinator: 'and', rules: [] }));
   const [rest, setRest] = useState<JsonObject>(() => {
     if (!existing) return { ...p?.blank, ...(host ? { hosts: [host] } : {}) };
@@ -182,6 +155,9 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   const quiet = (is: Issue[]) => (existing || changed ? is : []).filter((i) => ruleID || i.path !== 'id');
   const all = mine(check?.checked?.errors, base);
   const errors = quiet(all);
+  // A rule is worded once it has no problem: words for a wrong rule would be wrong.
+  const clean = existing && !changed ? existing : check?.checked && !all.length ? check.rule : undefined;
+  const said = useDescribed(d.config, p?.key, clean);
   // The server prefixes errors with config. but not policy warnings.
   const warnings = quiet(mine(check?.checked?.warnings?.map((i) => ({ ...i, path: i.path.replace(/^(?!config\.)/, 'config.') })), base));
   const at = (f: string) => errors.filter((i) => i.path === f || i.path.startsWith(`${f}.`) || i.path.startsWith(`${f}[`));
@@ -247,6 +223,7 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
     }
     const rule: Rule = { id: ruleID, expression, ...rest };
     d.setNote(ruleID, why.trim());
+    if (existing && existing.id !== ruleID) d.rename('rule', existing.id, ruleID);
     d.setConfig((c) => {
       const at = existing ? rulesOf(c, p.key).findIndex((r) => r.id === existing.id) : -1;
       const next = { ...c, [p.key]: withRule(p.key, rulesOf(c, p.key), at < 0 ? Infinity : at, rule).list };
@@ -276,196 +253,247 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   // Screens, links and Delete find a rule by its ID, so a second rule with
   // the same ID could not be opened or removed on its own.
   const taken = ruleID !== existing?.id && phases.find((x) => rulesOf(d.config, x.key).some((r) => r.id === ruleID));
-  const blocked = !ruleID
-    ? 'Give the rule an ID to apply it.'
-    : taken
-      ? `${taken.title} already has a rule called “${ruleID}”. Pick another ID: each rule's ID must be unique across all phases.`
-      : !restOK
-        ? 'Fix the JSON under Then to apply.'
-        : !check
-          ? 'Checking the rule…'
-          : check.failed
-            ? `Could not check the rule: ${check.failed}. Apply is off until it can be checked.`
-            : all.length
-              ? `Fix ${all.length === 1 ? 'the problem' : `the ${all.length} problems`} below to apply.`
-              : undefined;
+  const blocked = moved
+    ? 'This rule changed in the draft after you opened it. Go back and open it again to edit it as it is now.'
+    : !ruleID
+      ? 'Give the rule an ID to apply it.'
+      : taken
+        ? `${taken.title} already has a rule called “${ruleID}”. Pick another ID: each rule's ID must be unique across all phases.`
+        : !restOK
+          ? 'Fix the JSON under Then to apply.'
+          : !check
+            ? 'Checking the rule…'
+            : check.failed
+              ? `Could not check the rule: ${check.failed}. Apply is off until it can be checked.`
+              : all.length
+                ? `Fix ${all.length === 1 ? 'the problem' : `the ${all.length} problems`} below to apply.`
+                : undefined;
+  const headline = existing && texts.rule(existing.id)?.body.headline;
+  const expires = typeof rest.expires_at === 'string' ? rest.expires_at : undefined;
+  const applyButton = canWrite && (
+    <Button variant="primary" disabled={!!blocked} onClick={() => void apply()}>
+      Apply to draft
+    </Button>
+  );
+  const applyNote = canWrite && <p className="text-sm text-body">Apply to draft keeps this change in your unsaved draft. Save draft, then Publish, puts it live.</p>;
+  const form = (
+    <Editable>
+      {from && (
+        <Notice tone="green">
+          Started from a route: <code className="break-all">{from}</code>. A <code>*</code> in a path wildcard also matches deeper paths, so narrow the condition if it should match this route only.
+        </Notice>
+      )}
+      <div className="flex flex-col gap-1">
+        <Input
+          label="Rule ID"
+          info="Unique across all three phases. Stats, the audit log and the rollback guard name the rule by it."
+          hint="Lowercase letters, digits, - and _, such as login-per-ip."
+          className="max-w-sm"
+          value={ruleID}
+          onChange={(e) => setRuleID(e.target.value)}
+        />
+        {/* An empty ID is already explained by the field's own hint. A reader has no Apply, so no reason it is off. */}
+        <Hint>{canWrite && !existing && ruleID && blocked}</Hint>
+        {!taken && <Errors issues={at('id')} />}
+      </div>
+      {canWrite && (
+        <label className="flex max-w-xl flex-col gap-1 text-sm">
+          <span className="font-medium text-heading">Why this change</span>
+          <textarea rows={2} maxLength={500} value={why} onChange={(e) => setWhy(e.target.value)} placeholder="such as: too many sign-in attempts from one account" />
+          <span className="text-body">Optional. Kept in this rule's change log once the change is saved and published. A reason with nothing changed is not kept.</span>
+        </label>
+      )}
+      {/* Every problem is listed here too, so none hides under a closed section. */}
+      <Issues issues={errors.map((i) => ({ ...i, path: i.path || 'rule' }))} />
+      {/* The fix follows the problem it fixes. */}
+      {text === undefined && errors.some((i) => i.path === 'expression' && i.message.startsWith('an always-allow rule must require')) && (
+        <AllowFix onAdd={(name) => setQuery((cur) => {
+            const row = { field: 'client.ip_lists', operator: 'in', value: [name] };
+            // An "or" or negated group must stay whole, so the new row joins it from outside.
+            return cur.combinator === 'and' && !cur.not ? { ...cur, rules: [...cur.rules, row] } : { combinator: 'and', rules: [cur, row] };
+          })} />
+      )}
+      <Issues issues={warnings.map((i) => ({ ...i, path: i.path || 'rule' }))} tone="amber" />
+      <Card
+        title="When incoming requests match"
+        info={
+          <>
+            Build the condition from fields and operators, or type it with Edit expression. Admin checks it as you go. An empty condition is <code>true</code> and matches every request.
+          </>
+        }
+      >
+        {text === undefined ? (
+          <div className="flex flex-col gap-3">
+            <RuleBuilder schema={schema.data} phase={p.phase} query={query} onChange={setQuery} />
+            <div>
+              <Button onClick={() => void toText()}>Edit expression</Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <CodeEditor
+              label="Expression"
+              value={text}
+              onChange={(t) => {
+                setText(t);
+                setExprError(undefined);
+              }}
+            />
+            <Hint>
+              Such as <code>starts_with(http.request.uri.path, "/api/") and http.request.method in {'{"POST" "PUT"}'}</code>. Use <code>true</code> to match every request.
+            </Hint>
+            <div>
+              <Button onClick={() => void toBuilder()}>Use builder</Button>
+            </div>
+          </div>
+        )}
+        <ErrorBox error={exprError} />
+        <section aria-label="Preview" className="mt-4 flex flex-col gap-2">
+          <h3 className="text-sm font-medium text-heading">Expression preview</h3>
+          {/* The server renders against the saved draft, which lacks value lists made here, so problems come from the check of the local draft above. */}
+          {preview && 'text' in preview && (
+            <>
+              <pre data-testid="preview-text" className="whitespace-pre-wrap wrap-anywhere">
+                {preview.text}
+              </pre>
+              {preview.text === 'true' && <p className="text-sm text-body">Matches every request.</p>}
+            </>
+          )}
+          {preview && 'failed' in preview && <Issues issues={[{ path: '', message: preview.failed }]} />}
+        </section>
+      </Card>
+      <Card title="Applies to" intro="Which hosts the rule is for.">
+        <div className="flex flex-col gap-4">
+          <Lines
+            label="Hosts"
+            item="Host"
+            noun="host"
+            path="hosts"
+            values={rest.hosts}
+            at={at}
+            placeholder="api.example.com"
+            hint="Only requests to these hosts. Empty means every host. Host access and header rules run after the rules for every host, so they override them."
+            onChange={(x) => setRest(setField(rest, 'hosts', x.length ? x : undefined))}
+          />
+          {p.key === 'rate_limit_rules' && (
+            <Lines
+              label="Replaces"
+              item="Replaced rule"
+              noun="replaced rule"
+              path="replaces"
+              values={rest.replaces}
+              at={at}
+              placeholder="login-per-ip"
+              hint="Rules for every host that stand down where this rule matches and is checked."
+              onChange={(x) => setRest(setField(rest, 'replaces', x.length ? x : undefined))}
+            />
+          )}
+        </div>
+      </Card>
+      <Card title="Then" intro={asJSON ? 'What the rule does, as JSON.' : 'What the rule does. Every choice is checked as you make it.'}>
+        {asJSON ? (
+          <>
+            <JsonEditor key={restKey} label="Rule settings" value={rest} onChange={setRest} onValidity={setRestOK} />
+            <Reference
+              fields={p.fields}
+              example={p.example}
+              onUse={() => {
+                // The example is an all-host rule; keep this rule's own scope.
+                setRest({ ...p.example, ...(rest.hosts ? { hosts: rest.hosts } : {}), ...(rest.replaces ? { replaces: rest.replaces } : {}) });
+                setRestOK(true);
+                setRestKey((k) => k + 1);
+              }}
+            />
+          </>
+        ) : (
+          <RuleForm phase={p.phase} value={rest} onChange={setRest} choices={schema.data.rules} config={d.config} at={at} />
+        )}
+        <div className="mt-4">
+          {/* The form cannot show text that does not parse, so JSON must be valid to leave it. */}
+          <Button disabled={!restOK} onClick={() => (setAsJSON(!asJSON), setRestKey((k) => k + 1))}>
+            {asJSON ? 'Use the form' : 'Edit as JSON'}
+          </Button>
+        </div>
+      </Card>
+    </Editable>
+  );
   return (
     <Page
-      title={existing ? (canWrite ? `Edit ${existing.id}` : existing.id) : `New ${p.title.toLowerCase().replace(/s$/, '')}`}
+      title={existing ? headline || existing.id : `New ${p.title.toLowerCase().replace(/s$/, '')}`}
       actions={
-        <>
-          {existing && canWrite && (
-            <ConfirmButton
-              variant="danger"
-              title={`Delete ${existing.id}?`}
-              action="Delete rule"
-              confirm="The rule leaves the draft. Nothing changes in production until the draft is saved and published."
-              onConfirm={remove}
-            >
-              Delete rule
-            </ConfirmButton>
-          )}
-          {existing && <Investigate target={{ rule: existing.id }} name={existing.id} />}
-          <Button onClick={() => navigate(backTo())}>{canWrite ? 'Cancel' : 'Back to rules'}</Button>
-          {canWrite && (
-            <Button variant="primary" disabled={!!blocked} onClick={() => void apply()}>
-              Apply to draft
-            </Button>
-          )}
-        </>
+        existing ? (
+          <>
+            {canWrite && (
+              <Button
+                onClick={() => {
+                  setOpen(true);
+                  requestAnimationFrame(() => settings.current?.scrollIntoView());
+                }}
+              >
+                Edit rule
+              </Button>
+            )}
+            <Investigate target={{ rule: existing.id }} name={existing.id} />
+            <Button onClick={() => navigate(backTo())}>Back to rules</Button>
+          </>
+        ) : (
+          <>
+            <Button onClick={() => navigate(backTo())}>{canWrite ? 'Cancel' : 'Back to rules'}</Button>
+            {applyButton}
+          </>
+        )
       }
     >
-      <ReadOnlyNote />
-      {canWrite && <p className="text-sm text-body">Apply to draft keeps this change in your unsaved draft. Save draft, then Publish, puts it live.</p>}
-      {existing && stats && <LiveCard id={existing.id} />}
-      <Card>
-        {/* While the expression is text, only the server can read it, so the diagram leaves the conditions to the preview. */}
-        <RuleDiagram
-          phase={p.phase}
-          rule={{ ...rest, ...(text === undefined ? { expression: toAST(query) } : {}) }}
-          why={why.trim() ? { text: why.trim(), by: '' } : latest}
-          kill={d.config.kill_switch}
-        />
-      </Card>
-      <Editable>
-        {from && (
-          <Notice tone="green">
-            Started from a route: <code className="break-all">{from}</code>. A <code>*</code> in a path wildcard also matches deeper paths, so narrow the condition if it should match this route only.
-          </Notice>
-        )}
-        <div className="flex flex-col gap-1">
-          <Input
-            label="Rule ID"
-            info="Unique across all three phases. Stats, the audit log and the rollback guard name the rule by it."
-            hint="Lowercase letters, digits, - and _, such as login-per-ip."
-            className="max-w-sm"
-            value={ruleID}
-            onChange={(e) => setRuleID(e.target.value)}
-          />
-          {/* An empty ID is already explained by the field's own hint. A reader has no Apply, so no reason it is off. */}
-          <Hint>{canWrite && ruleID && blocked}</Hint>
-          {!taken && <Errors issues={at('id')} />}
+      {existing && (
+        <div className="-mt-3 flex flex-wrap items-center gap-3">
+          {headline && <code>{existing.id}</code>}
+          <StateBadge said={said.data} />
         </div>
-        {canWrite && (
-          <label className="flex max-w-xl flex-col gap-1 text-sm">
-            <span className="font-medium text-heading">Why this change</span>
-            <textarea rows={2} maxLength={500} value={why} onChange={(e) => setWhy(e.target.value)} placeholder="such as: too many sign-in attempts from one account" />
-            <span className="text-body">Optional. Kept in this rule's change log once the change is saved and published. A reason with nothing changed is not kept.</span>
-          </label>
-        )}
-        {/* Every problem is listed here too, so none hides under a closed section. */}
-        <Issues issues={errors.map((i) => ({ ...i, path: i.path || 'rule' }))} />
-        {/* The fix follows the problem it fixes. */}
-        {text === undefined && errors.some((i) => i.path === 'expression' && i.message.startsWith('an always-allow rule must require')) && (
-          <AllowFix onAdd={(name) => setQuery((cur) => {
-              const row = { field: 'client.ip_lists', operator: 'in', value: [name] };
-              // An "or" or negated group must stay whole, so the new row joins it from outside.
-              return cur.combinator === 'and' && !cur.not ? { ...cur, rules: [...cur.rules, row] } : { combinator: 'and', rules: [cur, row] };
-            })} />
-        )}
-        <Issues issues={warnings.map((i) => ({ ...i, path: i.path || 'rule' }))} tone="amber" />
-        <Card
-          title="When incoming requests match"
-          info={
-            <>
-              Build the condition from fields and operators, or type it with Edit expression. Admin checks it as you go. An empty condition is <code>true</code> and matches every request.
-            </>
-          }
-        >
-          {text === undefined ? (
-            <div className="flex flex-col gap-3">
-              <RuleBuilder schema={schema.data} phase={p.phase} query={query} onChange={setQuery} />
-              <div>
-                <Button onClick={() => void toText()}>Edit expression</Button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3">
-              <CodeEditor
-                label="Expression"
-                value={text}
-                onChange={(t) => {
-                  setText(t);
-                  setExprError(undefined);
-                }}
-              />
-              <Hint>
-                Such as <code>starts_with(http.request.uri.path, "/api/") and http.request.method in {'{"POST" "PUT"}'}</code>. Use <code>true</code> to match every request.
-              </Hint>
-              <div>
-                <Button onClick={() => void toBuilder()}>Use builder</Button>
-              </div>
-            </div>
-          )}
-          <ErrorBox error={exprError} />
-          <section aria-label="Preview" className="mt-4 flex flex-col gap-2">
-            <h3 className="text-sm font-medium text-heading">Expression preview</h3>
-            {/* The server renders against the saved draft, which lacks value lists made here, so problems come from the check of the local draft above. */}
-            {preview && 'text' in preview && (
-              <>
-                <pre data-testid="preview-text" className="whitespace-pre-wrap wrap-anywhere">
-                  {preview.text}
-                </pre>
-                {preview.text === 'true' && <p className="text-sm text-body">Matches every request.</p>}
-              </>
-            )}
-            {preview && 'failed' in preview && <Issues issues={[{ path: '', message: preview.failed }]} />}
-          </section>
-        </Card>
-        <Card title="Applies to" intro="Which hosts the rule is for.">
+      )}
+      {!existing && <ReadOnlyNote />}
+      {!existing && applyNote}
+      <div className={existing && stats ? 'grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : 'contents'}>
+        <Card>
           <div className="flex flex-col gap-4">
-            <Lines
-              label="Hosts"
-              item="Host"
-              noun="host"
-              path="hosts"
-              values={rest.hosts}
-              at={at}
-              placeholder="api.example.com"
-              hint="Only requests to these hosts. Empty means every host. Host access and header rules run after the rules for every host, so they override them."
-              onChange={(x) => setRest(setField(rest, 'hosts', x.length ? x : undefined))}
-            />
-            {p.key === 'rate_limit_rules' && (
-              <Lines
-                label="Replaces"
-                item="Replaced rule"
-                noun="replaced rule"
-                path="replaces"
-                values={rest.replaces}
-                at={at}
-                placeholder="login-per-ip"
-                hint="Rules for every host that stand down where this rule matches and is checked."
-                onChange={(x) => setRest(setField(rest, 'replaces', x.length ? x : undefined))}
-              />
+            <Sentence q={said} expires={expires} />
+            <Covers said={said.data} config={d.config} />
+            {existing && <WhyHere id={existing.id} live={!!said.data?.live_version} />}
+          </div>
+        </Card>
+        {existing && stats && <Lately rule={existing} published={!!said.data?.live_version || !!said.data?.canary?.same} />}
+      </div>
+      <LooksFor said={said.data} config={d.config} />
+      <Card>
+        <RuleDiagram phase={p.phase} rule={rest} kill={d.config.kill_switch} />
+      </Card>
+      {existing ? (
+        <details ref={settings} open={open || changed || errors.length > 0} onToggle={(e) => setOpen(e.currentTarget.open)} className="scroll-mt-44 lg:scroll-mt-20">
+          <summary className="cursor-pointer font-medium text-heading">Condition and settings</summary>
+          <div className="mt-4 flex flex-col gap-6">
+            <ReadOnlyNote />
+            {applyNote}
+            {form}
+            {canWrite && (
+              <div className="flex flex-wrap items-center gap-3">
+                {applyButton}
+                <Button onClick={() => navigate(backTo())}>Cancel</Button>
+                <ConfirmButton
+                  variant="danger"
+                  title={`Delete ${existing.id}?`}
+                  action="Delete rule"
+                  confirm="The rule leaves the draft. Nothing changes in production until the draft is saved and published."
+                  onConfirm={remove}
+                >
+                  Delete rule
+                </ConfirmButton>
+                <Hint>{blocked}</Hint>
+              </div>
             )}
           </div>
-        </Card>
-        <Card title="Then" intro={asJSON ? 'What the rule does, as JSON.' : 'What the rule does. Every choice is checked as you make it.'}>
-          {asJSON ? (
-            <>
-              <JsonEditor key={restKey} label="Rule settings" value={rest} onChange={setRest} onValidity={setRestOK} />
-              <Reference
-                fields={p.fields}
-                example={p.example}
-                onUse={() => {
-                  // The example is an all-host rule; keep this rule's own scope.
-                  setRest({ ...p.example, ...(rest.hosts ? { hosts: rest.hosts } : {}), ...(rest.replaces ? { replaces: rest.replaces } : {}) });
-                  setRestOK(true);
-                  setRestKey((k) => k + 1);
-                }}
-              />
-            </>
-          ) : (
-            <RuleForm phase={p.phase} value={rest} onChange={setRest} choices={schema.data.rules} config={d.config} at={at} />
-          )}
-          <div className="mt-4">
-            {/* The form cannot show text that does not parse, so JSON must be valid to leave it. */}
-            <Button disabled={!restOK} onClick={() => (setAsJSON(!asJSON), setRestKey((k) => k + 1))}>
-              {asJSON ? 'Use the form' : 'Edit as JSON'}
-            </Button>
-          </div>
-        </Card>
-      </Editable>
+        </details>
+      ) : (
+        form
+      )}
       {existing && <RuleHistory id={existing.id} />}
     </Page>
   );

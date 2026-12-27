@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, Fragment, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from 'react';
-import { api, type Me, meQuery, Problem, providersQuery, type Saved } from './api';
+import { api, type Me, meQuery, Problem, providersQuery } from './api';
 import { DraftProvider, useDraft, useOptionalDraft } from './draft';
 import { hostsOf, phases, rulesOf } from './phases';
 import { Audit } from './pages/Audit';
@@ -280,7 +280,7 @@ function Shell({ me }: { me: Me }) {
         </aside>
         <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col gap-5 p-4 focus:outline-none lg:p-8">
           {can('config.read') && <Track />}
-          {/* Keyed by path so a save notice clears on the next screen. */}
+          {/* Keyed by path so a save notice clears on the next screen. A running save goes on. */}
           {can('config.read') && <SaveBar key={`save ${path}`} path={path} canWrite={can('config.write')} />}
           <Crash key={path}>
             <Suspense fallback={<Pending error={null} />}>
@@ -581,7 +581,9 @@ const Arrow = () => (
 const checking = 'Checking your changes…';
 function SaveBar({ path, canWrite }: { path: string; canWrite: boolean }) {
   const d = useDraft();
-  const save = useMutation<Saved>({ mutationFn: d.save });
+  const { save } = d;
+  // What an earlier screen already showed.
+  const [shown] = useState({ data: save.data, error: save.error });
   const [discarding, setDiscarding] = useState(false);
   const blocked = !canWrite
     ? 'Your role cannot save the draft.'
@@ -599,7 +601,7 @@ function SaveBar({ path, canWrite }: { path: string; canWrite: boolean }) {
   // A fresh install's starter draft is valid but has never been saved, and
   // publish needs a saved draft, so the bar offers to save it unchanged.
   const unsaved = !d.dirty && d.draft.revision === 0 && canWrite;
-  const ready = (d.dirty || unsaved) && !blocked && !save.isPending;
+  const ready = (d.dirty || unsaved) && !blocked && !d.saving && !discarding;
   const { mutate } = save;
   // Cmd or Ctrl+S saves the draft from any screen, as in an editor.
   useEffect(() => {
@@ -664,7 +666,10 @@ function SaveBar({ path, canWrite }: { path: string; canWrite: boolean }) {
     if (g) return `value list ${g[1]}${rest(g[2]!)}`;
     return words(p);
   };
-  if (!d.dirty && !unsaved && !save.data && !save.error) return null;
+  const done = !d.dirty && save.data !== shown.data ? save.data : undefined;
+  // With nothing left to save, only the screen it failed on shows the error.
+  const failed = d.dirty || unsaved || save.error !== shown.error ? save.error : null;
+  if (!d.dirty && !unsaved && !done && !failed) return null;
   // Below lg the top bar (about 61px) is sticky too and sits above this one,
   // so the bar sticks under it or the top bar would cover Save draft.
   return (
@@ -683,9 +688,9 @@ function SaveBar({ path, canWrite }: { path: string; canWrite: boolean }) {
             {blocked && <span className={`text-sm ${blocked === checking ? 'text-body' : 'text-danger'}`}>{blocked}</span>}
           </div>
           <Button variant="primary" disabled={!ready} onClick={() => save.mutate()} title="Cmd or Ctrl+S">
-            {save.isPending ? 'Saving…' : 'Save draft'}
+            {d.saving ? 'Saving…' : 'Save draft'}
           </Button>
-          {d.dirty && <Button onClick={() => setDiscarding(true)}>Discard</Button>}
+          {d.dirty && <Button disabled={d.saving} onClick={() => setDiscarding(true)}>Discard</Button>}
           {discarding && (
             <Confirm title="Discard changes?" action="Discard changes" variant="danger" onConfirm={() => (d.discard(), save.reset())} onClose={() => setDiscarding(false)}>
               Every unsaved change on every screen goes back to the saved draft.
@@ -698,19 +703,19 @@ function SaveBar({ path, canWrite }: { path: string; canWrite: boolean }) {
           list), so the bar lists them all. */}
       {d.dirty && <Issues issues={d.check?.checked?.errors.filter((i) => !(path.startsWith('/rules/') && ruleLink(i.path) === path))} link={link} where={where} />}
       {/* The stale line above already explains a save someone else beat. */}
-      {!d.stale && <ErrorBox error={save.error} link={link} />}
-      {save.data && !d.dirty && (
+      {!d.stale && <ErrorBox error={failed} link={link} />}
+      {done && (
         <div className="flex flex-col gap-2 text-sm">
           <p role="status">
-            Saved revision {save.data.revision}.{' '}
-            {!!save.data.test_results?.length && `${save.data.test_results.filter((t) => t.pass).length} of ${save.data.test_results.length} tests pass. `}
+            Saved revision {done.revision}.{' '}
+            {!!done.test_results?.length && `${done.test_results.filter((t) => t.pass).length} of ${done.test_results.length} tests pass. `}
             Edges still serve the live version until you{' '}
             <Link to="/publish" className="underline">
               publish
             </Link>
             .
           </p>
-          <Issues issues={save.data.warnings} tone="amber" link={link} where={where} />
+          <Issues issues={done.warnings} tone="amber" link={link} where={where} />
         </div>
       )}
     </div>

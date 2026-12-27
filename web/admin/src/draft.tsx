@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, type UseMutationResult, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react';
 import { api, type Checked, type Config, type Draft, etag, type Issue, type Json, Problem, type Saved } from './api';
 import { useBeforeUnload, useLeaveGuard } from './router';
@@ -6,6 +6,37 @@ import { Pending } from './ui';
 
 // The draft is one document saved whole with If-Match.
 // Screens edit a local copy; Save sends it and the server validates it.
+
+interface Renamed {
+  kind: 'rule' | 'list';
+  from: string;
+  to: string;
+}
+
+interface Reason {
+  rule: string;
+  text: string;
+}
+
+interface Edit {
+  config: Config;
+  tests: Json[];
+  // revision is the saved draft it changes.
+  revision: number;
+}
+
+// Unsaved is what this tab changed.
+interface Unsaved {
+  edit?: Edit | undefined;
+  notes: Reason[];
+  // renamed is every rename in the order made; folded gives old name to new.
+  renamed: Renamed[];
+  // sent is what a running save sends. Until it ends, the rest is only what
+  // changed since: a save that lands drops sent, one that fails puts it back.
+  sent?: { edit: Edit; before: Unsaved } | undefined;
+  // landed is this tab's last save, and the revision it replaced.
+  landed?: { edit: Edit; was: number } | undefined;
+}
 
 interface DraftState {
   draft: Draft;
@@ -25,14 +56,23 @@ interface DraftState {
   // at lists the check's errors for a config path such as
   // global.backstop.limit, and anything inside it, with "config." removed.
   at: (field: string) => Issue[];
+  // f must be pure, counters included: React can run it more than once.
   setConfig: (f: (c: Config) => Config) => void;
   setTests: (t: Json[]) => void;
   // pendingNotes are reasons applied with a rule but not yet saved with the draft.
-  pendingNotes: { rule: string; text: string }[];
+  pendingNotes: Reason[];
   // setNote replaces a rule's pending reason; an empty text drops it.
   setNote: (rule: string, text: string) => void;
+  // renamed are the rules and value lists given a new name since the last
+  // save, so what people wrote about them is copied to it.
+  renamed: Renamed[];
+  rename: (kind: Renamed['kind'], from: string, to: string) => void;
   markInvalid: (key: string, bad: boolean) => void;
-  save: () => Promise<Saved>;
+  // landed is this tab's last save as it was sent, under its revision.
+  landed: Edit | undefined;
+  // save is shared by every screen, so a save outlives a change of page.
+  save: UseMutationResult<Saved, Error, void>;
+  saving: boolean;
   discard: () => void;
 }
 
@@ -52,20 +92,51 @@ const canon = (v: unknown) =>
     return typeof x === 'object' && x !== null ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x;
   });
 
+// useMoved says whether somebody else changed what a form was opened on, which
+// pick finds in a config: applying the form would put its old copy over that.
+export function useMoved(pick: (c: Config) => unknown) {
+  const { config, draft, landed } = useDraft();
+  const now = canon(pick(config));
+  // What the form was opened on, and the same as the server wrote it back from
+  // this tab's own save, such as 24h as 24h0m0s.
+  const [own, setOwn] = useState([now]);
+  if (landed?.revision === draft.revision && own.includes(canon(pick(landed.config)))) {
+    const back = canon(pick(draft.config));
+    if (!own.includes(back)) setOwn([...own, back]);
+  }
+  return !own.includes(now);
+}
+
 // ruleBodies maps each rule id to its JSON, across phases. Rule ids are
 // unique across phases.
 const ruleBodies = (c: Config) =>
   new Map([...(c.config_rules ?? []), ...(c.rate_limit_rules ?? []), ...(c.request_header_rules ?? [])].map((r) => [r.id, canon(r)]));
 
+// explaining keeps the reasons whose rule differs between two configs. A
+// reason goes when its rule is back as it was, removed or renamed, so it can't
+// attach to a change it doesn't explain.
+const explaining = (notes: Reason[], from: Config, to: Config) => {
+  const [before, after] = [ruleBodies(from), ruleBodies(to)];
+  return notes.filter((n) => after.has(n.rule) && before.get(n.rule) !== after.get(n.rule));
+};
+
+const withRename = (rs: Renamed[], { kind, from, to }: Renamed) => {
+  // A second rename still starts from the saved name.
+  const first = rs.find((r) => r.kind === kind && r.to === from)?.from ?? from;
+  return [...rs.filter((r) => r.kind !== kind || r.from !== first), ...(first === to ? [] : [{ kind, from: first, to }])];
+};
+
+const folded = (rs: Renamed[]) => rs.reduce(withRename, []);
+
 export function DraftProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
-  const [edit, setEdit] = useState<{ config: Config; tests: Json[]; revision: number }>();
+  const [unsaved, setUnsaved] = useState<Unsaved>({ notes: [], renamed: [] });
+  const { edit, sent } = unsaved;
   // While edits are unsaved, a save by someone else shows up within 30s, so
   // the stale warning comes before more work goes into them.
   const q = useQuery({ queryKey: draftKey, queryFn: () => api<Draft>('GET', '/api/draft'), refetchInterval: edit ? 30_000 : false });
   const [bad, setBad] = useState<Set<string>>(new Set());
   const [discards, setDiscards] = useState(0);
-  const [pendingNotes, setPendingNotes] = useState<{ rule: string; text: string }[]>([]);
   const markInvalid = useCallback(
     (key: string, isBad: boolean) =>
       setBad((s) => {
@@ -80,74 +151,108 @@ export function DraftProvider({ children }: { children: ReactNode }) {
   // Every edit is checked as a save would check it, so a section form can
   // show each problem by its field and Save waits for a clean result.
   const [checked, setChecked] = useState<{ config: Config; checked?: Checked; failed?: string }>();
-  const editing = edit?.config;
+  // An edit being saved stays checked, so a save that fails can be tried again.
+  const editing = (edit ?? sent?.before.edit)?.config;
   useEffect(() => {
     if (!editing) return;
     const ctl = { cancelled: false };
-    const t = setTimeout(() => {
-      api<Checked>('POST', '/api/draft/check', { config: editing })
+    const run = () =>
+      void api<Checked>('POST', '/api/draft/check', { config: editing })
         .then((c) => !ctl.cancelled && setChecked({ config: editing, checked: c }))
-        .catch((e: Error) => !ctl.cancelled && setChecked({ config: editing, failed: e.message }));
-    }, 300);
+        .catch((e: Error) => {
+          if (ctl.cancelled) return;
+          setChecked({ config: editing, failed: e.message });
+          // Save is off until a check gets an answer, so the same edit is tried again.
+          t = setTimeout(run, 10_000);
+        });
+    let t = setTimeout(run, 300);
     return () => {
       ctl.cancelled = true;
       clearTimeout(t);
     };
   }, [editing]);
   // The draft lives only in this tab until saved.
-  useBeforeUnload(edit !== undefined);
+  useBeforeUnload(!!(edit ?? sent));
   useLeaveGuard(bad.size > 0 ? `${[...bad].join(', ')} is not valid JSON. Leave and lose that text?` : undefined);
-  if (!q.data) return <Pending error={q.error} />;
+  // The saved draft on screen, not the cache, which can be newer than what an
+  // edit was made on: that edit would overwrite someone's save unseen.
+  const drawn: Edit | undefined = q.data && { config: q.data.config, tests: q.data.tests ?? [], revision: q.data.revision };
+  const save = useMutation<Saved>({
+    // Offline, a save fails at once instead of waiting to send an old copy.
+    networkMode: 'always',
+    mutationFn: async () => {
+      // Edits keep the revision they started from, so saving over someone
+      // else's newer save fails with 412 instead of overwriting it.
+      const now = edit ?? drawn!;
+      const { notes } = unsaved;
+      const renamed = folded(unsaved.renamed);
+      setUnsaved({ notes: [], renamed: [], sent: { edit: now, before: unsaved }, landed: unsaved.landed });
+      let res: Saved;
+      try {
+        res = await api<Saved>('PUT', '/api/draft', { config: now.config, tests: now.tests, notes, renamed }, { 'If-Match': etag(now.revision) });
+      } catch (e) {
+        // Someone saved first: fetch their revision so the bar says so.
+        if (e instanceof Problem && e.status === 412) await qc.invalidateQueries({ queryKey: draftKey });
+        setUnsaved((u) => {
+          const back = u.edit ?? edit;
+          const newer = folded(u.renamed);
+          const under = notes.map((n) => ({ ...n, rule: newer.find((r) => r.kind === 'rule' && r.from === n.rule)?.to ?? n.rule })).filter((n) => !u.notes.some((x) => x.rule === n.rule));
+          return { edit: back, notes: back ? explaining([...under, ...u.notes], drawn!.config, back.config) : [], renamed: [...unsaved.renamed, ...u.renamed], landed: u.landed };
+        });
+        throw e;
+      }
+      // The saved draft replaces what was sent at once, so no screen shows the
+      // previous revision while the refetch runs.
+      qc.setQueryData<Draft>(draftKey, (d) => d && { ...d, ...now, revision: res.revision });
+      setUnsaved((u) => ({ ...u, edit: u.edit && { ...u.edit, revision: res.revision }, sent: undefined, landed: { edit: { ...now, revision: res.revision }, was: now.revision } }));
+      await Promise.all([qc.invalidateQueries({ queryKey: draftKey }), ...(renamed.length ? [qc.invalidateQueries({ queryKey: ['texts'] })] : [])]);
+      return res;
+    },
+  });
+  if (!q.data || !drawn) return <Pending error={q.error} />;
   const draft = q.data;
-  // Edits keep the revision they started from, so saving over someone
-  // else's newer save fails with 412 instead of overwriting it.
-  const revision = edit?.revision ?? draft.revision;
-  const config = edit?.config ?? draft.config;
-  const tests = edit?.tests ?? draft.tests ?? [];
+  const { config, tests } = edit ?? sent?.edit ?? drawn;
   const check = !edit ? { checked: { errors: [], warnings: [] } } : checked?.config === edit.config ? checked : undefined;
-  // An edit typed back to the saved draft is no edit: the bar and the leave
-  // guard go quiet.
-  const change = (c: Config, t: Json[]) => {
-    // A reason goes when its rule is back as saved, removed or renamed, so it
-    // can't attach to a change it doesn't explain.
-    const before = ruleBodies(draft.config);
-    const after = ruleBodies(c);
-    setPendingNotes((ns) => ns.filter((n) => after.has(n.rule) && before.get(n.rule) !== after.get(n.rule)));
-    setEdit(revision === draft.revision && canon(c) === canon(draft.config) && canon(t) === canon(draft.tests ?? []) ? undefined : { config: c, tests: t, revision });
+  // An edit typed back to what is saved, or being saved, is no edit: the bar
+  // and the leave guard go quiet.
+  const change = (f: (c: Edit) => Partial<Edit>) => {
+    // The error of a save was about the edit before this one.
+    if (!edit && save.isError) save.reset();
+    setUnsaved((u) => {
+      // An edit begun on the screen before this tab's own save landed, such as one
+      // that waited for its text to be parsed, goes on top of that save.
+      const base = u.sent?.edit ?? (u.landed?.was === drawn.revision ? u.landed.edit : drawn);
+      const was = u.edit ?? base;
+      const now = { ...was, ...f(was) };
+      const same = now.revision === base.revision && canon([now.config, now.tests]) === canon([base.config, base.tests]);
+      return { ...u, edit: same ? undefined : now, notes: explaining(u.notes, base.config, now.config) };
+    });
   };
   const errors = (check?.checked?.errors ?? []).map((i) => ({ ...i, path: i.path.replace(/^config\./, '') }));
   const state: DraftState = {
     draft,
     config,
     tests,
-    dirty: edit !== undefined,
-    stale: edit !== undefined && edit.revision !== draft.revision,
+    dirty: !!(edit ?? sent),
+    // While a save runs its answer says whether someone was first: a refetch may already show it.
+    stale: !!edit && !sent && edit.revision !== draft.revision,
     invalid: [...bad],
     discards,
     check,
     at: (f) => errors.filter((i) => i.path === f || i.path.startsWith(`${f}.`) || i.path.startsWith(`${f}[`)),
     markInvalid,
-    setConfig: (f) => change(f(config), tests),
-    setTests: (t) => change(config, t),
-    pendingNotes,
-    setNote: (rule, text) => setPendingNotes((ns) => [...ns.filter((n) => n.rule !== rule), ...(text ? [{ rule, text }] : [])]),
-    save: async () => {
-      const saved = await api<Saved>('PUT', '/api/draft', { config, tests, notes: pendingNotes }, { 'If-Match': etag(revision) }).catch(async (e: unknown) => {
-        // Someone saved first: fetch their revision so the bar says so.
-        if (e instanceof Problem && e.status === 412) await qc.invalidateQueries({ queryKey: draftKey });
-        throw e;
-      });
-      // The saved draft replaces the edit at once, so no screen shows the
-      // previous revision while the refetch runs.
-      qc.setQueryData<Draft>(draftKey, { ...draft, config, tests, revision: saved.revision });
-      setEdit(undefined);
-      setPendingNotes([]);
-      await qc.invalidateQueries({ queryKey: draftKey });
-      return saved;
-    },
+    setConfig: (f) => change((c) => ({ config: f(c.config) })),
+    setTests: (t) => change(() => ({ tests: t })),
+    pendingNotes: unsaved.notes,
+    setNote: (rule, text) => setUnsaved((u) => ({ ...u, notes: [...u.notes.filter((n) => n.rule !== rule), ...(text ? [{ rule, text }] : [])] })),
+    renamed: folded([...(sent?.before.renamed ?? []), ...unsaved.renamed]),
+    rename: (kind, from, to) => setUnsaved((u) => ({ ...u, renamed: [...u.renamed, { kind, from, to }] })),
+    landed: unsaved.landed?.edit,
+    save,
+    saving: !!sent || save.isPending,
     discard: () => {
-      setEdit(undefined);
-      setPendingNotes([]);
+      // A running save can't be called back.
+      setUnsaved((u) => ({ notes: [], renamed: [], sent: u.sent }));
       setBad(new Set());
       setDiscards((n) => n + 1);
     },

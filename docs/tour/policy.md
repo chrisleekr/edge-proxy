@@ -44,17 +44,22 @@ When the live version has [autopilot rules](../use/publishing.md#autopilot-rules
 - With `config.write`, **Adopt** copies one into the draft as your own rule, without its `ap-` prefix and expiry. Save or discard unsaved changes first.
 - An adopted rule reads **adopted, leaves autopilot on next publish** until then.
 
-### Rule editor
+### A rule's page
 
 ![Rule editor](../assets/screenshots/rule-editor.png)
 
-A rule's editor has a **Traffic** card: the same counts over the time range as on **Rules**, and any anomaly firing or pending on the rule, with a link to **Notifications**.
+A rule's page starts with what the rule is, for someone who has never seen it. Its settings are under **Condition and settings**, which **Edit rule** opens.
 
-- A rule not yet published shows `0 matched`.
+- **The title** is the headline a person wrote, with the rule's ID under it, or the ID when nobody has.
+- **The state** says whether the edges run the rule as it is on screen: **Live**, **Edited, not live yet**, **Not live yet**, or that a canary runs it, or runs it differently, for part of the clients. A change to a value list the rule uses counts as an edit.
+- **What it does** is a sentence admin writes from the rule. A condition too long for one sentence follows as a list. It follows every edit; while an edit has a problem, the last sentence stays, marked **Before your last edit**.
+- **Why it is here** is written by a person, with **Add** or **Edit**. It saves at once, without a publish. Until someone writes it, the last change's reason shows there. See [Explain a rule](../use/policy.md#explain-a-rule).
+- **Last 24 hours**, or the [time range](index.md#time-range) picked, shows what the rule refused or only recorded, when it last did, and any anomaly firing or pending on it, with a link to **Notifications**. The routes it matched most on come from the edges' access logs, so they need a [log shipper](../deploy/index.md#8-ship-edge-access-logs-to-admin-optional).
+- **What it looks for** lists the values behind the sentence: a value list's entries under the headings people gave them, or the rule's own when there are many.
+- **What happens then** draws what happens to a request that matches, as steps.
 - With `autopilot.manage`, **Investigate** asks the [autopilot](../use/autopilot.md#reading-a-case) about the rule, with an optional question, and opens the case.
 - A rule's ID must be unique across all phases. **Apply to draft** stays disabled while another rule has it.
-- **What this rule does** draws the rule as steps: the hosts, the conditions, then what happens to a request that matches. It follows every edit before it is applied. While the expression is text, the conditions are left to the preview.
-- **Why this change** is optional. **Apply to draft** keeps it with the change, **Save draft** records it in the audit log, and **Publish** copies it to the version if that version changes the rule. Undoing the change or deleting the rule drops it from the draft. It shows as **Why** in the diagram.
+- **Why this change** is optional. **Apply to draft** keeps it with the change, **Save draft** records it in the audit log, and **Publish** copies it to the version if that version changes the rule. Undoing the change or deleting the rule drops it from the draft.
 - **Change log** lists the reasons waiting in the saved draft, then each version that added, changed or removed the rule compared with the last version not rolled back, newest first, with its publish message and reasons. A version the guard or an aborted canary took back says **then rolled back**.
 - **When incoming requests match** is the rule builder. **Edit expression** switches to text.
 - The preview shows the expression as admin renders it, for the builder and for text as you type. Its problems are listed with the rest of the rule's above it.
@@ -96,7 +101,9 @@ The **IP lists** field:
 
 - **Apply to draft** keeps the change in the browser.
 - **Save draft**, in the bar at the top of the screen once you have unsaved edits or the starter draft has never been saved, validates and saves it for everyone.
+- You can keep editing and change pages while a save runs. What you change meanwhile stays unsaved until you save again.
 - If someone else saves the draft first, the bar says who and when. Discard and redo your changes on their version.
+- If the rule or value list you have open changes in the draft meanwhile, **Apply to draft** turns off and the page asks you to open it again.
 - When a save fails on a rule, the error links to that rule.
 
 ## Value lists
@@ -108,6 +115,7 @@ Named lists of values that rules share, such as user agents or countries.
 - Each list with what it holds (such as **User agents** or **Countries**), how many values and the rules that use it.
 - **New value list** opens an empty list. Opening one edits its name, what it holds (only while no rule uses it) and its values, one per line.
 - Renaming updates `$name` in every rule that uses it.
+- **What the entries mean** groups a list's entries under headings, shown on the page of every rule that uses it. It saves at once, without a publish. See [Explain the entries](../use/value-lists.md#explain-the-entries).
 - **Apply to draft** stays off while the change has a problem, including one that would break a rule.
 - A change takes effect when you publish.
 

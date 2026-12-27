@@ -23,11 +23,11 @@ The bar at the top of every screen shows where policy stands, in the order a cha
 
 ## Time range
 
-One **Time range** is shared by the dashboard, **Rules**, a rule's **Traffic** card, **Stats**, a client's page, **Routes**, a route's page, the period view of the **War room** and **Audit log**.
+One **Time range** is shared by the dashboard, **Rules**, a rule's page, **Stats**, a client's page, **Routes**, a route's page, the period view of the **War room** and **Audit log**.
 
 - Choices: the last hour, 6 hours, 24 hours (the default), 7 days or 30 days.
 - The address keeps it as `?range=1h`, `6h`, `7d` or `30d`, and links carry it to the next screen. A range picked on the dashboard holds on the others and in a bookmarked or shared link.
-- On the dashboard, **Rules**, a rule's **Traffic** card, **Stats** and a client's page, **Auto-refresh** beside it means the figures refresh: every 10 seconds up to 24 hours, and every minute for longer ranges.
+- On the dashboard, **Rules**, a rule's page, **Stats** and a client's page, **Auto-refresh** beside it means the figures refresh: every 10 seconds up to 24 hours, and every minute for longer ranges.
 - **Auto-refresh** reads **Not updating** when the figures can't refresh.
 
 ## Find

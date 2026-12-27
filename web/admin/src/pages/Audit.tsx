@@ -71,6 +71,8 @@ export const said: Record<string, string> = {
   'auth.identity.unlink': 'unlinked a sign-in provider',
   'audit.verify': 'checked the audit log',
   'config.export': 'exported',
+  'rule.texts': 'explained',
+  'list.texts': 'explained the entries of',
   'audit.export': 'exported the audit log',
   'auth.password.change': 'changed the password of',
   'route.delete': 'deleted route',
@@ -103,7 +105,7 @@ export const said: Record<string, string> = {
 // The categories the log narrows to, each a list of actions.
 const categories: [string, string[]][] = [
   ['Releases', ['config.publish', 'config.revert', 'config.rollback', 'config.import', 'config.overlay_publish', 'canary.step', 'canary.promote', 'canary.abort', 'guard.rollback', 'guard.canary_abort', 'guard.alert']],
-  ['Draft', ['config.save', 'config.rebase', 'config.copy_to_draft', 'config.adopt', 'config.export']],
+  ['Draft', ['config.save', 'config.rebase', 'config.copy_to_draft', 'config.adopt', 'config.export', 'rule.texts', 'list.texts']],
   ['Settings', ['settings.guard', 'settings.notifications', 'settings.renamed', 'settings.autopilot', 'settings.autopilot_price', 'settings.traffic_map', 'settings.bans']],
   ['Anomalies', ['anomaly.fire', 'anomaly.resolve', 'attention.ack', 'attention.undo', 'attention.cleared']],
   ['Users and tokens', ['user.create', 'user.disable', 'user.roles', 'token.create', 'token.revoke', 'auth.password.change']],
@@ -161,7 +163,7 @@ function Changed({ before, after, words }: { before: Json; after: Json; words?: 
 // publish's guard override beside the settings it replaced.
 const pairOf = (e: Event): [Json, Json] | undefined =>
   e.details?.before !== undefined && e.details.after !== undefined
-    ? [e.details.before, e.details.after]
+    ? [e.details.before ?? {}, e.details.after]
     : e.details?.guard_settings !== undefined && e.details.guard_override !== undefined
       ? [e.details.guard_settings, e.details.guard_override]
       : undefined;

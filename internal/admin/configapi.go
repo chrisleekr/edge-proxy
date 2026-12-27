@@ -47,6 +47,7 @@ func (s *Server) configRoutes() {
 	s.handle("POST /api/versions/{v}/revert", "config.rollback", s.revert)
 	s.handle("POST /api/versions/{v}/copy-to-draft", "config.write", s.copyToDraft)
 	s.handle("GET /api/diff/{a}/{b}", "config.read", s.diff)
+	s.handle("POST /api/rules/describe", "config.read", s.describeRule)
 	s.handle("GET /api/rules/{id}/history", "config.read", s.ruleHistory)
 	s.handle("GET /api/export", "config.read", s.export)
 	s.handle("POST /api/import", "config.publish", s.importConfig)
@@ -376,6 +377,9 @@ type draftIn struct {
 		Rule string `json:"rule"`
 		Text string `json:"text"`
 	} `json:"notes"`
+	// Renamed are the rules and value lists this save gives a new name, so
+	// what people wrote about them follows.
+	Renamed []rename `json:"renamed"`
 	// clearNotes drops the draft's notes: the edits they explain are gone.
 	clearNotes bool
 	// adopted replaces the draft's adopted list when set.
@@ -554,7 +558,14 @@ func (s *Server) saveDraft(ctx context.Context, p *principal, rev int64, in draf
 			VALUES (true, $1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (id) DO UPDATE SET config = $1, tests = $2, base_version = $3, revision = $4, updated_by = $5, updated_at = $6, adopted = $7, notes = $8`,
 			in.Config, in.Tests, bv, saved, p.actor, s.now(), adopted, notes)
+		if err != nil {
+			return admindb.Event{}, err
+		}
 		details := map[string]any{"revision": saved}
+		texts, err := s.copyTexts(ctx, tx, in.Renamed, in.Config)
+		if len(texts) > 0 {
+			details["texts"] = texts
+		}
 		if added != nil {
 			details["notes"] = added
 		}

@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
-import { api, type Json, Problem, useCan, type VersionDetail } from '../api';
+import { api, type Config, type Json, Problem, type Rule, useCan, type VersionDetail } from '../api';
 import { useOptionalDraft } from '../draft';
 import { ruleLink, rulesOf } from '../phases';
 import { Amount, Labeled, spanUnits, toMillis } from '../RuleForms';
 import { Link, navigate, useSearch } from '../router';
 import { useVersions } from './Publish';
+import { Sentence, useDescribed } from './RulePage';
 import { ago, Badge, Button, Card, ConfirmButton, day, ErrorBox, Input, Notice, Page, Pending, plural, Table, useNow, when, who } from '../ui';
 
 // Banned IPs: who the edges refuse, why and until when, and one page per
@@ -510,7 +511,7 @@ function Trap({ t, replaced }: { t: TrapBan; replaced: boolean }) {
   );
 }
 
-// RuleName is the rule and whether the live version has it, for a role that
+// RuleName is the rule and what it does in the live version, for a role that
 // can read the policy.
 function RuleName({ id }: { id: string }) {
   const draft = useOptionalDraft();
@@ -529,7 +530,27 @@ function RuleName({ id }: { id: string }) {
         <span className="font-mono text-heading">{id}</span>
       )}
       {version.data && !rule && ', which is not in the live version'}
+      {rule && <RuleNow key={live} config={version.data.config} rule={rule} />}
     </>
+  );
+}
+
+// RuleNow words the live rule. A ban does not say which version set it, so the
+// page can't tell whether the rule was the same then.
+function RuleNow({ config, rule }: { config: Config; rule: Rule }) {
+  const q = useDescribed(config, 'config_rules', rule);
+  if (q.data && !q.data.live) return <p className="mt-2">The live version has changed. Reload the page to see what the rule does now.</p>;
+  return (
+    <div className="mt-2 flex flex-col gap-2">
+      <p>
+        What it does now, in the{' '}
+        <Link to={`/versions/${config.version}`} className="underline">
+          live version
+        </Link>
+        . It may have been different when it set this ban.
+      </p>
+      <Sentence q={q} expires={undefined} />
+    </div>
   );
 }
 

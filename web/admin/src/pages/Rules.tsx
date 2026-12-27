@@ -300,8 +300,10 @@ export function Rules() {
           if (from < 0 || to < 0 || from === to) return;
           const moved = arrayMove(group, from, to);
           const ids = new Set(group.map((r) => r.id));
-          let k = 0;
-          d.setConfig((c) => ({ ...c, [key]: ordered(key, rulesOf(c, key).map((r) => (ids.has(r.id) ? (moved[k++] ?? r) : r))) }));
+          d.setConfig((c) => {
+            let k = 0;
+            return { ...c, [key]: ordered(key, rulesOf(c, key).map((r) => (ids.has(r.id) ? (moved[k++] ?? r) : r))) };
+          });
         };
         // What a screen reader hears while a rule is moved, in place of the
         // library's "draggable item ... droppable area".
