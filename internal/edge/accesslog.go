@@ -95,6 +95,10 @@ const (
 	maxReferer     = 512
 )
 
+// maxQuery bounds the logged query: the client picks its length, and
+// rejections are always logged.
+const maxQuery = 2048
+
 // accessLog writes JSON access lines from one goroutine. When
 // its buffer is full a line is dropped and counted: logging never blocks a
 // request or grows memory.
@@ -153,12 +157,20 @@ func (a *accessLog) write(st *reqState, r *http.Request, elapsed time.Duration, 
 	if action == "allow" && st.set.lifted == "" && !st.logged && st.sw.status < 500 && logDraw() >= a.sample {
 		return
 	}
-	rec := accessRecord{
+	select {
+	case a.ch <- a.record(st, r, elapsed, action, by):
+	default:
+		a.m.logDropped.Add(1)
+	}
+}
+
+// record copies what the access line shows out of the request.
+func (a *accessLog) record(st *reqState, r *http.Request, elapsed time.Duration, action, by string) (rec accessRecord) {
+	rec = accessRecord{
 		method: r.Method, requestID: st.requestID, cohort: st.cohort, action: action, decidedBy: by,
 		status: st.sw.status, client: st.client.ip, duration: elapsed, auth: authNames[st.auth],
 		allowlist: st.set.allowlist, path: st.fields.path, host: r.Host,
-		// Parsed for key names by the writer, off the request path. Values
-		// can carry tokens and are never logged.
+		// Cut and parsed for key names by the writer, off the request path.
 		query:     r.URL.RawQuery,
 		userAgent: r.UserAgent(), country: st.client.country, ja4: st.client.ja4, asn: st.client.asn, hasASN: st.client.hasASN,
 		upErr: st.upErr, cause: st.cause, upstream: st.upstream,
@@ -205,11 +217,7 @@ func (a *accessLog) write(st *reqState, r *http.Request, elapsed time.Duration, 
 			rec.blockIdx = st.set.blockRule
 		}
 	}
-	select {
-	case a.ch <- rec:
-	default:
-		a.m.logDropped.Add(1)
-	}
+	return rec
 }
 
 // run writes lines until ctx ends and nothing is buffered. Once ctx ends,
@@ -251,8 +259,9 @@ func paramName(k string) bool {
 const maxQueryKeys = 32
 
 // queryKeys appends the unique parameter names in a raw query to the empty
-// dst, sorted. A pair without "=" can be a bare token, and an odd or long key
-// can be a secret, so those, and keys past maxQueryKeys, are only counted.
+// dst, sorted. Admin stores these names with a route. A pair without "=" can
+// be a bare token, and an odd or long key can be a secret, so those, and keys
+// past maxQueryKeys, are only counted.
 // At most maxQueryKeys are kept, so a linear search finds duplicates.
 func queryKeys(dst []string, raw string) (keys []string, dropped int) {
 	keys = dst
@@ -299,7 +308,7 @@ func upstreamErrorText(err error) string {
 }
 
 // cut returns at most n bytes of s, ending at a rune start: a certificate's
-// names and a User-Agent can be UTF-8.
+// names, a User-Agent and a query can be UTF-8.
 func cut(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -348,6 +357,13 @@ func (a *accessLog) emit(rec accessRecord, attrs []slog.Attr, keys []string) ([]
 		slog.Bool("edge.upstream_answered", rec.upstream),
 		slog.Float64("duration_ms", float64(rec.duration)/float64(time.Millisecond)),
 	)
+	if rec.query != "" {
+		q := cut(rec.query, maxQuery)
+		attrs = append(attrs, slog.String("url.query", q))
+		if n := len(rec.query) - len(q); n > 0 {
+			attrs = append(attrs, slog.Int("edge.query_bytes_dropped", n))
+		}
+	}
 	keys, dropped := queryKeys(keys[:0], rec.query)
 	if len(keys) > 0 {
 		attrs = append(attrs, slog.Any("edge.query_keys", keys))

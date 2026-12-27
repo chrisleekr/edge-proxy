@@ -16,7 +16,7 @@ import (
 var (
 	publishSources   = [...]string{"manual", "revert", "guard_rollback", "import", "autopilot"}
 	guardActionNames = [...]string{"rollback", "canary_abort", "alert"}
-	jobNames         = [...]string{"jwks", "verified_bots", "audit", "audit_full", "guard", "notifications", "retention", "autopilot", "ip_lists"}
+	jobNames         = [...]string{"jwks", "verified_bots", "audit", "audit_full", "guard", "notifications", "retention", "autopilot", "ip_lists", "live_capture"}
 )
 
 // jobKind indexes jobNames.
@@ -32,6 +32,7 @@ const (
 	jobRetention
 	jobAutopilot
 	jobIPLists
+	jobCapture
 )
 
 // adminMetrics are this replica's counters, exposed on the internal

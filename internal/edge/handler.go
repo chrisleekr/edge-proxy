@@ -195,6 +195,9 @@ type Edge struct {
 	// lists is the IP list set from admin; nil until fetched or while no
 	// list is on.
 	lists atomic.Pointer[expr.IPLists]
+	// capture is the live capture this edge takes part in; nil while there is
+	// none, so a request then costs one read.
+	capture atomic.Pointer[capture]
 	// banWake starts a ban sync at once instead of at its next tick.
 	banWake chan struct{}
 	tokens  *tokenCache
@@ -643,6 +646,9 @@ func (e *Edge) finish(st *reqState, r *http.Request) {
 	action, by := actionOf(st), decidedBy(st)
 	endSpan(st, r, action, by)
 	e.alog.write(st, r, elapsed, action, by)
+	if c := e.capture.Load(); c != nil {
+		c.offer(e, st, r, elapsed, action, by)
+	}
 }
 
 // statusWriter records the status and the body bytes written, for logs and

@@ -1246,6 +1246,25 @@ test('a rule page shows its live counts over the range and its change log', asyn
   await expect(page.getByRole('heading', { name: 'Change log' })).toBeVisible();
 });
 
+test('a live rule given a new ID is checked as a new rule, and the page says so', async () => {
+  await page.goto('/rules/rate_limit/login');
+  const past = page.getByRole('region', { name: 'Past requests', exact: true });
+  const check = async () => {
+    await past.getByRole('button', { name: 'Check these lines', exact: true }).click();
+    await expect(past.getByText('1 line was checked.')).toBeVisible();
+  };
+  const asNew = past.getByText(/^The live policy has no rule with this ID, so this was checked as a new rule\./);
+  await past.getByLabel(/^Access log lines/).fill('{"time":"2026-12-26T22:05:00Z","msg":"access","http.request.method":"POST","server.address":"www.example.com","url.path":"/login","url.query":"","http.response.status_code":200,"edge.action":"allow","edge.upstream_answered":true,"client.address":"203.0.113.7","edge.config_version":1}');
+  await check();
+  await expect(asNew).toHaveCount(0);
+  await editRule();
+  await page.getByLabel('Rule ID').fill('login-2');
+  await check();
+  await expect(asNew).toBeVisible();
+  await page.getByLabel('Rule ID').fill('login');
+  await expect(asNew).toHaveCount(0);
+});
+
 test('a client a log only rule found over its limit on Stats opens its subject page, which lists that rule as a sampled estimate', async () => {
   await page.goto('/stats');
   await page.getByRole('link', { name: '198.51.100.7', exact: true }).click();
@@ -1816,6 +1835,11 @@ test('a host rule that replaces a shared rate limit marks it, and renaming or de
   await phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login', exact: true }).click();
   await editRule();
   await page.getByLabel('Rule ID').fill('shared-login-2');
+  // A check of the rule as it is on screen carries the same rewrite.
+  const past = page.getByRole('region', { name: 'Past requests', exact: true });
+  await past.getByLabel(/^Access log lines/).fill('{"time":"2026-12-26T22:05:00Z","msg":"access","http.request.method":"GET","server.address":"www.example.com","url.path":"/shared-login","url.query":"","http.response.status_code":200,"edge.action":"allow","edge.upstream_answered":true,"client.address":"203.0.113.7","edge.config_version":1}');
+  await past.getByRole('button', { name: 'Check these lines', exact: true }).click();
+  await expect(past.getByText('1 line was checked.')).toBeVisible();
   await applyRule();
   await hostLink().click();
   await expect(phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login-2', exact: true })).toBeVisible();
@@ -2861,6 +2885,319 @@ test('a rule page says what the rule does, why it is here and what its list cove
     await expect(other.getByRole('button', { name: /^(Add|Edit|Edit rule)$/ })).toHaveCount(0);
     await expect(other.getByRole('link', { name: 'Explain the rest' })).toHaveCount(0);
     await other.context().close();
+  });
+});
+
+const traversal = { id: 'block-traversal', expression: { combinator: 'and', rules: [{ field: 'http.request.uri.query.decoded', operator: 'contains', value: '../' }] }, settings: { block: 'block' } };
+
+test('a rule is tested on live traffic from its page, which marks what matched and stops when the person leaves', async ({ browser }) => {
+  const running = () => page.evaluate(async () => ((await (await fetch('/api/capture')).json()) as { capture: { rule: string } | null }).capture);
+  await withSavedDraft({}, [traversal], async () => {
+    await page.goto('/rules/config/block-traversal');
+    const live = page.getByRole('region', { name: 'Live traffic', exact: true });
+    // No edge runs here, so the test starts for real and what edges would send is put into the answers.
+    const line = (path: string, query: string) => ({ msg: 'access', 'http.request.method': 'GET', 'url.path': path, 'http.response.status_code': 200, 'edge.action': 'allow', 'edge.upstream_answered': true, 'url.query': query, 'client.address': '203.0.113.7', 'client.geo.country_iso_code': 'AU' });
+    const examples = [
+      { seq: 1, edge: 'edge-1', example: { at: Date.now(), class: 'no_match', why: [{ condition: 0, says: 'no' }], line: line('/search', 'q=shoes') } },
+      { seq: 2, edge: 'edge-2', example: { at: Date.now(), class: 'change', change: 'block', why: [{ condition: 0, says: 'yes', text: { attr: 'url.query', same: true, before: 'file=', match: '../', after: 'x"\u202egnp' } }], line: line('/new', 'file=../x"\u202egnp') } },
+      { seq: 4, edge: 'edge-1', example: { at: Date.now(), class: 'match', live: true, why: [{ condition: 0, says: 'yes' }], line: { ...line('/won', 'q=1'), 'edge.matched_rules': [{ rule: 'block-traversal', type: 'access', result: 'overridden' }] } } },
+      { seq: 3, edge: 'edge-2', example: { at: Date.now(), class: 'change', change: 'block', why: [{ condition: 0, says: 'yes', text: { attr: 'url.query', before: 'f=', match: '../', after: 'y' } }], line: line('/enc', 'f=%2e%2e%2fy') } },
+    ];
+    let first = true;
+    let matched = 0;
+    await page.route('**/api/capture/*/results', async (route) => {
+      const response = await route.fetch();
+      const answer = (await response.json()) as { ended?: unknown };
+      if (answer.ended) return route.fulfill({ response });
+      await route.fulfill({ response, json: { ...answer, edges: [{ instance: 'edge-1', checking: true }, { instance: 'edge-2', checking: true }], counts: { arrived: 1000, checked: 400, over_limit: 600, live: 0, matched, would_block: matched, unmatched: 400 - matched, rule_nanos: 400_000, rule_runs: 400 }, examples: first ? examples : [] } });
+      first = false;
+    });
+    await live.getByRole('button', { name: 'Test on live traffic', exact: true }).click();
+    await expect(live.getByText('Checking on 2 of 2 edges.')).toBeVisible();
+    await expect(live.getByText('1,000 requests arrived, 400 were checked (40%). The numbers below are from those.')).toBeVisible();
+    await expect(live.getByText('Not checked, so that the test never slows traffic: 600 over what an edge may check in a second (200 requests, or 20 ms of work).')).toBeVisible();
+    // None of a sample is not none of the traffic.
+    await expect(live.getByText('None of the 400 checked requests match. 600 were not checked, so a match may have been missed.')).toBeVisible();
+    await expect(live.getByText('Nothing like this arrived')).toHaveCount(0);
+    matched = 2;
+    await expect(live.getByText('2 got through and would be blocked')).toBeVisible();
+
+    // Newest first. An escaped query is not marked in the line, which holds other characters, but shown as the rule reads it.
+    const requests = live.getByRole('listitem').filter({ has: page.getByLabel('Request as logged') });
+    await expect(requests).toHaveCount(2);
+    await expect(requests.nth(0)).toContainText('As the rule reads it: f=../y');
+    await expect(requests.nth(0).getByLabel('Request as logged').locator('mark')).toHaveCount(0);
+    await expect(requests.nth(1).getByLabel('Request as logged').locator('mark')).toHaveText('../');
+    // A character that reverses text can't disguise the line.
+    await expect(requests.nth(1).getByLabel('Request as logged')).toContainText('"url.query": "file=../x\\"\\u202egnp"');
+    await live.getByRole('button', { name: 'Matches (1)' }).click();
+    await expect(requests).toContainText("Its block did not apply: another rule's setting won, or an always-allow rule let the request through.");
+    await live.getByRole('button', { name: "Don't match (1)" }).click();
+    await expect(requests).toHaveCount(1);
+    await expect(requests).toContainText('It does not match this rule.');
+    // The buttons fade between colours, and half way the contrast is low.
+    await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)));
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect(violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 375, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await page.setViewportSize(size);
+
+    // An edit does not change what is being tested until the person says so.
+    await editRule();
+    await page.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill('2');
+    await expect(live.getByText(/^Results are for the rule as it was at /)).toBeVisible();
+    // Stop would end the test that is being replaced, and the new one would start all the same.
+    let begin!: () => void;
+    const begun = new Promise<void>((r) => (begin = r));
+    await page.route('**/api/capture', async (r) => (await begun, await r.fallback()), { times: 1 });
+    await live.getByRole('button', { name: 'Test the new version' }).click();
+    await expect(live.getByRole('button', { name: 'Stop' })).toBeDisabled();
+    begin();
+    await expect(live.getByText(/^Results are for the rule as it was at /)).toBeHidden();
+    await expect(live.getByRole('button', { name: 'Stop' })).toBeEnabled();
+
+    // Someone else has to say that they want to stop it.
+    const other = await page.context().newPage();
+    await other.goto('/rules/config/block-traversal');
+    await other.getByRole('button', { name: 'Test on live traffic', exact: true }).click();
+    await expect(other.getByRole('dialog', { name: 'smoke is testing block-traversal' })).toBeVisible();
+    await other.getByRole('dialog').getByRole('button', { name: 'Take over' }).click();
+    await expect(live.getByText('Stopped, because smoke started another test.')).toBeVisible();
+
+    // Leaving the page ends it at once, by a link or by closing the tab.
+    expect((await running())?.rule).toBe('block-traversal');
+    await other.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Fleet', exact: true }).click();
+    await expect.poll(running, { timeout: 5000 }).toBeNull();
+    await other.goto('/rules/config/block-traversal');
+    await other.getByRole('button', { name: 'Test on live traffic', exact: true }).click();
+    await expect.poll(running).not.toBeNull();
+    await other.close({ runBeforeUnload: true });
+    await expect.poll(running, { timeout: 5000 }).toBeNull();
+    await page.unroute('**/api/capture/*/results');
+
+    // Without the edit, leaving asks nothing.
+    await page.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill('');
+    await nav('Audit log');
+    await expect(page.getByRole('row').filter({ hasText: 'capture.start' }).first()).toContainText('block-traversal');
+    await expect(page.getByRole('row').filter({ hasText: 'capture.stop' }).first()).toContainText('block-traversal');
+
+    const reader = await (await browser.newContext()).newPage();
+    await reader.goto('/');
+    await reader.getByLabel('Username').fill(viewer);
+    await reader.getByLabel('Password').fill(password);
+    await reader.getByRole('button', { name: 'Sign in' }).click();
+    await expect(reader.getByRole('navigation', { name: 'Main' })).toBeVisible();
+    await reader.goto('/rules/config/block-traversal');
+    await expect(reader.getByText("Only people who can publish can do this, because it shows visitors' addresses and full requests.")).toBeVisible();
+    await expect(reader.getByRole('button', { name: 'Test on live traffic', exact: true })).toHaveCount(0);
+    await reader.context().close();
+  });
+});
+
+test('a rule is checked on pasted log lines from its page, and an edit does not pass for the checked rule', async () => {
+  await withSavedDraft({}, [traversal], async () => {
+    await page.goto('/rules/config/block-traversal');
+    const past = page.getByRole('region', { name: 'Past requests', exact: true });
+    const check = past.getByRole('button', { name: 'Check these lines', exact: true });
+    await expect(check).toBeDisabled();
+    await expect(past.getByText("To check whole days instead, admin can read the edges' logs in Datadog. Not set: DATADOG_SITE, DATADOG_API_KEY_FILE, DATADOG_APP_KEY_FILE, DATADOG_EDGE_LOGS_QUERY.")).toBeVisible();
+    const line = (more: Record<string, unknown>) => JSON.stringify({ time: '2026-12-26T22:05:00Z', msg: 'access', 'http.request.method': 'GET', 'server.address': 'api.example.com', 'url.path': '/files', 'http.response.status_code': 200, 'edge.action': 'allow', 'edge.upstream_answered': true, 'client.address': '203.0.113.7', 'edge.config_version': 1, ...more });
+    await past.getByLabel(/^Access log lines/).fill([line({ 'url.query': 'file=../etc' }), line({ 'url.query': 'q=shoes' }), line({ 'edge.query_keys': ['q'] }), 'not a line'].join('\n'));
+    await check.click();
+    await expect(past.getByText('3 lines were checked.')).toBeVisible();
+    await expect(past.getByText('1 line is not an access log line, so it was left out.')).toBeVisible();
+    await expect(past.getByText("1 line leaves out the query string, as older edges did. Where the rule depends on it, the answer is “Can't tell”, unless the line already shows whether this same rule matched.")).toBeVisible();
+    await expect(past.getByText('1 got through and would be blocked')).toBeVisible();
+    const requests = past.getByRole('listitem').filter({ has: page.getByLabel('Request as logged') });
+    await expect(requests).toHaveCount(1);
+    await expect(requests).toContainText('Went through, 200. It would be blocked.');
+    await expect(requests.getByLabel('Request as logged').locator('mark')).toHaveText('../');
+    await past.getByRole('button', { name: "Can't tell (1)" }).click();
+    await expect(requests).toContainText('The log line does not hold what this reads.');
+    await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)));
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect(violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 375, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await page.setViewportSize(size);
+
+    await editRule();
+    await page.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill('2');
+    await expect(past.getByText('The rule or a value list has changed since. These results are for the rule as it was.')).toBeVisible();
+    await page.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill('');
+    // A test above left the kill switch for blocks on, which makes a block only log.
+  }, { kill_switch: { rate_limit: false, auth: false } });
+});
+
+test('results are not those of the rule on screen once a value list it names is another one', async () => {
+  const rule = { ...traversal, expression: { combinator: 'and', rules: [{ field: 'http.request.uri.query.decoded', operator: 'contains', value: { list: 'climbs' } }] } };
+  await withSavedDraft({ climbs: { field: 'http.request.uri.query.decoded', values: ['../'] } }, [rule], async () => {
+    await page.goto('/value-lists/climbs');
+    await page.getByLabel('Values', { exact: true }).fill('../\n..;/');
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await nav('Rules');
+    await page.getByRole('link', { name: 'block-traversal', exact: true }).click();
+    const live = page.getByRole('region', { name: 'Live traffic', exact: true });
+    const past = page.getByRole('region', { name: 'Past requests', exact: true });
+    await live.getByRole('button', { name: 'Test on live traffic', exact: true }).click();
+    await expect(live.getByRole('button', { name: 'Stop' })).toBeVisible();
+    await past.getByLabel(/^Access log lines/).fill('not a line');
+    await past.getByRole('button', { name: 'Check these lines', exact: true }).click();
+    await expect(past.getByText('0 lines were checked.')).toBeVisible();
+    await expect(live.getByText(/^The live policy has no rule with this ID/)).toBeVisible();
+    const old = [live.getByText(/^Results are for the rule as it was at /), past.getByText('The rule or a value list has changed since. These results are for the rule as it was.')];
+    for (const o of old) await expect(o).toHaveCount(0);
+    await page.getByRole('button', { name: 'Discard' }).click();
+    await confirm('Discard changes');
+    for (const o of old) await expect(o).toBeVisible();
+    await live.getByRole('button', { name: 'Test the new version' }).click();
+    await expect(old[0]!).toHaveCount(0);
+    await live.getByRole('button', { name: 'Stop' }).click();
+    await expect(live.getByText('Stopped.')).toBeVisible();
+  });
+});
+
+test('past requests from Datadog are plain counts when every request is logged, and estimates or a warning when not', async () => {
+  await withSavedDraft({}, [traversal], async () => {
+    // No Datadog runs here, so its answers are put in. What admin makes of real ones is tested in Go.
+    const line = (path: string) => ({ msg: 'access', 'http.request.method': 'GET', 'url.path': path, 'http.response.status_code': 200, 'edge.action': 'allow', 'edge.upstream_answered': true, 'url.query': 'file=../etc', 'client.address': '203.0.113.7' });
+    const whole = {
+      conditions: ['the text after ? in its address contains “../”'], checked: 4120, early: 0, no_query: 0, unusable: 0, too_long: 0,
+      counts: { matched: 12, would_block: 3, refused: 9, unmatched: 4108 },
+      examples: [{ at: Date.parse('2026-12-26T22:05:00Z'), class: 'change', change: 'block', why: [{ condition: 0, says: 'yes', text: { attr: 'url.query', same: true, before: 'file=', match: '../', after: 'etc' } }], line: line('/files') }],
+      log: { from: '2026-12-26T00:00:00Z', to: '2026-12-27T00:00:00Z', lines: 4120, narrowed: true, partial: false, check: 'complete', sampled: false, logged: { lines: 22250, about: 22250, low: 22250, high: 22250 }, counted: 22250 },
+    };
+    let answer: object = whole;
+    const asked: Record<string, unknown>[] = [];
+    await page.route('**/api/past-requests', async (route) => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: { missing: [] } });
+      asked.push(route.request().postDataJSON() as Record<string, unknown>);
+      await route.fulfill({ json: answer });
+    });
+    await page.goto('/rules/config/block-traversal');
+    const past = page.getByRole('region', { name: 'Past requests', exact: true });
+    const check = past.getByRole('button', { name: 'Check past requests', exact: true });
+    await expect(past.getByLabel(/^Access log lines/)).toBeHidden();
+    await check.click();
+    await expect(past.getByText(/^4,120 lines were checked, from /)).toBeVisible();
+    await expect(past.getByText('The log holds all 22,250 requests that went through.')).toBeVisible();
+    await expect(past.getByText('3 got through and would be blocked', { exact: true })).toBeVisible();
+    await expect(past).not.toContainText(/estimate|at least|about \d|1 in \d/i);
+    expect(asked[0]).toMatchObject({ hours: 24, phase: 'config', rule: 'block-traversal' });
+    await expect(past.getByText('The only one of this kind. The JSON is what Datadog returned.')).toBeVisible();
+    await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)));
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect(violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 375, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await page.setViewportSize(size);
+
+    const f = (lines: number, about: number, low: number, high: number) => ({ lines, about, low, high });
+    answer = { ...whole, log: { ...whole.log, sampled: true, rate: 0.05, check: 'too_few' }, estimates: { matched: f(12, 69, 30, 190), would_block: f(3, 60, 21, 172), refused: f(9, 9, 9, 9), unmatched: f(4108, 82160, 79600, 84800) } };
+    await check.click();
+    await expect(past.getByText('The edges log 1 in 20 allowed requests, so the numbers below are estimates. There are too few lines to tell whether the log is complete.')).toBeVisible();
+    await expect(past.getByText('About 60 (21 to 172), from 3 lines, got through and would be blocked')).toBeVisible();
+    await expect(past.getByText('9 were refused, and still would be', { exact: true })).toBeVisible();
+
+    // Lines of a sampled log are not requests, also without an estimate. Other edges' lines may be among them.
+    answer = { ...whole, log: { ...whole.log, sampled: true, rate: 0.05, check: 'unchecked' } };
+    await check.click();
+    await expect(past.getByText('The edges log only a share of allowed requests, so the numbers below are the least there were. Whether the log is complete could not be checked.')).toBeVisible();
+    await expect(past.getByText('At least 3 got through and would be blocked')).toBeVisible();
+    answer = { ...whole, log: { ...whole.log, check: 'too_many', logged: f(40000, 40000, 40000, 40000) } };
+    await check.click();
+    await expect(past.getByText('3 lines got through and would be blocked', { exact: true })).toBeVisible();
+
+    // A log without the allowed requests must not read as "no visitor would be blocked".
+    const none = { matched: 0, unmatched: 10 };
+    answer = { ...whole, checked: 10, counts: none, examples: [], log: { ...whole.log, lines: 10, check: 'no_allowed', logged: f(10, 10, 10, 10) } };
+    await check.click();
+    await expect(past.getByText("Allowed requests are not in the log: 22,250 went through, and it accounts for 10. So this can't show whether visitors would be blocked. Use the live test.")).toBeVisible();
+    await expect(past.getByText('None of these lines match. That does not show that no request did.')).toBeVisible();
+    answer = { ...whole, checked: 10, counts: none, examples: [], log: { ...whole.log, lines: 10 } };
+    await check.click();
+    await expect(past.getByText('None of these lines match.', { exact: true })).toBeVisible();
+    answer = { ...whole, checked: 10, counts: { ...none, unknown: 2 }, examples: [], log: { ...whole.log, lines: 10 }, estimates: { matched: f(0, 0, 0, 59) } };
+    await check.click();
+    await expect(past.getByText("None of these lines is known to match, but some can't be told. Up to about 59 such requests could have gone through without a line.")).toBeVisible();
+
+    // A condition the line can't tell doesn't contradict an answer the line records. An
+    // answer worked out from the conditions is never said to be recorded.
+    const example = (cls: string, live: boolean, says: string) => ({ at: Date.parse('2026-12-26T22:05:00Z'), class: cls, live, why: [{ condition: 0, says }], line: line(`/${cls}-${live}`) });
+    answer = { ...whole, checked: 3, counts: { matched: 1, unmatched: 2 }, examples: [example('match', true, 'unknown'), example('no_match', true, 'unknown'), example('no_match', false, 'no')] };
+    await check.click();
+    const shown = (path: string) => past.getByRole('listitem').filter({ has: page.getByText(`GET ${path}`, { exact: true }) });
+    await expect(shown('/match-true')).toContainText('It matches this rule. The log line records which rules matched, and this one did.');
+    await expect(shown('/match-true')).toContainText("Can't tell: the text after ? in its address contains “../”. The log line does not hold what this reads.");
+    await past.getByRole('button', { name: "Don't match (2)" }).click();
+    await expect(shown('/no_match-true')).toContainText('It does not match this rule. The log line records which rules matched, and this one did not.');
+    await expect(shown('/no_match-true')).toContainText("Can't tell:");
+    await expect(shown('/no_match-false')).toContainText('It does not match this rule.');
+    await expect(shown('/no_match-false')).not.toContainText('records');
+
+    // A few missing requests are named, not called complete.
+    answer = { ...whole, log: { ...whole.log, logged: f(21100, 21100, 21100, 21100) } };
+    await check.click();
+    await expect(past.getByText('The log holds 21,100 of the 22,250 requests that went through.')).toBeVisible();
+    await expect(past).not.toContainText('complete');
+
+    // Agreeing totals don't say that every line was read.
+    answer = { ...whole, log: { ...whole.log, partial: true } };
+    await check.click();
+    await expect(past.getByText('The log holds 22,250 of the 22,250 requests that went through, but not all of them may have been read.')).toBeVisible();
+    await expect(past.getByText('At least 3 got through and would be blocked')).toBeVisible();
+    answer = { ...whole, log: { ...whole.log, partial: true, sampled: true, rate: 0.05 } };
+    await check.click();
+    await expect(past.getByText('The edges log 1 in 20 allowed requests, so the numbers below are the least there were. The log agrees with what the edges counted.')).toBeVisible();
+
+    // The part that matched is marked at its own place, or shown apart when the line writes the text before it in another way.
+    const query = (path: string, q: string, text: object) => ({ at: Date.parse('2026-12-26T22:05:00Z'), class: 'match', why: [{ condition: 0, says: 'yes', text: { attr: 'url.query', same: true, ...text } }], line: { ...line(path), 'url.query': q } });
+    const long = 'x'.repeat(200);
+    answer = { ...whole, checked: 3, counts: { matched: 3 }, examples: [query('/plain', 'ab=1&q=ab', { before: 'ab=1&q=', match: 'ab' }), query('/backslash', 'q=ab\\ab', { before: 'q=ab\\', match: 'ab' }), query('/long', `ab${long}ab`, { skipped: 102, before: 'x'.repeat(100), match: 'ab' })] };
+    await check.click();
+    const logged = (path: string) => shown(path).getByLabel('Request as logged');
+    await expect(logged('/plain').locator('mark')).toHaveText('ab');
+    await expect(logged('/plain')).toContainText('"url.query": "ab=1&q=ab"');
+    expect(await logged('/plain').locator('mark').evaluate((m) => m.previousSibling?.textContent)).toBe('"ab=1&q=');
+    await expect(logged('/backslash').locator('mark')).toHaveCount(0);
+    await expect(shown('/backslash')).toContainText('As the rule reads it: q=ab\\ab');
+    expect(await logged('/long').locator('mark').evaluate((m) => m.previousSibling?.textContent)).toBe(`"ab${long}`);
+
+    // Reading that stopped goes on from where it did.
+    answer = { ...whole, log: { ...whole.log, lines: 5000, could: 38000, oldest: '2026-12-26T13:20:00Z' } };
+    await check.click();
+    await expect(past.getByText('38,000 lines could match. The newest 5,000 were read.')).toBeVisible();
+    answer = { ...whole, checked: 0, counts: {}, examples: [], log: { ...whole.log, lines: 0, check: 'unchecked', problem: "Datadog's limit on searches is reached. Try again in 40 seconds." } };
+    await past.getByRole('button', { name: /^Check the lines before / }).click();
+    await expect(past.getByText("Datadog's limit on searches is reached. Try again in 40 seconds.")).toBeVisible();
+    await expect(past).not.toContainText(/lines were checked|None of these lines/);
+    expect(asked.at(-1)).toMatchObject({ from: whole.log.from, to: '2026-12-26T13:20:00Z' });
+
+    await page.unroute('**/api/past-requests');
+  });
+});
+
+test('a live test stops after five minutes in a background tab, and says so', async () => {
+  await withSavedDraft({}, [traversal], async () => {
+    const p = await page.context().newPage();
+    await p.clock.install();
+    await p.goto('/rules/config/block-traversal');
+    const live = p.getByRole('region', { name: 'Live traffic', exact: true });
+    await live.getByRole('button', { name: /^(Test on|Watch) live traffic$/ }).click();
+    await expect(live.getByRole('button', { name: 'Stop' })).toBeVisible();
+    await p.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await p.clock.fastForward('04:00');
+    await expect(live.getByRole('button', { name: 'Stop' })).toBeVisible();
+    await p.clock.fastForward('01:01');
+    await expect(live.getByText('Stopped, because this page was in the background.')).toBeVisible();
+    await p.close();
   });
 });
 

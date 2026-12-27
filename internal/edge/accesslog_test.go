@@ -25,13 +25,13 @@ import (
 	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 )
 
-// Rejections are always logged; allowed requests follow the sample rate; the
-// query string never appears in a log line.
+// Rejections are always logged, with the query as the client sent it; allowed
+// requests follow the sample rate.
 func TestAccessLog(t *testing.T) {
 	h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "0"})
 	h.load(envelope(testConfig(1)))
-	h.do("GET", "/v1/ok?token=secret", nil).Body.Close()
-	h.do("GET", "/a%5Cb?token=secret", nil).Body.Close()
+	h.do("GET", "/v1/ok?q=shoes", nil).Body.Close()
+	h.do("GET", "/a%5Cb?q=1%27%20OR%201=1&page=2", nil).Body.Close()
 	deadline := time.Now().Add(2 * time.Second)
 	for len(h.logs.lines("access")) == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -40,8 +40,55 @@ func TestAccessLog(t *testing.T) {
 	if len(lines) != 1 || lines[0]["edge.action"] != "path" || lines[0]["http.response.status_code"] != 400.0 || lines[0]["client.address"] != "198.51.100.7" {
 		t.Fatalf("access lines = %v", lines)
 	}
-	if strings.Contains(h.logs.String(), "secret") {
-		t.Fatal("query string logged")
+	if lines[0]["url.query"] != "q=1%27%20OR%201=1&page=2" {
+		t.Fatalf("url.query = %v", lines[0]["url.query"])
+	}
+}
+
+// The client picks the query's length and every rejection is logged, so a long
+// query is cut and the line counts the bytes left out: a reader must not take
+// the start of a query for all of it. A request without a query has neither
+// field.
+func TestAccessLogQueryString(t *testing.T) {
+	fits := "q=" + strings.Repeat("a", maxQuery-2)
+	cases := []struct {
+		name, target string
+		query        any
+		dropped      any
+	}{
+		{"as received, escapes, order and repeats kept", "/v1/ok?b=%41+x&a=1&a=2&&bare", "b=%41+x&a=1&a=2&&bare", nil},
+		{"no query", "/v1/ok", nil, nil},
+		{"a question mark with nothing after it", "/v1/ok?", nil, nil},
+		{"the longest query logged whole", "/v1/ok?" + fits, fits, nil},
+		{"one byte longer", "/v1/ok?" + fits + "b", fits, 1.0},
+		{"cut before a character it would split", "/v1/ok?" + fits[1:] + "é", fits[1:], 2.0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.load(envelope(testConfig(1)))
+			h.do("GET", tc.target, nil).Body.Close()
+			waitFor(t, func() bool { return len(h.logs.lines("access")) == 1 })
+			line := h.logs.lines("access")[0]
+			if line["url.query"] != tc.query || line["edge.query_bytes_dropped"] != tc.dropped {
+				t.Fatalf("url.query = %v, edge.query_bytes_dropped = %v, want %v and %v", line["url.query"], line["edge.query_bytes_dropped"], tc.query, tc.dropped)
+			}
+		})
+	}
+}
+
+// A request a rule refused for its query shows that query, which is what tells
+// an operator why it was refused.
+func TestAccessLogQueryOfABlockedRequest(t *testing.T) {
+	h := newHarness(t, map[string]string{"LOG_SAMPLE_RATE": "0"})
+	c := testConfig(1)
+	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "attack", Expression: mustParse(`http.request.uri.query.decoded contains "waitfor delay"`), Settings: snapshot.Settings{Block: new("block")}})
+	h.load(envelope(c))
+	h.do("GET", "/v1/ok?q=1%3B%20waitfor%20delay%20%270:0:5%27", nil).Body.Close()
+	waitFor(t, func() bool { return len(h.logs.lines("access")) == 1 })
+	line := h.logs.lines("access")[0]
+	if line["edge.action"] != "blocked" || line["edge.decided_by"] != "attack" || line["url.query"] != "q=1%3B%20waitfor%20delay%20%270:0:5%27" {
+		t.Fatalf("access line = %v", line)
 	}
 }
 
@@ -68,9 +115,9 @@ func TestAccessLogSampleRate(t *testing.T) {
 	}
 }
 
-// An access line names the host and the query's parameter names, never
-// values, so routes can be grouped by host, path and query shape. A key
-// that could itself be a secret is counted, not logged.
+// An access line names the host and the query's parameter names, so routes can
+// be grouped by host, path and query shape. Admin stores those names, so a key
+// that could itself be a secret is counted, not named.
 func TestAccessLogHostAndQueryKeys(t *testing.T) {
 	h := newHarness(t, nil)
 	h.load(envelope(testConfig(1)))
@@ -100,8 +147,8 @@ func TestAccessLogHostAndQueryKeys(t *testing.T) {
 	if keys, _ := lines[1]["edge.query_keys"].([]any); len(keys) != 32 || keys[31] != "k31" || lines[1]["edge.query_keys_dropped"] != 1.0 {
 		t.Fatalf("second line = %v", lines[1])
 	}
-	if strings.Contains(h.logs.String(), "secret") {
-		t.Fatal("query value or secret-like key logged")
+	if strings.Contains(fmt.Sprint(lines[0]["edge.query_keys"]), "secret") {
+		t.Fatal("a secret-like key was named")
 	}
 }
 
@@ -134,13 +181,13 @@ func TestAccessLogDrainsOnShutdown(t *testing.T) {
 
 // An access line carries what bot rules are tuned from: the User-Agent,
 // ASN, country, JA4 when the CDN sent one and the signals when any fired.
-// Authorization, cookies and query values stay out.
+// Authorization, cookies and the Referer's query stay out.
 func TestAccessLogCarriesBotFields(t *testing.T) {
 	h := newHarness(t, map[string]string{"VIEWER_HEADERS": ja4Viewer})
 	c := testConfig(1)
 	c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "tools", Expression: mustParse(`client.signals in {"ua_tool"}`), Settings: snapshot.Settings{RateLimitHeaders: new(false)}})
 	h.load(envelope(c))
-	h.do("GET", "/v1/ok?token=secret-query", nil, "User-Agent", "curl/8.5.0", "CloudFront-Viewer-Country", "AU", "CloudFront-Viewer-ASN", "64500",
+	h.do("GET", "/v1/ok?page=2", nil, "User-Agent", "curl/8.5.0", "CloudFront-Viewer-Country", "AU", "CloudFront-Viewer-ASN", "64500",
 		"CloudFront-Forwarded-Proto", "https", "CloudFront-Viewer-JA4-Fingerprint", chromeJA4, "Authorization", "Bearer secret-token", "Cookie", "sid=secret-cookie",
 		"Referer", "https://shop.example.com/cart?token=secret-referer", "Accept-Language", "en-AU").Body.Close()
 	h.do("GET", "/v1/ok", nil, browser(firefoxUA, "CloudFront-Viewer-JA4-Fingerprint", "")...).Body.Close()
@@ -164,7 +211,7 @@ func TestAccessLogCarriesBotFields(t *testing.T) {
 		t.Fatalf("browser line = %v", browserLine)
 	}
 	if strings.Contains(h.logs.String(), "secret") {
-		t.Fatal("a token, cookie or query value was logged")
+		t.Fatal("a token, a cookie or the Referer's query was logged")
 	}
 }
 
@@ -457,8 +504,7 @@ func TestAccessLogListsEveryLoggedRule(t *testing.T) {
 }
 
 // The CDN's headers show on the access line as received, under the
-// attribute names the browser headers use, so a log search finds both, and
-// the query value is not.
+// attribute names the browser headers use, so a log search finds both.
 func TestAccessLogCarriesTheCDNsHeaders(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -488,7 +534,7 @@ func TestAccessLogCarriesTheCDNsHeaders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.set)
 			h.load(envelope(testConfig(1)))
-			h.do("GET", "/v1/ok?token=query-secret", nil, tc.headers...).Body.Close()
+			h.do("GET", "/v1/ok", nil, tc.headers...).Body.Close()
 			waitFor(t, func() bool { return len(h.logs.lines("access")) == 1 })
 			line := h.logs.lines("access")[0]
 			for attr, v := range tc.want {
@@ -500,9 +546,6 @@ func TestAccessLogCarriesTheCDNsHeaders(t *testing.T) {
 				if _, ok := line[attr]; ok {
 					t.Errorf("%s logged: %v", attr, line)
 				}
-			}
-			if out := h.logs.String(); strings.Contains(out, "secret") {
-				t.Errorf("a query value was logged: %s", out)
 			}
 		})
 	}
@@ -835,7 +878,7 @@ func TestAccessLogLineBytes(t *testing.T) {
 		rec  accessRecord
 		want string
 	}{
-		{"a sampled browser page view", browserRecord(v), `{"level":"INFO","msg":"access","http.request.method":"GET","server.address":"shop.example.com","url.path":"/products/42","http.response.status_code":200,"request_id":"req-1","edge.action":"allow","edge.upstream_answered":true,"duration_ms":1.534,"edge.query_keys":["ab","id","ref","utm_source"],"edge.query_keys_dropped":2,"edge.auth":"verified","edge.matched_rules":[{"rule":"per-ip","type":"rate_limit","result":"under","left":99},{"rule":"add-locale","type":"headers","result":"matched"}],"edge.sample_rate":0.25,"client.address":"2001:db8::7","user_agent.original":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36","client.as.number":13335,"client.geo.country_iso_code":"AU","tls.client.ja4":"t13d1516h2_8daaf6152771_02713d6af862","client.signals":["browser_outdated"],"client.ip_lists":["office"],"tls.client.ja3":"e7d705a3286e19ea42f587b344ee6865","client.geo.continent_code":"OC","network.protocol.version":"2","url.scheme":"https","http.request.body.size":0,"http.response.body.size":5120,"edge.locale":"en","edge.auth_sub":"user-1","http.request.header.sec-ch-ua":"\"Chromium\";v=\"124\"","http.request.header.sec-ch-ua-mobile":"?0","http.request.header.sec-ch-ua-platform":"\"Windows\"","http.request.header.sec-fetch-site":"same-origin","http.request.header.sec-fetch-mode":"navigate","http.request.header.sec-fetch-dest":"document","http.request.header.sec-fetch-user":"?1","http.request.header.accept":"text/html","http.request.header.accept-language":"en-AU,en;q=0.9","http.request.header.accept-encoding":"gzip, br","http.request.header.cloudfront-viewer-city":"Sydney","http.request.header.referer":"https://shop.example.com/cart","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","edge.config_version":7,"edge.cohort":"active"}`},
+		{"a sampled browser page view", browserRecord(v), `{"level":"INFO","msg":"access","http.request.method":"GET","server.address":"shop.example.com","url.path":"/products/42","http.response.status_code":200,"request_id":"req-1","edge.action":"allow","edge.upstream_answered":true,"duration_ms":1.534,"url.query":"utm_source=mail&id=1&id=2&q%20x=1&bare&%61b=2&ref=","edge.query_keys":["ab","id","ref","utm_source"],"edge.query_keys_dropped":2,"edge.auth":"verified","edge.matched_rules":[{"rule":"per-ip","type":"rate_limit","result":"under","left":99},{"rule":"add-locale","type":"headers","result":"matched"}],"edge.sample_rate":0.25,"client.address":"2001:db8::7","user_agent.original":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36","client.as.number":13335,"client.geo.country_iso_code":"AU","tls.client.ja4":"t13d1516h2_8daaf6152771_02713d6af862","client.signals":["browser_outdated"],"client.ip_lists":["office"],"tls.client.ja3":"e7d705a3286e19ea42f587b344ee6865","client.geo.continent_code":"OC","network.protocol.version":"2","url.scheme":"https","http.request.body.size":0,"http.response.body.size":5120,"edge.locale":"en","edge.auth_sub":"user-1","http.request.header.sec-ch-ua":"\"Chromium\";v=\"124\"","http.request.header.sec-ch-ua-mobile":"?0","http.request.header.sec-ch-ua-platform":"\"Windows\"","http.request.header.sec-fetch-site":"same-origin","http.request.header.sec-fetch-mode":"navigate","http.request.header.sec-fetch-dest":"document","http.request.header.sec-fetch-user":"?1","http.request.header.accept":"text/html","http.request.header.accept-language":"en-AU,en;q=0.9","http.request.header.accept-encoding":"gzip, br","http.request.header.cloudfront-viewer-city":"Sydney","http.request.header.referer":"https://shop.example.com/cart","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","edge.config_version":7,"edge.cohort":"active"}`},
 		{"an allowlisted client", accessRecord{
 			method: "GET", host: "shop.example.com", path: "/admin", status: 200, action: "allow", allowlist: "office-vpn", requestID: "req-6", upstream: true,
 			client: netip.MustParseAddr("203.0.113.9"), reqBytes: 0, respBytes: 2048, version: 7, cohort: "active", ver: v, blockIdx: -1,
@@ -858,7 +901,7 @@ func TestAccessLogLineBytes(t *testing.T) {
 			method: "POST", host: "shop.example.com", path: "/checkout", query: "step=2", status: 502, action: "upstream_error", requestID: "req-5",
 			client: netip.MustParseAddr("198.51.100.7"), reqBytes: 18, respBytes: 90, version: 7, cohort: "candidate", ver: v, matched: []int{0}, blockIdx: 0, logged: true,
 			upErr: errors.New(`net/http: invalid header "Cookie: session=secret"`), cause: causeOther,
-		}, `{"level":"INFO","msg":"access","http.request.method":"POST","server.address":"shop.example.com","url.path":"/checkout","http.response.status_code":502,"request_id":"req-5","edge.action":"upstream_error","edge.upstream_answered":false,"duration_ms":0,"edge.query_keys":["step"],"edge.matched_rules":[{"rule":"watch-tools","type":"access","result":"logged"}],"edge.logged_rules":["watch-tools"],"client.address":"198.51.100.7","http.request.body.size":18,"http.response.body.size":90,"edge.upstream_error":"net/http: invalid header \"…\"","edge.upstream_error_kind":"other","edge.config_version":7,"edge.cohort":"candidate"}`},
+		}, `{"level":"INFO","msg":"access","http.request.method":"POST","server.address":"shop.example.com","url.path":"/checkout","http.response.status_code":502,"request_id":"req-5","edge.action":"upstream_error","edge.upstream_answered":false,"duration_ms":0,"url.query":"step=2","edge.query_keys":["step"],"edge.matched_rules":[{"rule":"watch-tools","type":"access","result":"logged"}],"edge.logged_rules":["watch-tools"],"client.address":"198.51.100.7","http.request.body.size":18,"http.response.body.size":90,"edge.upstream_error":"net/http: invalid header \"…\"","edge.upstream_error_kind":"other","edge.config_version":7,"edge.cohort":"candidate"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer

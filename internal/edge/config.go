@@ -314,7 +314,10 @@ func (p *envParser) clientIP(c *Config) {
 }
 
 // neverLogged carry credentials, query values or a full URL, so CDN_HEADERS
-// can't name them. The access log keeps only Referer's origin and path.
+// can't name them. A request's query is logged only as url.query and its
+// parameter names in edge.query_keys, so a log shipper has only those to remove
+// a secret from, unless the operator lists another header that holds a URL. The
+// access log keeps only Referer's origin and path.
 var neverLogged = map[string]bool{"Authorization": true, "Proxy-Authorization": true, "Cookie": true, "Referer": true,
 	"Cf-Access-Jwt-Assertion": true, "Cf-Access-Client-Id": true, "Cf-Access-Client-Secret": true, "Cloudfront-Error-Args": true, "Cloudfront-Error-Uri": true,
 	// Google IAP's signed JWT, and the AWS ALB OIDC access token and claims JWT.

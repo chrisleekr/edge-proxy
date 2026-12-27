@@ -7,6 +7,7 @@
 // publishes an access rule that reads the body on /login, so the edge buffers
 // and parses every login body; the load's role never matches, so nothing is
 // blocked. Two runs (BODY_RULE=0 and 1) give the cost of body matching.
+// BIG_HEADER=N adds a header of N bytes to every GET, for capture.js.
 //
 // Mix: 50% /api/ (site-wide + api rule), 45% pages (site-wide only),
 // 5% /login (site-wide + login rule): 1.55 rate-limit rules per request.
@@ -42,6 +43,7 @@ export const options = {
 };
 
 const body = __ENV.BODY === '1';
+const big = __ENV.BIG_HEADER > 0 ? { 'x-big': 'a'.repeat(Number(__ENV.BIG_HEADER)) } : {};
 const loginBody = (n) => JSON.stringify({ email: `user${n}@example.com`, password: 'k6-fixed-password-0123456789abcd', role: 'member', remember: true, note: 'x'.repeat(60) });
 const bodyRule = {
   id: 'login-body',
@@ -97,7 +99,7 @@ export function hit() {
   const url = `http://edge-1:8080${p}`;
   const res = body && p === '/login'
     ? http.post(url, loginBody(n), { headers: { ...viewer(n), 'Content-Type': 'application/json' }, tags: { name: 'login' } })
-    : http.get(url, { headers: viewer(n), tags: p === '/login' ? { name: 'login' } : undefined });
+    : http.get(url, { headers: { ...viewer(n), ...big }, tags: p === '/login' ? { name: 'login' } : undefined });
   check(res, { 'not limited or failed': (x) => x.status === 200 });
 }
 

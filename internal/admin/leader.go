@@ -99,6 +99,8 @@ func (s *Server) runJobs(ctx context.Context) {
 	daily := time.NewTicker(24 * time.Hour)
 	notify := time.NewTicker(notifyEvery)
 	autopilot := time.NewTicker(autopilotEvery)
+	captures := time.NewTicker(captureLease)
+	defer captures.Stop()
 	defer autopilot.Stop()
 	defer notify.Stop()
 	defer guard.Stop()
@@ -129,6 +131,8 @@ func (s *Server) runJobs(ctx context.Context) {
 			job(jobNotify, s.runNotify)
 		case <-autopilot.C:
 			job(jobAutopilot, s.runAutopilot)
+		case <-captures.C:
+			job(jobCapture, s.endOverCapture)
 		case <-keys.C:
 			job(jobJWKS, s.refreshKeys)
 			job(jobVerifiedBots, s.refreshBots)

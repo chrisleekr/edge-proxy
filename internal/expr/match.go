@@ -98,6 +98,54 @@ func (w wildcard) matchFolded(b []byte) bool {
 	return bytes.HasSuffix(b, last)
 }
 
+// mark is match with where: from the first literal piece to the last, or the
+// whole value when the pattern is only a star. It is for showing a match, so it
+// copies the value instead of keeping to a stack buffer.
+func (w wildcard) mark(s string) (from, to int, ok bool) {
+	b := []byte(s)
+	if w.foldCase {
+		for i, c := range b {
+			b[i] = lowerASCII(c)
+		}
+	}
+	last := len(w.segs) - 1
+	if last == 0 {
+		return 0, len(b), bytes.Equal(b, w.segs[0])
+	}
+	if !bytes.HasPrefix(b, w.segs[0]) {
+		return 0, 0, false
+	}
+	from, to = -1, len(b)
+	if len(w.segs[0]) > 0 {
+		from = 0
+	}
+	at := len(w.segs[0])
+	end := at // of the last piece found so far
+	for _, seg := range w.segs[1:last] {
+		i := bytes.Index(b[at:], seg)
+		if i < 0 {
+			return 0, 0, false
+		}
+		if from < 0 {
+			from = at + i
+		}
+		at += i + len(seg)
+		end = at
+	}
+	switch tail := w.segs[last]; {
+	case !bytes.HasSuffix(b[at:], tail):
+		return 0, 0, false
+	case len(tail) == 0:
+		to = end
+	case from < 0:
+		from = len(b) - len(tail)
+	}
+	if from < 0 {
+		return 0, len(b), true
+	}
+	return from, to, true
+}
+
 func lowerASCII(c byte) byte {
 	if 'A' <= c && c <= 'Z' {
 		return c + 'a' - 'A'

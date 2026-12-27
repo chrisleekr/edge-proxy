@@ -53,6 +53,7 @@ An admin service with an admin UI manages policy in Postgres, validates it, publ
 - **Every edge-generated response sends `Cache-Control: no-store`.** CORS responses whose allowed origin varies send `Vary: Origin`.
 - **Client-supplied copies of edge-managed headers are always stripped.** This covers `X-Edge-*`, the client-IP and geo source headers, and `X-Request-Id` from untrusted peers. With tracing on, `traceparent` and `tracestate` are replaced with the edge span's, in the caller's trace from any peer; trace context only correlates and is never trusted, and no forward filter drops it.
 - **Tracing never touches traffic.** Spans are exported off the request path from a bounded queue that drops when full, a replica samples at most `TRACE_MAX_PER_SECOND` traces it starts and as many joined from callers, and readiness ignores the collector.
+- **A live capture never touches traffic.** Off, the request path does one atomic pointer load; on, one bounded, non-blocking hand-over after the live decision. It is never part of the snapshot, reads no body, uses no Valkey, and ends by a lease and by the edge's own clock. It sends admin what an access line holds, never `Authorization` or `Cookie`; admin keeps it in memory only, for the open page.
 - **Postgres is the durable source of truth** for policy, versions, audit, stats and bans. Valkey holds only rate-limit state, and every Valkey key has a TTL.
 - **Bans are enforced from edge memory only.** A background sync sends new bans to admin until it accepts them and copies every edge's bans and lifts back. With admin down, a ban stays on the edge that set it. Bans never go through Valkey: admin is their only source, so nothing that can reach Valkey can ban a client. Reported bans write no audit row, because clients decide how many there are; the rule that sets them and every lift do. Bans people set are a separate set that admin sends whole and edges enforce without a rule; every create, change and lift of one writes an audit row in the same transaction.
 - **Authorization checks permissions, never role names.**
@@ -253,5 +254,5 @@ Every change is verified locally, end to end, before it is pushed or an MR is op
   - Coverage exclusions in edge scope.
   - Mocking Valkey or Postgres.
 - **Logging and dependencies:**
-  - Logging `Authorization`, `Cookie` or query values (key names are fine).
+  - Logging `Authorization` or `Cookie`.
   - Adding a runtime dependency to the edge for something the stdlib or a few dozen lines can do.

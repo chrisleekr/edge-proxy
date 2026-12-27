@@ -114,8 +114,9 @@ var oidcID = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // Connector is an HTTP API and its bearer token, empty for none.
 type Connector struct{ URL, Token string }
 
-// DatadogConnector is a Datadog site: its API base URL and keys.
-type DatadogConnector struct{ API, APIKey, AppKey string }
+// DatadogConnector is a Datadog site: its API base URL and keys. EdgeLogs is
+// the search that finds the edges' access lines there, "" when unset.
+type DatadogConnector struct{ API, APIKey, AppKey, EdgeLogs string }
 
 // ddSites are Datadog's site parameters, from
 // https://docs.datadoghq.com/getting_started/site/
@@ -289,7 +290,7 @@ func loadConnectors(p *envparse.Parser, getenv func(string) string, c *Config) {
 	apiKey, appKey := readSecretFile(p, getenv, "DATADOG_API_KEY_FILE"), readSecretFile(p, getenv, "DATADOG_APP_KEY_FILE")
 	switch {
 	case site == "":
-		for _, name := range []string{"DATADOG_API_KEY_FILE", "DATADOG_APP_KEY_FILE"} {
+		for _, name := range []string{"DATADOG_API_KEY_FILE", "DATADOG_APP_KEY_FILE", "DATADOG_EDGE_LOGS_QUERY"} {
 			if getenv(name) != "" {
 				p.Fail(name, "set it with DATADOG_SITE")
 			}
@@ -302,7 +303,7 @@ func loadConnectors(p *envparse.Parser, getenv func(string) string, c *Config) {
 				p.Fail(name, "is required with DATADOG_SITE")
 			}
 		}
-		c.Datadog = DatadogConnector{API: "https://api." + site, APIKey: apiKey, AppKey: appKey}
+		c.Datadog = DatadogConnector{API: "https://api." + site, APIKey: apiKey, AppKey: appKey, EdgeLogs: strings.TrimSpace(getenv("DATADOG_EDGE_LOGS_QUERY"))}
 	}
 	// Every signed-in user reads the links, so the template carries no credentials.
 	c.MetricsLinkURL = getenv("METRICS_LINK_URL")
