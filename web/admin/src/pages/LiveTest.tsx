@@ -452,6 +452,8 @@ const actionWords: Record<string, string> = {
   rate_limit_key: 'Refused, because it lacks a value a rate limit counts by',
   rate_limit_unavailable: 'Refused, because a rate limit could not be checked',
   payload_too_large: 'Refused for the size of its body',
+  body_timeout: 'Refused, because its body came too slowly',
+  body_invalid: 'Refused, because its body could not be read',
   upstream_timeout: 'Went through, but the upstream was too slow',
   upstream_error: 'Went through, but the upstream failed',
   upstream_tls: 'Went through, but the upstream failed',

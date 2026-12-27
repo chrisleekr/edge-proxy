@@ -370,13 +370,37 @@ func TestCaptureShowsWhatAnAlwaysAllowRuleLifts(t *testing.T) {
 	})
 }
 
-// A request the policy refused for its size did not get through either.
-func TestCaptureKnowsAnOversizedBodyWasRefused(t *testing.T) {
-	h, a := captureHarness(t, testConfig(1))
-	a.testing(expr.PhaseConfig, "r", withRules(blockRule("r", `http.request.method eq "POST"`)))
-	h.join(a)
-	if ex := h.seen(a, "POST", "/", strings.NewReader(strings.Repeat("x", 4096))); ex.Class != "match" || ex.line(t)["http.response.status_code"] != 413.0 {
-		t.Fatalf("got %+v", ex)
+// A request the edge refused for its body did not get through either, so a rule
+// that would block it changes nothing.
+func TestCaptureKnowsABodyWasRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+		send         func(h *harness)
+	}{
+		{"over the limit", "payload_too_large", func(h *harness) {
+			h.do("POST", "/", strings.NewReader(strings.Repeat("x", 4096))).Body.Close()
+		}},
+		{"slower than the read timeout", "body_timeout", func(h *harness) {
+			pr, pw := io.Pipe()
+			defer pw.Close()
+			go func() { _, _ = pw.Write([]byte("partial")) }()
+			h.do("POST", "/", pr).Body.Close()
+		}},
+		{"broken chunk framing", "body_invalid", func(h *harness) {
+			raw(h.t, h.front.Listener.Addr().String(), "POST / HTTP/1.1\r\n"+viewer+"Transfer-Encoding: chunked\r\n\r\nzz\r\nhello\r\n0\r\n\r\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, a := captureHarness(t, testConfig(1))
+			h.appHandler = func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }
+			a.testing(expr.PhaseConfig, "r", withRules(blockRule("r", `http.request.method eq "POST"`)))
+			h.join(a)
+			tc.send(h)
+			waitFor(t, func() bool { return len(a.examples()) == 1 })
+			if ex := a.examples()[0]; ex.Class != "match" || ex.Change != "" || ex.line(t)["edge.action"] != tc.action {
+				t.Fatalf("got %+v, line %s", ex, ex.Line)
+			}
+		})
 	}
 }
 

@@ -348,10 +348,10 @@ func (j *captureJob) early() bool {
 	return j.reason == reasonBlocked || j.reason == reasonBanned || j.reason == reasonBackstop || j.reason == reasonAuth
 }
 
-// policyRefused reports a refusal by the policy, not by the upstream or a
-// client that went away.
+// policyRefused reports a refusal by the policy or for the request's body, not
+// by the upstream or a client that went away.
 func (j *captureJob) policyRefused() bool {
-	return j.refused && (j.early() || j.limited() || j.reason == reasonPayloadTooLarge)
+	return j.refused && (j.early() || j.limited() || j.reason == reasonPayloadTooLarge || j.reason == reasonBodyTimeout || j.reason == reasonBodyInvalid)
 }
 
 // trustLifts reports a refusal that a trusted client is spared, besides a
