@@ -71,9 +71,10 @@ for (const a of Object.keys(attacks)) {
 }
 // The fleet's rule ends with its ttl like the others; the run doesn't wait for it.
 // It must reach 5% of a minute's requests, about 25s of the burst, so a minute
-// it starts late in doesn't fire. Checks are a minute apart: a case can open
-// 204s in, and a check later would be 234s.
-thresholds['time_to_case_seconds{attack:fleet}'] = ['max<210'];
+// it starts late in doesn't fire. Admin counts a report in the minute it
+// arrives, up to 5s after the requests. Checks are a minute apart: a case can
+// open almost 210s in, and a check later would be 234s.
+thresholds['time_to_case_seconds{attack:fleet}'] = ['max<220'];
 thresholds['time_to_enforce_seconds{attack:fleet}'] = [`max<${MAX_ENFORCE}`];
 // Once enforcing, 300 a minute of 100 a second is 5%; 90% answered 429 is a 90% cut.
 // A 503 or a failed connection is not a block, so only a 429 counts.
