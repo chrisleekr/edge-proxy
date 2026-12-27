@@ -1030,8 +1030,11 @@ func (s *Server) syncBans(w http.ResponseWriter, r *http.Request, _ *principal) 
 	if from == last {
 		return writeJSON(w, http.StatusOK, out)
 	}
+	// The latest lift of the address goes with a ban that started after it too:
+	// such a ban takes the lifted one's row, and an edge that missed the lift
+	// still holds the lifted ban.
 	rows, err := s.edgeDB.Query(ctx, `SELECT seq, ip, rule, host, path, floor(extract(epoch FROM started_at) * 1000)::bigint,
-		floor(extract(epoch FROM ends_at) * 1000)::bigint, COALESCE(ceil(extract(epoch FROM lifted_at) * 1000), 0)::bigint
+		floor(extract(epoch FROM ends_at) * 1000)::bigint, COALESCE(ceil(extract(epoch FROM (SELECT max(l.lifted_at) FROM ban_lifts l WHERE l.ip = bans.ip)) * 1000), 0)::bigint
 		FROM bans WHERE seq > $1 AND ends_at > $2 ORDER BY seq LIMIT $3`, from, s.now(), banPage)
 	if err != nil {
 		return err

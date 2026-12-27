@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"time"
@@ -44,8 +45,8 @@ type BanSyncAnswer struct {
 	Bans   []SharedBan `json:"bans"`
 }
 
-// SharedBan is one ban any edge reported. Lifted is when a person ended it
-// (Unix ms), 0 while it runs.
+// SharedBan is one ban any edge reported. Lifted is when a person last lifted
+// the address (Unix ms), 0 for never: the ban runs unless it started before.
 type SharedBan struct {
 	BanReport
 	Lifted int64 `json:"lifted,omitempty"`
@@ -59,6 +60,7 @@ type banSyncer struct {
 	edge   *Edge
 	every  time.Duration
 	cursor int64
+	live   map[string]bool // the rules cursor was read with
 }
 
 func (d *banSyncer) run(ctx context.Context) {
@@ -105,6 +107,11 @@ func pause(ctx context.Context, d time.Duration, wake <-chan struct{}) bool {
 // sync makes one round trip. live is the rules that set bans. more asks for
 // another at once.
 func (d *banSyncer) sync(ctx context.Context, live map[string]bool) (more bool, err error) {
+	// The table keeps one ban per address and passes over one whose rule is not
+	// live, so a rule that comes back needs every ban read again.
+	if !maps.Equal(d.live, live) {
+		d.live, d.cursor = live, 0
+	}
 	pending := d.edge.bans.Pending(d.edge.now().UnixMilli(), MaxBanReports)
 	in := BanSync{Instance: d.p.cfg.Instance, Cursor: d.cursor}
 	for ip, b := range pending {
@@ -159,10 +166,11 @@ func (d *banSyncer) apply(body []byte, live map[string]bool) (more bool, err err
 	}
 	now := d.edge.now().UnixMilli()
 	for i, b := range a.Bans {
-		switch {
-		case b.Lifted > 0:
+		// The lift first: this edge may still hold the ban it ended.
+		if b.Lifted > 0 {
 			d.edge.bans.Lift(ips[i], b.Lifted)
-		case b.End > now && !d.edge.bans.Import(ips[i], ratelimit.Ban{Rule: b.Rule, Start: b.Start, End: b.End, Host: b.Host, Path: b.Path}, now, live):
+		}
+		if b.Start >= b.Lifted && b.End > now && !d.edge.bans.Import(ips[i], ratelimit.Ban{Rule: b.Rule, Start: b.Start, End: b.End, Host: b.Host, Path: b.Path}, now, live) {
 			d.edge.m.banDropped.Add(1)
 		}
 	}

@@ -57,6 +57,22 @@ func TestBansReachEveryEdgeAndSurviveARestart(t *testing.T) {
 	}
 }
 
+// A client is lifted, then trips the trap again before another edge syncs. That
+// edge gets the new ban with the lift, so it can end the ban it still holds.
+func TestABanAfterALiftCarriesTheLift(t *testing.T) {
+	h, pub, e, _ := listHarness(t)
+	syncBans(t, e, "edge-a", 0, ban("203.0.113.5", h.now().Add(-time.Hour), 30*24*time.Hour))
+	held := syncBans(t, e, "edge-b", 0)
+	status(t, pub.do("POST", "/api/bans/lift", map[string]string{"ip": "203.0.113.5"}), http.StatusNoContent)
+	lifted := h.now()
+	h.advance(time.Minute)
+	syncBans(t, e, "edge-a", 0, ban("203.0.113.5", h.now(), time.Hour))
+	got := syncBans(t, e, "edge-b", held.Cursor)
+	if len(got.Bans) != 1 || got.Bans[0].Start != h.now().UnixMilli() || got.Bans[0].Lifted < lifted.UnixMilli() || got.Bans[0].Lifted > got.Bans[0].Start {
+		t.Fatalf("got %+v, want the new ban with the lift at %d", got.Bans, lifted.UnixMilli())
+	}
+}
+
 // The longest ban a rule can set is shared. A sync that names no edge, or holds
 // more bans than one sends, is refused and stores nothing.
 func TestBanSyncAcceptsOnlyWhatAnEdgeCanSend(t *testing.T) {

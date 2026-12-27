@@ -388,7 +388,7 @@ func TestIPListLoopRetriesSoonAfterAFailure(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() { h.srv.ipLists.run(ctx) })
 	defer func() { cancel(); wg.Wait() }()
-	waitFor(t, func() bool { return a.requests.Load() == 1 })
+	waitFor(t, func() bool { return h.metrics()["edge_ip_list_fetch_failures_total"] == 1 })
 	if h.served() != 200 {
 		t.Fatal("blocked by a list that never loaded")
 	}

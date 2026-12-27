@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/chrisleekr/edge-proxy/internal/ratelimit"
+	"github.com/chrisleekr/edge-proxy/internal/snapshot"
 )
 
 // fakeBans serves POST /v1/bans like admin: it keeps what edges send and
@@ -258,6 +260,62 @@ func TestTripBeforeTheLiftArrivesIsReported(t *testing.T) {
 	}
 	if got := a.syncs()[2].Bans; len(got) != 1 || got[0].Start != again.UnixMilli() {
 		t.Fatalf("the sync after the lift sent %+v, want the ban from %d", got, again.UnixMilli())
+	}
+}
+
+// A client was lifted and then banned again, for less time, while this edge
+// could not reach admin. The new ban replaces the lifted one, so the client is
+// let in when the new one ends.
+func TestABanAfterAMissedLiftReplacesTheLiftedOne(t *testing.T) {
+	a := newFakeBans(t)
+	h := banHarness(t, a)
+	now := time.Now()
+	clock := h.fakeClock(now)
+	h.load(envelope(trapConfig(1)))
+	a.set(0, answer(1, false, shared("trap", now.Add(-time.Hour), 30*24*time.Hour)))
+	if _, err := h.syncBans(); err != nil {
+		t.Fatal(err)
+	}
+	again := shared("trap", now, time.Hour)
+	again.Lifted = now.Add(-time.Minute).UnixMilli()
+	a.set(0, answer(3, false, again))
+	if _, err := h.syncBans(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.served(); got != 403 {
+		t.Fatalf("while the new ban runs: %d", got)
+	}
+	clock.Store(now.Add(2 * time.Hour).UnixMilli())
+	if got := h.served(); got != 200 {
+		t.Fatalf("after the new ban ended: %d", got)
+	}
+}
+
+// An address keeps one ban, so one whose rule is gone is passed over. When a
+// publish brings that rule back, every ban is read again, once.
+func TestBansAreReadAgainWhenTheRulesThatBanChange(t *testing.T) {
+	a := newFakeBans(t)
+	h := banHarness(t, a)
+	h.load(envelope(trapConfig(1)))
+	a.set(0, answer(7, false, shared("trap", time.Now(), time.Hour), shared("old-trap", time.Now(), time.Hour)))
+	for _, c := range []*snapshot.Config{trapConfig(1), trapConfig(2), trapConfig(3), trapConfig(4)} {
+		if c.Version >= 3 {
+			c.ConfigRules[len(c.ConfigRules)-1].ID = "old-trap"
+		}
+		h.load(envelope(c))
+		if _, err := h.syncBans(); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.served(); got != 403 {
+			t.Fatalf("version %d: %d", c.Version, got)
+		}
+	}
+	var cursors []int64
+	for _, s := range a.syncs() {
+		cursors = append(cursors, s.Cursor)
+	}
+	if !slices.Equal(cursors, []int64{0, 7, 0, 7}) {
+		t.Fatalf("cursors sent %v, want a restart at version 3 only", cursors)
 	}
 }
 
