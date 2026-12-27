@@ -38,6 +38,7 @@ interface Answer {
   too_long: number;
   counts: Counts;
   examples: Example[];
+  new_rule: boolean;
   log?: Log;
   estimates?: Partial<Record<string, Figure>>;
 }
@@ -65,7 +66,7 @@ type Asked = { lines: string } | { hours: number } | { from: string; to: string 
 // PastRequests checks the rule on screen on requests that are over: from the
 // logs in Datadog where admin can read them, or on lines a person pastes. rule
 // is undefined while the one on screen has a problem or is being checked.
-export function PastRequests({ config, phase, rule, isNew }: { config: Config | undefined; phase: Phase; rule: Rule | undefined; isNew: boolean }) {
+export function PastRequests({ config, phase, rule }: { config: Config | undefined; phase: Phase; rule: Rule | undefined }) {
   const has = useCan();
   const can = has('config.publish') && has('stats.read');
   const sources = useQuery({ queryKey: ['past-requests'], queryFn: () => api<{ missing: string[] }>('GET', '/api/past-requests'), enabled: can, staleTime: Infinity });
@@ -153,7 +154,7 @@ export function PastRequests({ config, phase, rule, isNew }: { config: Config | 
           </div>
         )}
         <ErrorBox error={error} />
-        {result && isNew && <AsNew />}
+        {result?.new_rule && <AsNew />}
         {result && <Results key={result.id} r={result} phase={phase} moved={!!rule && version !== result.version} older={busy || !rule ? undefined : (from, to) => void check({ from, to })} />}
       </div>
     </Card>

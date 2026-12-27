@@ -56,6 +56,7 @@ interface Answer {
 interface Run {
   capture: Capture;
   conditions: string[];
+  new_rule: boolean;
   // version is what was tested, to tell when what is on screen moved on.
   version: string;
   edges: Answer['edges'];
@@ -168,7 +169,7 @@ function useLiveTest() {
   }, [id]);
 
   const start = async (config: Config, phase: Phase, rule: Rule, version: string, takeOver?: string) => {
-    const s = await api<{ capture: Capture; conditions: string[] }>('POST', '/api/capture', { config, phase, rule: rule.id, ...(takeOver ? { take_over: takeOver } : {}) });
+    const s = await api<{ capture: Capture; conditions: string[]; new_rule: boolean }>('POST', '/api/capture', { config, phase, rule: rule.id, ...(takeOver ? { take_over: takeOver } : {}) });
     if (!here.current) return bye(s.capture.id);
     set({ ...s, version, edges: [], counts: {}, examples: { change: [], match: [], no_match: [], unknown: [] }, seen: {} });
   };
@@ -188,10 +189,9 @@ export function useVersion(config: Config | undefined, rule: Rule | undefined) {
 // new ID would seem to change nothing for what only the old one matches.
 export const AsNew = () => <p className="max-w-prose text-body">The live policy has no rule with this ID, so this was checked as a new rule. If you changed the ID, requests that only the old rule matches are not shown as a change.</p>;
 
-// LiveTest offers the test and shows its results. isNew is set when the live
-// policy has no rule with this ID. rule is undefined while the
+// LiveTest offers the test and shows its results. rule is undefined while the
 // one on screen has a problem or is being checked; config holds it in place.
-export function LiveTest({ config, phase, rule, live, isNew }: { config: Config | undefined; phase: Phase; rule: Rule | undefined; live: boolean; isNew: boolean }) {
+export function LiveTest({ config, phase, rule, live }: { config: Config | undefined; phase: Phase; rule: Rule | undefined; live: boolean }) {
   const has = useCan();
   const can = has('config.publish') && has('stats.read');
   const t = useLiveTest();
@@ -246,7 +246,7 @@ export function LiveTest({ config, phase, rule, live, isNew }: { config: Config 
               {!rule && <span className="text-body">Fix or finish the rule to test it.</span>}
             </div>
             <ErrorBox error={error} />
-            {run && isNew && <AsNew />}
+            {run?.new_rule && <AsNew />}
             {run && <Results run={run} phase={phase} live={live} moved={moved} />}
           </>
         )}

@@ -349,7 +349,17 @@ func (s *Server) startCapture(w http.ResponseWriter, r *http.Request, p *princip
 	if err != nil {
 		return dbProblem(err)
 	}
-	return writeJSON(w, http.StatusCreated, map[string]any{"capture": c, "conditions": conditions})
+	return writeJSON(w, http.StatusCreated, map[string]any{"capture": c, "conditions": conditions, "new_rule": isNewRule(active, in.Phase, in.Rule)})
+}
+
+// isNewRule reports that live has no rule with this ID, so a test compares the
+// rule with nothing. live is nil when nothing is published.
+func isNewRule(live *snapshot.Config, phase expr.Phase, rule string) bool {
+	if live == nil {
+		return true
+	}
+	_, ok := ruleExpression(live, phase, rule)
+	return !ok
 }
 
 // testedDraft compiles the draft policy a test runs, and words the conditions
