@@ -112,7 +112,7 @@ const actionWords: Record<string, string> = {
   allow: 'Forwarded to the upstream',
   rate_limited: 'Blocked by a rate limit rule',
   blocked: 'Blocked by an access rule',
-  banned: 'Refused: the client IP is banned on this edge by an access rule that sets a ban',
+  banned: 'Refused: the client IP is banned by an access rule that sets a ban',
   backstop: 'Blocked by the per-edge backstop',
   method: 'Refused: the method is not in upper case',
   host: 'Refused: the Host has a trailing dot, a non-numeric port or brackets around a non-IPv6 address',
@@ -1082,7 +1082,7 @@ function Steps({ flow, config, r }: { flow: Flow; config: Config; r: RouteDetail
         s.block === 'block' ? (
           <>
             Access rule {blocker} answers this request with 403
-            {s.ban ? ` and bans the client IP on that edge for ${s.ban.replace(/(\D)0s$/, '$1').replace(/(\D)0m$/, '$1')}, on every host` : ''}.
+            {s.ban ? ` and bans the client IP on every edge for ${s.ban.replace(/(\D)0s$/, '$1').replace(/(\D)0m$/, '$1')}, on every host` : ''}.
           </>
         ) : s.block === 'log' ? (
           <>Access rule {blocker} only logs: the request goes on to the next steps.</>

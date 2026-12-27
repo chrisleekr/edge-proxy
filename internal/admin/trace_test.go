@@ -124,7 +124,7 @@ func TestMachineTrafficIsNotTraced(t *testing.T) {
 	h := tracedHarness(t, col.Endpoint)
 	c := h.client()
 	skipped := map[string]string{}
-	for _, req := range [][2]string{{"GET", "/v1/snapshot"}, {"POST", "/v1/edge/report"}, {"POST", "/v1/logs/access"}, {"GET", "/"}} {
+	for _, req := range [][2]string{{"GET", "/v1/snapshot"}, {"POST", "/v1/edge/report"}, {"POST", "/v1/bans"}, {"POST", "/v1/logs/access"}, {"GET", "/"}} {
 		tp, id := newTraceparent(t)
 		c.do(req[0], req[1], nil, "Traceparent", tp).Body.Close()
 		skipped[req[1]] = id

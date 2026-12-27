@@ -48,7 +48,7 @@ mem() { docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' "${project}-
 
 up() {
   compose --profile k6 build
-  compose up -d --wait collector upstream lb edge-1 edge-2 edge-3
+  compose up -d --wait collector upstream lb service edge-1 edge-2 edge-3
 }
 
 outage() {
@@ -129,7 +129,7 @@ drain() {
 }
 
 rolling() {
-  k6 -e DURATION=120s -e LABEL='Rolling restart through the LB' k6 run --quiet /scripts/full/steady-lb.js &
+  k6 -e DURATION=120s -e POSTS=1 -e LABEL='Rolling restart through the LB' k6 run --quiet /scripts/full/steady-lb.js &
   pid=$!
   sleep 15
   for e in edge-1 edge-2 edge-3; do

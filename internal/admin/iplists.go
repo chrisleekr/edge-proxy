@@ -41,23 +41,32 @@ const (
 	maxIPLists = expr.MaxIPLists
 	// banLifts bounds the lifts one edge response carries (the edge sets no
 	// limit; a lift is about 45 bytes), so a bulk lift inside one poll
-	// interval is not cut. Lifts older than banLiftKeep are never sent, as no
-	// ban outlasts it.
+	// interval is not cut. Only edges from before POST /v1/bans need them, and
+	// those hold no ban over a day, so older ones are not sent.
 	banLifts    = 10_000
-	banLiftKeep = 24 * time.Hour
+	banLiftSent = snapshot.MaxDayBan
+	// banLiftKeep is as long as a ban can run: an edge cut off that long may
+	// still report a ban from before the lift, which must come back lifted.
+	banLiftKeep = snapshot.MaxBan
 	// banLiftShown is how long a lifted ban stays on the Banned IPs list:
-	// edges apply a lift on their next poll, about a minute.
+	// edges apply a lift on their next ban sync, about a second, and those from
+	// before POST /v1/bans on their next list poll, about a minute.
 	banLiftShown = 5 * time.Minute
 	// maxBansListed bounds GET /api/bans.
 	maxBansListed = 500
 	// Bounds on the text of a reported ban, in characters. The edge cuts host
 	// and path by bytes, so a cut may add a replacement character.
 	maxBanRule, maxBanHost, maxBanPath = 200, 255, 128
-	// maxBanSpan bounds a reported ban's length, well over the longest ban.
-	maxBanSpan = 7 * 24 * time.Hour
-	// banClockSkew is how far past now plus maxBanSpan a ban may end, for an
-	// edge whose clock runs ahead.
-	banClockSkew = time.Hour
+	// banEndedKeep is how long an ended ban is kept.
+	banEndedKeep = 7 * 24 * time.Hour
+	// maxBanSpan bounds a reported ban's length: the longest a rule can set.
+	maxBanSpan = snapshot.MaxBan
+	// banPage bounds the bans one sync answer carries.
+	banPage = 2000
+	// banClockSkew is how far past now a ban may start, for an edge whose clock
+	// runs ahead. Every edge would enforce such a ban at once, but a lift can't
+	// end it before it starts, so this is short.
+	banClockSkew = 5 * time.Minute
 )
 
 func (s *Server) ipListRoutes() {
@@ -70,6 +79,7 @@ func (s *Server) ipListRoutes() {
 	s.handle("POST /api/ip-lists/{id}/refresh", "ip_lists.manage", s.refreshIPList)
 	s.handle("GET /api/bans", "stats.read", s.listBans)
 	s.handle("POST /api/bans/lift", "ip_lists.manage", s.liftBan)
+	s.handle("POST /v1/bans", permEdge, s.syncBans)
 	s.handle("GET /v1/ip-lists", permEdge, s.serveIPLists)
 	// Edges from before the rename poll this path, so an admin-first rollout keeps their lists and ban lifts.
 	s.handle("GET /v1/denylist", permEdge, s.serveIPLists)
@@ -932,11 +942,19 @@ func (s *Server) liftBan(w http.ResponseWriter, r *http.Request, p *principal) e
 		if _, err := tx.Exec(ctx, "LOCK TABLE ban_lifts IN EXCLUSIVE MODE"); err != nil {
 			return admindb.Event{}, err
 		}
+		// The audit lock comes before bans, so waiting for it never holds a
+		// table every edge's sync writes.
+		if err := admindb.LockAudit(ctx, tx); err != nil {
+			return admindb.Event{}, err
+		}
+		if err := lockBans(ctx, tx); err != nil {
+			return admindb.Event{}, err
+		}
 		now := s.now()
 		if _, err := tx.Exec(ctx, "INSERT INTO ban_lifts (ip, lifted_at, actor) VALUES ($1, $2, $3)", key, now, p.actor); err != nil {
 			return admindb.Event{}, err
 		}
-		_, err := tx.Exec(ctx, "UPDATE bans SET lifted_at = $2 WHERE ip = $1 AND started_at < $2 AND ends_at > $2", key, now)
+		_, err := tx.Exec(ctx, "UPDATE bans SET lifted_at = $2, seq = nextval('bans_seq_seq') WHERE ip = $1 AND started_at < $2 AND ends_at > $2", key, now)
 		return admindb.Event{Action: "ban.lifted", Target: key}, err
 	})
 	if err != nil {
@@ -946,53 +964,151 @@ func (s *Server) liftBan(w http.ResponseWriter, r *http.Request, p *principal) e
 	return nil
 }
 
+// lockBans makes writers of bans take turns, so seq values commit in order: an
+// edge that has read up to one never misses a lower one committed later.
+func lockBans(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, "LOCK TABLE bans IN SHARE ROW EXCLUSIVE MODE")
+	return err
+}
+
 // recordBans upserts an edge's reported bans: a renewal updates the row. A
 // ban is marked lifted by the latest lift of its address after the ban
 // started, whether the lift came before or after this report. A report never
 // replaces a row whose ban started later, so a late report of an earlier ban
-// is ignored; reports with the same start apply in arrival order.
+// is ignored; reports with the same start apply in arrival order. Every write
+// takes a new seq, which is how edges learn of it.
 func (s *Server) recordBans(ctx context.Context, replica string, bans []edge.BanReport) error {
 	if len(bans) == 0 {
 		return nil
 	}
-	var b pgx.Batch
-	for _, x := range bans {
-		b.Queue(`INSERT INTO bans (replica, ip, rule, host, path, started_at, ends_at, lifted_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, (SELECT max(lifted_at) FROM ban_lifts WHERE ip = $2 AND lifted_at > $6))
-			ON CONFLICT (replica, ip) DO UPDATE SET rule = $3, host = $4, path = $5, started_at = $6, ends_at = $7,
-				lifted_at = (SELECT max(lifted_at) FROM ban_lifts WHERE ip = $2 AND lifted_at > $6)
-			WHERE bans.started_at <= EXCLUDED.started_at`,
-			replica, x.IP, x.Rule, x.Host, x.Path, time.UnixMilli(x.Start), time.UnixMilli(x.End))
-	}
-	res := s.edgeDB.SendBatch(ctx, &b)
-	for range bans {
-		if _, err := res.Exec(); err != nil {
-			_ = res.Close()
+	return pgx.BeginFunc(ctx, s.edgeDB, func(tx pgx.Tx) error {
+		if err := lockBans(ctx, tx); err != nil {
 			return err
 		}
-	}
-	return res.Close()
+		var b pgx.Batch
+		for _, x := range bans {
+			b.Queue(`INSERT INTO bans (replica, ip, rule, host, path, started_at, ends_at, lifted_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, (SELECT max(lifted_at) FROM ban_lifts WHERE ip = $2 AND lifted_at > $6))
+				ON CONFLICT (replica, ip) DO UPDATE SET rule = $3, host = $4, path = $5, started_at = $6, ends_at = $7,
+					lifted_at = (SELECT max(lifted_at) FROM ban_lifts WHERE ip = $2 AND lifted_at > $6), seq = EXCLUDED.seq
+				WHERE bans.started_at <= EXCLUDED.started_at`,
+				replica, x.IP, x.Rule, x.Host, x.Path, time.UnixMilli(x.Start), time.UnixMilli(x.End))
+		}
+		return tx.SendBatch(ctx, &b).Close()
+	})
 }
 
-// bansOK reports whether every reported ban is one an edge can send: at most
-// MaxBanReports, each with a ban key address, bounded text without NUL and a
-// span within maxBanSpan, ending no later than now plus maxBanSpan and
-// banClockSkew: a far future time breaks the JSON of GET /api/bans and
-// outlives retention.
-func bansOK(bans []edge.BanReport, now time.Time) bool {
-	latest := now.Add(maxBanSpan + banClockSkew).UnixMilli()
-	if len(bans) > edge.MaxBanReports {
-		return false
+// syncBans serves POST /v1/bans: it stores the bans an edge set and answers
+// with those any edge set, or a person lifted, since the edge's cursor.
+func (s *Server) syncBans(w http.ResponseWriter, r *http.Request, _ *principal) error {
+	ctx := r.Context()
+	var in edge.BanSync
+	if err := decodeOne(json.NewDecoder(http.MaxBytesReader(w, r.Body, maxReport)), &in, "invalid ban sync"); err != nil {
+		return err
 	}
+	if in.Instance == "" || len(in.Instance) > 128 || strings.ContainsRune(in.Instance, 0) {
+		return fail(http.StatusUnprocessableEntity, "instance must be 1 to 128 characters, without NUL")
+	}
+	bans, err := s.shareable(in.Instance, in.Bans)
+	if err != nil {
+		return err
+	}
+	if err := s.recordBans(ctx, in.Instance, bans); err != nil {
+		return err
+	}
+	var last int64
+	if err := s.edgeDB.QueryRow(ctx, "SELECT COALESCE(max(seq), 0) FROM bans").Scan(&last); err != nil {
+		return err
+	}
+	out := edge.BanSyncAnswer{Cursor: last, Bans: []edge.SharedBan{}}
+	// Past the end means a restored database: start over, or the edge would
+	// miss every ban until seq caught up.
+	from := in.Cursor
+	if from > last {
+		from = 0
+	}
+	if from == last {
+		return writeJSON(w, http.StatusOK, out)
+	}
+	rows, err := s.edgeDB.Query(ctx, `SELECT seq, ip, rule, host, path, floor(extract(epoch FROM started_at) * 1000)::bigint,
+		floor(extract(epoch FROM ends_at) * 1000)::bigint, COALESCE(ceil(extract(epoch FROM lifted_at) * 1000), 0)::bigint
+		FROM bans WHERE seq > $1 AND ends_at > $2 ORDER BY seq LIMIT $3`, from, s.now(), banPage)
+	if err != nil {
+		return err
+	}
+	var seq int64
+	var b edge.SharedBan
+	if _, err := pgx.ForEachRow(rows, []any{&seq, &b.IP, &b.Rule, &b.Host, &b.Path, &b.Start, &b.End, &b.Lifted}, func() error {
+		out.Bans = append(out.Bans, b)
+		return nil
+	}); err != nil {
+		return err
+	}
+	// A full page ends at its last row. Otherwise every row up to last was
+	// read or has ended, and a row past last is one written since.
+	out.More = len(out.Bans) == banPage
+	out.Cursor = max(seq, last)
+	if out.More {
+		out.Cursor = seq
+	}
+	return writeJSON(w, http.StatusOK, out)
+}
+
+// shareable returns the reported bans every edge should enforce, and logs one
+// warning for the rest. A ban no edge should share is skipped alone: refusing
+// the request would also drop the good bans and the traffic counts sent with
+// it. The edge that set it still enforces it.
+func (s *Server) shareable(replica string, bans []edge.BanReport) ([]edge.BanReport, error) {
+	if len(bans) > edge.MaxBanReports {
+		return nil, fail(http.StatusUnprocessableEntity, fmt.Sprintf("bans must be at most %d", edge.MaxBanReports))
+	}
+	now, reason := s.now(), ""
+	keep := make([]edge.BanReport, 0, len(bans))
 	for _, b := range bans {
-		ip, err := netip.ParseAddr(b.IP)
-		if err != nil || ratelimit.BanKey(ip) != ip || ip.Is4In6() ||
-			!textFits(b.Rule, maxBanRule) || !textFits(b.Host, maxBanHost) || !textFits(b.Path, maxBanPath) ||
-			b.Start <= 0 || b.End < b.Start || b.End-b.Start > maxBanSpan.Milliseconds() || b.End > latest {
-			return false
+		if why := banFault(b, now); why != "" {
+			reason = why
+			continue
+		}
+		keep = append(keep, b)
+	}
+	if n := len(bans) - len(keep); n > 0 {
+		s.log.Warn("skipped bans an edge reported; only that edge enforces them", "edge", replica, "skipped", n, "reason", reason)
+	}
+	return keep, nil
+}
+
+// banFault says why no other edge should enforce b, or "". The latest start
+// bounds the end too: a far future time breaks the JSON of GET /api/bans and
+// outlives retention.
+func banFault(b edge.BanReport, now time.Time) string {
+	ip, err := netip.ParseAddr(b.IP)
+	switch {
+	case err != nil || ratelimit.BanKey(ip) != ip || ip.Is4In6():
+		return "its address is not one an edge bans by"
+	case !textFits(b.Rule, maxBanRule) || !textFits(b.Host, maxBanHost) || !textFits(b.Path, maxBanPath):
+		return "its text is too long or holds NUL"
+	case b.Start <= 0 || b.End < b.Start || b.End-b.Start > maxBanSpan.Milliseconds():
+		return "it lasts over " + spanText(maxBanSpan) + " or ends before it starts"
+	case b.Start > now.Add(banClockSkew).UnixMilli():
+		return fmt.Sprintf("it starts more than %d minutes from now", int(banClockSkew.Minutes()))
+	}
+	return ""
+}
+
+// spanText writes d, whole minutes, in its largest whole unit: "30 days".
+func spanText(d time.Duration) string {
+	for _, u := range []struct {
+		d    time.Duration
+		name string
+	}{{24 * time.Hour, "day"}, {time.Hour, "hour"}, {time.Minute, "minute"}} {
+		if n := d / u.d; n > 0 && d%u.d == 0 {
+			if n == 1 {
+				return "1 " + u.name
+			}
+			return fmt.Sprintf("%d %ss", n, u.name)
 		}
 	}
-	return true
+	return d.String()
 }
 
 // textFits says whether s has at most n characters and no NUL, which
@@ -1055,7 +1171,7 @@ func (s *Server) serveIPLists(w http.ResponseWriter, r *http.Request, _ *princip
 		if out.Lists, out.Dropped, err = servedLists(ctx, tx); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, "SELECT ip, ceil(extract(epoch FROM lifted_at) * 1000)::bigint FROM ban_lifts WHERE lifted_at > $1 ORDER BY id DESC LIMIT $2", s.now().Add(-banLiftKeep), banLifts)
+		rows, err := tx.Query(ctx, "SELECT ip, ceil(extract(epoch FROM lifted_at) * 1000)::bigint FROM ban_lifts WHERE lifted_at > $1 ORDER BY id DESC LIMIT $2", s.now().Add(-banLiftSent), banLifts)
 		if err != nil {
 			return err
 		}

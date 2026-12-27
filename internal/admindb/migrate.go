@@ -47,7 +47,7 @@ var runtimeGrants = []string{
 	"GRANT SELECT, INSERT, DELETE ON attention_acks TO %[1]s",
 	"GRANT SELECT, INSERT, UPDATE, DELETE ON ip_lists, ip_list_sets, ip_list_status, bans TO %[1]s",
 	"GRANT SELECT, INSERT, DELETE ON ban_lifts TO %[1]s",
-	"GRANT USAGE ON SEQUENCE ip_lists_id_seq, ban_lifts_id_seq TO %[1]s",
+	"GRANT USAGE ON SEQUENCE ip_lists_id_seq, ban_lifts_id_seq, bans_seq_seq TO %[1]s",
 }
 
 // Migrate applies new migrations in order, each in its own transaction,

@@ -567,7 +567,8 @@ func TestReportedBansAreListedWhileTheyRun(t *testing.T) {
 	}
 }
 
-// A report no edge sends is refused whole, before anything of it is stored.
+// A ban no edge should share is skipped, and the rest of the report, its
+// traffic counts included, is kept. More bans than an edge sends refuse it.
 func TestBanReportsAreValidated(t *testing.T) {
 	h, _, e, _ := listHarness(t)
 	now := h.now()
@@ -580,20 +581,21 @@ func TestBanReportsAreValidated(t *testing.T) {
 		name string
 		bans []edge.BanReport
 	}{
-		{"201 bans", many},
 		{"not an address", []edge.BanReport{ban("not-an-ip", now, time.Hour)}},
 		{"an IPv6 address that is not its /64", []edge.BanReport{ban("2001:db8:1:2::1", now, time.Hour)}},
 		{"a 4-in-6 address", []edge.BanReport{ban("::ffff:203.0.113.5", now, time.Hour)}},
 		{"a path over 128 characters", []edge.BanReport{{IP: "203.0.113.5", Rule: "r", Host: "h", Path: strings.Repeat("a", 129), Start: now.UnixMilli(), End: now.UnixMilli() + 1}}},
 		{"NUL in the host", []edge.BanReport{{IP: "203.0.113.5", Rule: "r", Host: "h\x00", Path: "/", Start: now.UnixMilli(), End: now.UnixMilli() + 1}}},
 		{"ending before it starts", []edge.BanReport{ban("203.0.113.5", now, -time.Hour)}},
-		{"lasting over a week", []edge.BanReport{ban("203.0.113.5", now, 8*24*time.Hour)}},
+		{"lasting over 30 days", []edge.BanReport{ban("203.0.113.5", now, 30*24*time.Hour+time.Second)}},
+		{"starting in 5 hours, which no lift could end until then", []edge.BanReport{ban("203.0.113.5", now.Add(5*time.Hour), time.Hour)}},
 		{"starting in year 10000", []edge.BanReport{ban("203.0.113.5", time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), time.Hour)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			status(t, report(e, tc.bans...), http.StatusUnprocessableEntity)
+			status(t, report(e, tc.bans...), http.StatusOK)
 		})
 	}
+	status(t, report(e, many...), http.StatusUnprocessableEntity)
 	var n int
 	if err := h.db.QueryRow(t.Context(), "SELECT count(*) FROM bans").Scan(&n); err != nil || n != edge.MaxBanReports {
 		t.Fatalf("%d bans stored, %v", n, err)
@@ -769,19 +771,35 @@ func TestRetentionDropsOldBansAndLifts(t *testing.T) {
 		}
 		return n
 	}
-	h.advance(25 * time.Hour)
+	for _, tc := range []struct{ days, bans, lifts int }{{1, 1, 1}, {8, 0, 1}, {29, 0, 1}, {31, 0, 0}} {
+		h.advance(now.Add(time.Duration(tc.days)*24*time.Hour + time.Hour).Sub(h.now()))
+		if err := h.s.dropOldStats(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if count("bans") != tc.bans || count("ban_lifts") != tc.lifts {
+			t.Fatalf("after %d days: %d bans, %d lifts, want %d and %d", tc.days, count("bans"), count("ban_lifts"), tc.bans, tc.lifts)
+		}
+	}
+}
+
+// An edge cut off from admin for weeks still holds a 30 day ban a person
+// lifted meanwhile. Its report must come back lifted, or the ban would return
+// to every edge. Edges that read only the lifts sent with the IP lists hold no
+// ban over a day, so those lifts still stop after a day.
+func TestALiftOutlastsTheLongestBan(t *testing.T) {
+	h, pub, e, _ := listHarness(t)
+	set := h.now()
+	status(t, pub.do("POST", "/api/bans/lift", map[string]string{"ip": "203.0.113.5"}), http.StatusNoContent)
+	h.advance(29 * 24 * time.Hour)
 	if err := h.s.dropOldStats(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if count("bans") != 1 || count("ban_lifts") != 0 {
-		t.Fatalf("after a day: %d bans, %d lifts", count("bans"), count("ban_lifts"))
+	got := syncBans(t, e, "edge-a", 0, ban("203.0.113.5", set.Add(-time.Minute), 30*24*time.Hour))
+	if len(got.Bans) != 1 || got.Bans[0].Lifted == 0 {
+		t.Fatalf("answered %+v", got.Bans)
 	}
-	h.advance(7 * 24 * time.Hour)
-	if err := h.s.dropOldStats(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if count("bans") != 0 {
-		t.Fatalf("%d bans after a week", count("bans"))
+	if l := decode[edge.IPListsResponse](t, e.do("GET", "/v1/ip-lists", nil)).Lifts; len(l) != 0 {
+		t.Fatalf("sent %d lifts with the lists", len(l))
 	}
 }
 

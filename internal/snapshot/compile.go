@@ -164,7 +164,7 @@ const (
 	// so an edge upgraded first still loads versions saved under older
 	// schemas. Raising MinSchema needs admin to upgrade stored versions.
 	MinSchema       = 1
-	SupportedSchema = 18
+	SupportedSchema = 19
 	// MaxInflightSchema is the first schema whose edges read
 	// global.max_inflight. A config of any schema may set it; admin then
 	// publishes it only once every live edge reads that schema.
@@ -228,6 +228,9 @@ const (
 	// DecodedSchema is the first schema whose edges know the decoded query and
 	// body fields. An older edge refuses the fields.
 	DecodedSchema = 18
+	// LongBanSchema is the first schema whose edges take a rule's ban over
+	// MaxDayBan. An older edge refuses the whole policy.
+	LongBanSchema = 19
 	// MaxListValues bounds one value list.
 	MaxListValues = 10_000
 	// MaxListUses bounds the value list values compiled across every rule: each
@@ -261,6 +264,10 @@ const (
 	// MaxBrowserFloor bounds a browser major version.
 	MaxBrowserFloor = 999
 	MaxRulePeriod   = 24 * time.Hour
+	// MaxBan is the longest a rule can ban for, and MaxDayBan the longest that
+	// edges before LongBanSchema take.
+	MaxBan    = 30 * 24 * time.Hour
+	MaxDayBan = 24 * time.Hour
 	// MaxExact bounds burst × period in ms for token and leaky buckets,
 	// leaving headroom under 2^53 for the scripts' intermediate sums.
 	MaxExact         = 1 << 51
@@ -460,6 +467,11 @@ func Compile(c *Config, d Deployment) (*Compiled, []expr.Issue, []expr.Issue) {
 	}
 	if slices.ContainsFunc(c.ConfigRules, func(r ConfigRule) bool { return r.Settings.Ban != nil }) {
 		needs = max(needs, BanSchema)
+	}
+	if slices.ContainsFunc(c.ConfigRules, func(r ConfigRule) bool {
+		return r.Settings.Ban != nil && time.Duration(*r.Settings.Ban) > MaxDayBan
+	}) {
+		needs = max(needs, LongBanSchema)
 	}
 	if ReadsField(c, expr.DenylistedField) {
 		needs = max(needs, DenylistSchema)
@@ -1358,7 +1370,7 @@ func (v *validator) settings(p string, s Settings) {
 		if s.Block == nil || *s.Block != "block" {
 			v.err(p+".ban", "needs block set to \"block\" in the same rule")
 		}
-		v.period(p+".ban", *s.Ban, MaxRulePeriod)
+		v.period(p+".ban", *s.Ban, MaxBan)
 	}
 }
 

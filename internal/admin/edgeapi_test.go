@@ -532,6 +532,34 @@ func TestPublishReadingADecodedFieldWaitsForEdgesThatReadIt(t *testing.T) {
 	}
 }
 
+// Bans over 24 hours came with schema 19. A schema 18 edge would refuse the
+// whole policy and keep its old one, so the publish waits for it. A ban of 24
+// hours does not wait.
+func TestPublishWithALongBanWaitsForEdgesThatTakeIt(t *testing.T) {
+	h := newHarness(t)
+	h.user("pub", "admin")
+	pub := h.signedIn("pub")
+	c := testConfig()
+	c.Schema = 18
+	c.ConfigRules = append(c.ConfigRules, trapRule())
+	ban := func(d time.Duration) { c.ConfigRules[len(c.ConfigRules)-1].Settings.Ban = new(snapshot.Duration(d)) }
+	ban(24 * time.Hour)
+	status(t, pub.save(`"0"`, c, adminTest), 200)
+	e := h.client()
+	e.token = h.edgeToken(pub)
+	report := edge.StatsReport{Instance: "schema-18-edge", MaxSchema: 18, Deployment: h.s.cfg.Deployment.Fingerprint()}
+	status(t, e.do("POST", "/v1/edge/report", report), 200)
+	status(t, pub.publishDraft("a day"), 201)
+	ban(24*time.Hour + time.Second)
+	status(t, pub.save(pub.revision(), c, adminTest), 200)
+	if p := decode[problem](t, pub.publishDraft("longer")); p.Status != 409 || !strings.Contains(p.Detail, "edge schema-18-edge reads config schema up to 18") {
+		t.Fatalf("publish: %+v", p)
+	}
+	report.MaxSchema = 19
+	status(t, e.do("POST", "/v1/edge/report", report), 200)
+	status(t, pub.publishDraft("longer"), 201)
+}
+
 // Admin validates against its own copy of the deployment variables. If a
 // live edge runs with different ones, it would reject what admin publishes,
 // keep its old snapshot and never report the new version, so admin refuses.

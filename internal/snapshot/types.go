@@ -197,7 +197,7 @@ type Settings struct {
 	RateLimitHeaders *bool             `json:"ratelimit_headers,omitempty"`
 	// Block is block or log: answer 403 forbidden, or only log it.
 	Block *string `json:"block,omitempty"`
-	// Ban refuses every later request from the client IP on this edge for
+	// Ban refuses every later request from the client IP on every edge for
 	// this long. Only with block "block".
 	Ban *Duration `json:"ban,omitempty"`
 	// Allow lets a matching request through every block, ban, rate-limit

@@ -53,7 +53,7 @@ func TestInternalEndpoints(t *testing.T) {
 			t.Errorf("metrics missing %q", want)
 		}
 	}
-	h.srv.draining.Store(true)
+	h.srv.edge.draining.Store(true)
 	if code, _ := get("/readyz"); code != 503 {
 		t.Fatal("ready while draining")
 	}

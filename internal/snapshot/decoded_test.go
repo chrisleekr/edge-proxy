@@ -174,3 +174,20 @@ func TestCompiledBodyDecodedOnlyWhenARuleReadsIt(t *testing.T) {
 		})
 	}
 }
+
+// Only a ban over 24 hours holds the publish back for older edges: they take a
+// shorter one, and refuse the whole policy for a longer one.
+func TestABanOverADayNeedsSchema19Edges(t *testing.T) {
+	for ban, want := range map[string]int{"24h": BanSchema, "24h0m1s": LongBanSchema, "720h": LongBanSchema} {
+		c := validConfig()
+		c.Schema = BanSchema
+		addTrap(c, new("block"), ban)
+		got, _, errs := Compile(c, testDeployment)
+		if errs != nil {
+			t.Fatal(expr.Issues(errs))
+		}
+		if got.NeedsSchema != want {
+			t.Errorf("a ban of %s needs schema %d, want %d", ban, got.NeedsSchema, want)
+		}
+	}
+}

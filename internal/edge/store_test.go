@@ -32,6 +32,10 @@ func newFakeAdmin(t *testing.T, e *snapshot.Envelope) *fakeAdmin {
 	a := &fakeAdmin{}
 	a.set(t, e)
 	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/ip-lists" || r.URL.Path == "/v1/bans" {
+			_, _ = w.Write([]byte("{}")) // none; not counted in requests
+			return
+		}
 		a.requests.Add(1)
 		if r.URL.Path != "/v1/snapshot" {
 			http.NotFound(w, r)
