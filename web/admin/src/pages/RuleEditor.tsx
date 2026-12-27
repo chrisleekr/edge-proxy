@@ -212,6 +212,15 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
       setExprError(e);
     }
   };
+  // placed is a draft with the rule in it as it is on screen. A renamed
+  // rate-limit rule keeps the rules that replace it pointing at it.
+  const placed = (c: Config, rule: Rule): Config => {
+    const at = existing ? rulesOf(c, p.key).findIndex((r) => r.id === existing.id) : -1;
+    const next = { ...c, [p.key]: withRule(p.key, rulesOf(c, p.key), at < 0 ? Infinity : at, rule).list };
+    if (!existing || existing.id === rule.id) return next;
+    const renamed = (r: Rule) => (r.replaces?.includes(existing.id) ? { ...r, replaces: r.replaces.map((x) => (x === existing.id ? rule.id : x)) } : r);
+    return { ...next, rate_limit_rules: next.rate_limit_rules?.map(renamed) ?? null };
+  };
   // Text is parsed on apply, so a rule typed as text applies without a trip
   // back through the builder.
   const apply = async () => {
@@ -230,15 +239,9 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
     // An untouched box says nothing about the reason a running save took with it.
     if (why || typedWhy !== undefined) d.setNote(ruleID, why.trim());
     if (existing && existing.id !== ruleID) d.rename('rule', existing.id, ruleID);
-    d.setConfig((c) => {
-      const at = existing ? rulesOf(c, p.key).findIndex((r) => r.id === existing.id) : -1;
-      const next = { ...c, [p.key]: withRule(p.key, rulesOf(c, p.key), at < 0 ? Infinity : at, rule).list };
-      // A renamed rate-limit rule keeps the rules that replace it pointing at it.
-      return existing && existing.id !== ruleID ? { ...next, rate_limit_rules: next.rate_limit_rules?.map(renamed) ?? null } : next;
-    });
+    d.setConfig((c) => placed(c, rule));
     navigate(backTo(rule), { force: true });
   };
-  const renamed = (r: Rule) => (r.replaces?.includes(existing?.id ?? '') ? { ...r, replaces: r.replaces.map((x) => (x === existing?.id ? ruleID : x)) } : r);
   // A deleted rule leaves no dangling replaces behind; the server would refuse the save.
   const remove = () => {
     if (existing) d.rename('rule', existing.id, '');
@@ -260,7 +263,7 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   // Screens, links and Delete find a rule by its ID, so a second rule with
   // the same ID could not be opened or removed on its own.
   const taken = ruleID !== existing?.id && phases.find((x) => rulesOf(d.config, x.key).some((r) => r.id === ruleID));
-  const tested = { phase: p.phase, rule: taken ? undefined : clean, config: clean && { ...d.config, [p.key]: withRule(p.key, list, index, clean).list } };
+  const tested = { phase: p.phase, rule: taken ? undefined : clean, config: clean && placed(d.config, clean) };
   const blocked = moved
     ? 'This rule changed in the draft after you opened it. Go back and open it again to edit it as it is now.'
     : !ruleID

@@ -538,8 +538,12 @@ func (s *Server) stopCapture(w http.ResponseWriter, r *http.Request, p *principa
 }
 
 // endOverCapture ends a capture whose page is gone, whose time is up or that a
-// canary replaced. The leader runs it, and the page's own request.
+// canary replaced, and deletes those that ended an hour ago. The leader runs
+// it, and the page's own request.
 func (s *Server) endOverCapture(ctx context.Context) error {
+	if _, err := s.db.Exec(ctx, "DELETE FROM live_captures WHERE ended_at < now() - interval '1 hour'"); err != nil {
+		return err
+	}
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var over bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM live_captures WHERE ended_at IS NULL AND NOT ("+captureOn+"))").Scan(&over); err != nil || !over {
@@ -581,9 +585,6 @@ func (s *Server) endCapture(ctx context.Context, tx pgx.Tx, reason, actor, by st
 		return err
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM live_capture_edges"); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, "DELETE FROM live_captures WHERE ended_at < now() - interval '1 hour'"); err != nil {
 		return err
 	}
 	return admindb.Audit(ctx, tx, s.cfg.Audit, s.now, admindb.Event{Actor: actor, Action: "capture.stop", Target: "rule " + rule,

@@ -1816,6 +1816,11 @@ test('a host rule that replaces a shared rate limit marks it, and renaming or de
   await phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login', exact: true }).click();
   await editRule();
   await page.getByLabel('Rule ID').fill('shared-login-2');
+  // A check of the rule as it is on screen carries the same rewrite.
+  const past = page.getByRole('region', { name: 'Past requests', exact: true });
+  await past.getByLabel(/^Access log lines/).fill('{"time":"2026-12-26T22:05:00Z","msg":"access","http.request.method":"GET","server.address":"www.example.com","url.path":"/shared-login","url.query":"","http.response.status_code":200,"edge.action":"allow","edge.upstream_answered":true,"client.address":"203.0.113.7","edge.config_version":1}');
+  await past.getByRole('button', { name: 'Check these lines', exact: true }).click();
+  await expect(past.getByText('1 line was checked.')).toBeVisible();
   await applyRule();
   await hostLink().click();
   await expect(phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login-2', exact: true })).toBeVisible();

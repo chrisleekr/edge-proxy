@@ -291,6 +291,29 @@ func TestCaptureEndsByItself(t *testing.T) {
 			t.Fatalf("page told %+v", a.Ended)
 		}
 	})
+	t.Run("who tested what is forgotten after an hour, also when nobody tests again", func(t *testing.T) {
+		h, pub, _ := banHarness(t)
+		id := startsCapture(t, pub).Capture.ID
+		h.ages(captureLease)
+		for _, step := range []struct {
+			later time.Duration
+			kept  int
+		}{{0, 1}, {50 * time.Minute, 1}, {11 * time.Minute, 0}} {
+			if _, err := h.db.Exec(t.Context(), "UPDATE live_captures SET ended_at = ended_at - $1::interval", step.later); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.s.endOverCapture(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var kept int
+			if err := h.db.QueryRow(t.Context(), "SELECT count(*) FROM live_captures WHERE id = $1", id).Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			if kept != step.kept {
+				t.Fatalf("%s later: %d rows, want %d", step.later, kept, step.kept)
+			}
+		}
+	})
 	t.Run("the open page keeps it going", func(t *testing.T) {
 		h, pub, e := banHarness(t)
 		id := startsCapture(t, pub).Capture.ID
