@@ -28,6 +28,8 @@ func (s *Server) pastRequestRoutes() {
 // of it is stored.
 type pastAnswer struct {
 	Conditions []string `json:"conditions"`
+	// NewRule is set when the live policy has no rule with this ID.
+	NewRule bool `json:"new_rule"`
 	// Checked are the lines the rule was checked on. Early counts requests
 	// refused before any rule ran, NoQuery those of the checked lines that had a
 	// query and don't hold it, and Unusable what is no access line.
@@ -102,13 +104,18 @@ func (s *Server) checkPastRequests(w http.ResponseWriter, r *http.Request, p *pr
 	if err != nil {
 		return err
 	}
+	live, err := s.activeConfig(ctx, s.db)
+	if err != nil {
+		return err
+	}
 	var loadErr error
 	check, problem := edge.NewLineCheck(draft, in.Phase, in.Rule, s.pastVersions(ctx, &loadErr))
 	if problem != "" {
 		return fail(http.StatusUnprocessableEntity, problem)
 	}
 	if search != nil {
-		if err := s.searchPast(ctx, p, search, check, draft.Config); err != nil {
+		search.check, search.draft, search.live = check, draft.Config, live
+		if err := s.searchPast(ctx, p, search); err != nil {
 			return err
 		}
 	}
@@ -119,6 +126,7 @@ func (s *Server) checkPastRequests(w http.ResponseWriter, r *http.Request, p *pr
 		return loadErr
 	}
 	a := pastResult(check.Result(), conditions)
+	a.NewRule = isNewRule(live, in.Phase, in.Rule)
 	if search != nil {
 		a.Log = &search.log
 		if l := search.log; l.Rate > 0 && !l.Partial && (l.Check == logComplete || l.Check == logTooFew) {
@@ -144,23 +152,18 @@ func (s *Server) pastRange(hours int, from, to *time.Time) (l pastLog, err error
 }
 
 // searchPast runs one search and records who read visitors' requests.
-func (s *Server) searchPast(ctx context.Context, p *principal, search *pastSearch, check *edge.LineCheck, draft *snapshot.Config) error {
+func (s *Server) searchPast(ctx context.Context, p *principal, search *pastSearch) error {
 	if !s.pastBusy.CompareAndSwap(false, true) {
 		return fail(http.StatusConflict, "another search is running; try again in a few seconds")
 	}
 	defer s.pastBusy.Store(false)
-	live, err := s.activeConfig(ctx, s.db)
-	if err != nil {
-		return err
-	}
-	search.check, search.draft, search.live = check, draft, live
 	ctx, cancel := context.WithTimeout(ctx, s.pastTimeout)
 	defer cancel()
 	readErr := s.readPast(ctx, search)
 	// Also when the person has left: the lines were read for them.
 	actx, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
 	defer cancelAudit()
-	err = pgx.BeginFunc(actx, s.db, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(actx, s.db, func(tx pgx.Tx) error {
 		return admindb.Audit(actx, tx, s.cfg.Audit, s.now, admindb.Event{Actor: p.actor, Action: "past_requests.search", Target: "rule " + search.rule,
 			Details: map[string]any{"phase": search.phase, "from": search.log.From, "to": search.log.To, "lines": search.log.Lines}})
 	})

@@ -32,6 +32,7 @@ func attackDraft() *snapshot.Config {
 type captureStarted struct {
 	Capture    captureRow `json:"capture"`
 	Conditions []string   `json:"conditions"`
+	NewRule    bool       `json:"new_rule"`
 }
 
 type captureAnswer struct {
@@ -83,6 +84,32 @@ func reports(t *testing.T, e *client, id string, r edge.CaptureReport) *http.Res
 
 func example(class string, n int) edge.CaptureExample {
 	return edge.CaptureExample{At: int64(n), Class: class, Line: json.RawMessage(fmt.Sprintf(`{"n":%d}`, n))}
+}
+
+// A rule is compared with the live one of the same ID, so both answers say when
+// there is none.
+func TestATestSaysWhenNoLiveRuleHasTheID(t *testing.T) {
+	_, pub, _ := banHarness(t)
+	for rule, want := range map[string]bool{"trap": false, "attack": true} {
+		in := map[string]any{"config": attackDraft(), "phase": "config", "rule": rule}
+		resp := pub.do("POST", "/api/capture", in)
+		if resp.StatusCode != 201 {
+			t.Fatalf("start: %d %s", resp.StatusCode, body(resp))
+		}
+		st := decode[captureStarted](t, resp)
+		if st.NewRule != want {
+			t.Errorf("live test of %s: new_rule %v", rule, st.NewRule)
+		}
+		pub.do("POST", "/api/capture/"+st.Capture.ID+"/stop", map[string]any{"reason": "stopped"}).Body.Close()
+		in["lines"] = "not a line"
+		resp = pub.do("POST", "/api/past-requests", in)
+		if resp.StatusCode != 200 {
+			t.Fatalf("check: %d %s", resp.StatusCode, body(resp))
+		}
+		if a := decode[pastAnswer](t, resp); a.NewRule != want {
+			t.Errorf("past requests of %s: new_rule %v", rule, a.NewRule)
+		}
+	}
 }
 
 // A person tests a rule nobody has published: edges hear of it in the next ban

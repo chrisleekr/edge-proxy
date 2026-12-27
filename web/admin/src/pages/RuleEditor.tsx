@@ -263,7 +263,7 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   // Screens, links and Delete find a rule by its ID, so a second rule with
   // the same ID could not be opened or removed on its own.
   const taken = ruleID !== existing?.id && phases.find((x) => rulesOf(d.config, x.key).some((r) => r.id === ruleID));
-  const tested = { phase: p.phase, rule: taken ? undefined : clean, config: clean && placed(d.config, clean), isNew: !!said.data && !said.data.live_version };
+  const tested = { phase: p.phase, rule: taken ? undefined : clean, config: clean && placed(d.config, clean) };
   const blocked = moved
     ? 'This rule changed in the draft after you opened it. Go back and open it again to edit it as it is now.'
     : !ruleID
