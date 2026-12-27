@@ -949,6 +949,14 @@ func (s *Server) listObserved(w http.ResponseWriter, r *http.Request, _ *princip
 		return err
 	}
 	out.Suggestions = suggestPatterns(out.Routes, pats)
+	if rule := r.URL.Query().Get("rule"); rule != "" {
+		// An access rule's requests that matched, or a rate limit's that went over.
+		matched := func(rs routeStats) int64 {
+			return cmp.Or(rs.ConfigRules[rule], rs.RateLimitRules[rule]+rs.LoggedRules[rule])
+		}
+		out.Routes = slices.DeleteFunc(out.Routes, func(rs routeStats) bool { return matched(rs) == 0 })
+		slices.SortStableFunc(out.Routes, func(a, b routeStats) int { return cmp.Compare(matched(b), matched(a)) })
+	}
 	if limit > 0 && len(out.Routes) > limit {
 		out.More, out.Routes = len(out.Routes)-limit, out.Routes[:limit]
 	}

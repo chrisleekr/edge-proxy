@@ -1,11 +1,12 @@
 import { useContext, useEffect, useState } from 'react';
 import { api, type Checked, type Config, type Issue } from '../api';
-import { useDraft } from '../draft';
+import { useDraft, useMoved } from '../draft';
 import { phases, ruleLink, rulesOf } from '../phases';
-import { Link, loc, navigate, useLeaveGuard } from '../router';
+import { leaveOK, Link, loc, navigate, useLeaveGuard } from '../router';
 import { Errors, Labeled } from '../RuleForms';
 import { valueExample } from '../values';
 import { Button, CanWrite, ConfirmButton, Editable, Hint, Input, NotFound, Page, Pending, ReadOnlyNote } from '../ui';
+import { Explained } from './RulePage';
 import { type ValueListDef, listUsers, q, useSchema, withList } from './Sections';
 
 // useListCheck asks the server to validate the draft with this value list in it
@@ -59,8 +60,10 @@ export function ValueListEditor({ list }: { list: string }) {
   const canWrite = useContext(CanWrite);
   const schema = useSchema();
   const all = (d.config.global.lists ?? {}) as Record<string, ValueListDef>;
-  const existing = list && Object.hasOwn(all, list) ? all[list] : undefined;
+  const find = (c: Config) => (list && Object.hasOwn(c.global.lists ?? {}, list) ? (c.global.lists as Record<string, ValueListDef>)[list] : undefined);
+  const existing = find(d.config);
   const old = list || undefined;
+  const moved = useMoved(find);
   const [name, setName] = useState(list);
   const [field, setField] = useState(existing?.field ?? new URLSearchParams(loc().search).get('field') ?? '');
   const [values, setValues] = useState<string[]>(existing?.values ?? []);
@@ -96,7 +99,8 @@ export function ValueListEditor({ list }: { list: string }) {
     return p && rulesOf(d.config, p.key)[Number(m[2])]?.id;
   };
   const lines = errors.filter((i) => /\.values\[\d+\]$/.test(i.path));
-  useLeaveGuard(changed ? 'This value list has changes not applied to the draft. Leave and lose them?' : undefined);
+  const unapplied = changed ? 'This value list has changes not applied to the draft. Leave and lose them?' : undefined;
+  useLeaveGuard(unapplied);
   const back: [string, string] = ['/value-lists', 'Back to value lists'];
   if (list && !existing)
     return (
@@ -110,30 +114,36 @@ export function ValueListEditor({ list }: { list: string }) {
   const renamed = !!old && name !== old;
   const holds = schema.data.fields.find((f) => f.name === field);
   const taken = name !== old && Object.hasOwn(all, name);
-  const blocked = !name
-    ? 'Give the value list a name to apply it.'
-    : taken
-      ? `A value list called ${name} already exists.`
-      : !field
-        ? 'Choose what the value list holds.'
-        : !check
-          ? 'Checking the value list…'
-          : d.check?.failed
-            ? `Could not check the draft: ${d.check.failed}. Apply is off until it can be checked.`
-            : !d.check?.checked
-              ? 'Checking the draft…'
-          : check.failed
-            ? `Could not check the value list: ${check.failed}. Apply is off until it can be checked.`
-            : blocking.length > 0
-              ? 'Fix the problems below to apply.'
-              : breaks.length > 0
-                ? 'Fix the rules this change breaks to apply.'
-                : undefined;
+  const blocked = moved
+    ? 'This value list changed in the draft after you opened it. Go back and open it again to edit it as it is now.'
+    : !name
+      ? 'Give the value list a name to apply it.'
+      : taken
+        ? `A value list called ${name} already exists.`
+        : !field
+          ? 'Choose what the value list holds.'
+          : !check
+            ? 'Checking the value list…'
+            : d.check?.failed
+              ? `Could not check the draft: ${d.check.failed}. Apply is off until it can be checked.`
+              : !d.check?.checked
+                ? 'Checking the draft…'
+                : check.failed
+                  ? `Could not check the value list: ${check.failed}. Apply is off until it can be checked.`
+                  : blocking.length > 0
+                    ? 'Fix the problems below to apply.'
+                    : breaks.length > 0
+                      ? 'Fix the rules this change breaks to apply.'
+                      : undefined;
   const apply = () => {
+    // The page's other form, which explains the entries, saves on its own.
+    if (!leaveOK(unapplied)) return;
+    if (old && old !== name) d.rename('list', old, name);
     d.setConfig((c) => withList(c, old, name, def));
     navigate('/value-lists', { force: true });
   };
   const remove = () => {
+    if (old) d.rename('list', old, '');
     d.setConfig((c) => ({ ...c, global: { ...c.global, lists: Object.fromEntries(Object.entries(c.global.lists ?? {}).filter(([n]) => n !== old)) } }));
     navigate('/value-lists', { force: true });
   };
@@ -246,6 +256,7 @@ export function ValueListEditor({ list }: { list: string }) {
           </p>
         )}
       </Editable>
+      {existing && <Explained list={list} />}
     </Page>
   );
 }

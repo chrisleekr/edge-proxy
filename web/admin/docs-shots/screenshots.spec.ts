@@ -106,7 +106,7 @@ test('docs screenshots', async ({ page }) => {
 
   await page.goto('/rules?range=1h');
   await page.getByRole('link', { name: 'login-per-ip', exact: true }).click();
-  await shot(page, 'rule-editor', 'Edit login-per-ip');
+  await shot(page, 'rule-editor', 'Slows down password guessing');
 
   await page.goto('/notifications');
   await shot(page, 'notifications', 'Notifications');

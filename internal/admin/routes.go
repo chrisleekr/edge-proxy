@@ -9,6 +9,7 @@ import (
 func (s *Server) routes() {
 	s.identityRoutes()
 	s.configRoutes()
+	s.textRoutes()
 	s.edgeRoutes()
 	s.canaryRoutes()
 	s.guardRoutes()

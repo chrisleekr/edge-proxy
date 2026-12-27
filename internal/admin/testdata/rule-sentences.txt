@@ -1,0 +1,72 @@
+trap-sqli-query: Refuses a request when it meets the conditions below. It also bans the client address for 24 hours.
+  - all of these are true
+    - none of these is true
+      - its path is “/search”
+      - its path starts with “/search/”
+    - the text after ? in its address fits one of the 5 patterns in the list “sqli-query”
+trap-sqli-body: Refuses a request when its path starts with “/api/”, and the result of reading its body is “ok”, and the text of its body fits one of the 5 patterns in the list “sqli-body”. It also bans the client address for 24 hours.
+account-needs-sign-in: Refuses a request without a valid sign-in token when its path starts with “/account/”.
+api-sign-in-optional: Checks the sign-in token of a request, if it sends one, when its path starts with “/api/”. One that fails the check is refused.
+partner-api: Refuses a request without a valid sign-in token when its path starts with “/partner/”.
+admin-office-only: Refuses a request when its path starts with “/admin/”, and the client is not on the IP list “office”.
+block-countries: Refuses a request when the client's country is one of “KP”, “IR”.
+sign-in-body-limit: Refuses a request with a body over 16 KiB when its path is “/login”.
+role-sign-in-countries: Refuses a request when it meets the conditions below.
+  - all of these are true
+    - its path is “/login”
+    - the client's country is none of “AU”, “NZ” (or it is unknown)
+    - any of these is true
+      - it has a JSON body field “role” that is one of “admin”, “staff”
+      - it has a form field “role” that is one of “admin”, “staff”
+      - the result of reading its body is one of 4 values
+monitors-always-allowed: Lets a request skip every block, ban, rate limit and token requirement when the client is on the IP list “monitors”, and its path is “/health”. A token it sends is still checked if another rule checks tokens.
+block-tools: Refuses a request when it names a scripting tool or scanner, such as curl.
+per-ip: Counts every request. Each client address may send up to 300 of these every minute. Over that, they are refused.
+block-bad-agents: Refuses a request when the browser or tool it says it is (User-Agent) contains one of the 3 values in the list “bad-agents”.
+no-tools-on-pages: Only records a request when it meets the conditions below. It refuses nothing.
+  - all of these are true
+    - any of these is true
+      - it names no browser or tool
+      - it names a scripting tool or scanner, such as curl
+    - its path does not start with “/api/”
+uploads: Changes how the edge handles a request when its method is “POST”, and its path starts with “/api/upload”. What it changes is listed under What happens then.
+reports: Gives the app 1 minute 30 seconds to start answering a request when its path starts with “/api/reports/”.
+sign-in-ip: Counts a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters. Each client address may send up to 10 of these every hour. Over that, they are refused.
+sign-in-unreadable: Refuses a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters, and the result of reading its body is one of 4 values.
+sign-in-account-network: Counts a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters. Each combination of value of the JSON body field “username” and network (AS number) may send up to 10 of these every hour. Over that, they are refused. A matching request that lacks part of the combination is counted by client address.
+sign-in-account: Counts a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters. Each value of the JSON body field “username” may send up to 10 of these every hour. Over that, they are refused. A matching request with no value of the JSON body field “username” is refused.
+sign-in-account-ip: Counts a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters. Each combination of value of the JSON body field “username” and client address may send up to 10 of these every hour. Over that, they are refused. A matching request that lacks part of the combination is refused.
+failed-sign-ins: Counts the app's answers to a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters. Each combination of value of the JSON body field “username” and network (AS number) may get up to 10 answers with status 401 every hour. Over that, later requests are refused. A matching request that lacks part of the combination is counted by client address.
+accounts-per-network: Counts a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters. Each network (AS number) may use up to 20 different values of the JSON body field “username” every hour. Over that, these requests are refused. A matching request with no value of the JSON body field “username” is not counted. Any other with no network (AS number) is counted by client address.
+networks-per-account: Counts a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters. Each value of the JSON body field “username” may use up to 3 different networks (AS numbers) every hour. Over that, these requests are refused. A matching request with no network (AS number) is not counted. Any other with no value of the JSON body field “username” is refused.
+reset-per-mailbox: Counts a request when its method is “POST”, and its path is one of “/password-reset”, “/password-reset/”, in capital or small letters. Each value of the JSON body field “email” may send up to 5 of these every 24 hours. Over that, they are refused. A matching request with no value of the JSON body field “email” is refused.
+form-sign-in-account-network: Counts a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters. Each combination of value of the form field “username” and network (AS number) may send up to 10 of these every hour. Over that, they are refused. A matching request that lacks part of the combination is counted by client address.
+nested-account-network: Counts a request when its method is “POST”, and its path is one of “/login”, “/login/”, in capital or small letters. Each combination of value of the JSON body field “user.email” and network (AS number) may send up to 10 of these every hour. Over that, they are refused. A matching request that lacks part of the combination is counted by client address.
+api-cors: Uses the policy “web-app” for access from other websites (CORS) on a request when its host name is “api.example.com”.
+catalog-cors: Uses the policy “public-read” for access from other websites (CORS) on a request when its host name is “api.example.com”, and its path starts with “/catalog/”.
+webhooks-no-cors: Turns off access from other websites (CORS) for a request when its host name is “api.example.com”, and its path starts with “/webhooks/”.
+pages-locale: Works out the language of a request when its path does not start with “/api/”.
+pages-friendly-429: Uses its own answer pages for a request when its path does not start with “/api/”.
+api-ratelimit-headers: Tells the client how much of its rate limit is left on a request when its path starts with “/api/”.
+brand-errors: Uses its own answer pages for every request.
+api-needs-sign-in: Refuses a request without a valid sign-in token when its path starts with “/api/”.
+tenant-to-upstream: Sets the header “X-Tenant-Id” to the sign-in token value “tenant” on a request to the app when its path starts with “/api/”.
+legacy-real-ip: Changes the headers of a request to the app when its host name is “legacy.example.com”. Each change is listed under What happens then.
+tag-mobile: Adds “mobile” to the header “X-Client-Kind” on a request to the app when it has a header “x-app-version”.
+payments-minimal-headers: Passes on only the headers listed under What happens then from a request to the app when its path starts with “/api/payments”.
+locale-everywhere: Works out the language of every request.
+request-context: Changes the headers of every request to the app. Each change is listed under What happens then.
+login-per-ip: Counts a request when its method is “POST”, and its path is “/login”. Each client address may send up to 5 of these every minute. Over that, they are refused for 15 minutes.
+api-login-per-ip: On api.example.com: Counts a request when its method is “POST”, and its path is “/login”. Each client address may send up to 20 of these every minute. Over that, they are refused for 15 minutes.
+api-per-user: Counts a request when its path starts with “/api/”. Each sign-in token value “sub” may send up to 600 of these every minute on average, and at most 100 at once. Over that, they are refused. A matching request with no sign-in token value “sub” is counted by client address.
+tenant-daily: Counts a request when its path starts with “/api/”. Each sign-in token value “tenant” may send up to 100,000 of these every 24 hours. Over that, they are refused. A matching request with no sign-in token value “tenant” is refused.
+partner-per-key: Counts a request when its path starts with “/partner/”. Each combination of value of the header “x-api-key” and client address may send up to 100 of these every minute. Over that, they are refused. A matching request that lacks part of the combination is refused.
+per-session: Counts a request when its path starts with “/api/”. Each combination of value of the cookie “session” and client address may send up to 300 of these every minute. Over that, they are refused. A matching request that lacks part of the combination is not counted.
+search-total: Counts a request when its path starts with “/search”. All clients together may send up to 50 of these every second on average, and at most 100 at once. Over that, they are refused.
+payments-per-ip: Counts a request when its method is “POST”, and its path starts with “/api/payments”. Each client address may send up to 10 of these every 10 minutes. Over that, they are refused.
+sale-checkout: Counts a request when its path is “/checkout”. Each client address may send up to 20 of these every minute. Over that, they are refused.
+coupon-guessing: Counts a request when its path is “/api/coupons/check”. Each client address may use up to 20 different values of the query parameter “code” every hour. Over that, these requests are only recorded. It refuses nothing. A matching request with no value of the query parameter “code” is not counted.
+api-per-ip: Counts a request when its path starts with “/api/”. Each client address may send up to 120 of these every minute. Over that, they are only recorded. It refuses nothing.
+api-json-429: Uses its own answer pages for a request when its path starts with “/api/”.
+orders-need-token: Refuses a request without a valid sign-in token when its path starts with “/orders/”.
+orders-tenant: Sets the header “X-Tenant-Id” to the sign-in token value “tenant” on a request to the app when its path starts with “/orders/”.

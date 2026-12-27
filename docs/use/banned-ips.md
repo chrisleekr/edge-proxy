@@ -31,7 +31,7 @@ An [always-allow](policy.md#always-allow) rule skips bans for the requests it ma
 Open an address, or type one under **Check or ban an address**, to see:
 
 - **Now:** whether it is refused, until when, and what may let some of its requests through.
-- **Why:** the reason a person gave, or the rule that banned it and the request that last tripped it: host, path, `User-Agent`, country and network number. The client chose the host, path and `User-Agent`, so they can be false. How often rules banned the address counts from the upgrade that added this page, and starts again after a week without a ban.
+- **Why:** the reason a person gave, or the rule that banned it and the request that last tripped it: host, path, `User-Agent`, country and network number. The page says in words what the rule does in the live version now, which can differ from when it set the ban. The client chose the host, path and `User-Agent`, so they can be false. How often rules banned the address counts from the upgrade that added this page, and starts again after a week without a ban.
 - **What else is known:** the IP lists that hold it and the rules that use them, whether it is a [verified crawler](../tour/monitor.md#verified-crawler-ranges), and what in the policy lets it through.
 - **Reported by each edge:** the last ban each edge reported.
 - **What people did:** who set, changed or lifted a ban on it, from the audit log.

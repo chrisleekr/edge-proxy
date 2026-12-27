@@ -532,6 +532,28 @@ func TestLimitKeepsTheBusiestRoutes(t *testing.T) {
 	}
 }
 
+// rule keeps the routes a rule matched on, most matches first, however busy
+// the others are.
+func TestRoutesARuleMatchedOn(t *testing.T) {
+	h, pub := published(t)
+	hit := func(path string) string {
+		return access("GET", "api.example.com", path, "edge.matched_rules", accessRules("admin-route"))
+	}
+	status(t, h.shipper().post(access("GET", "api.example.com", "/home"), access("GET", "api.example.com", "/home"), access("GET", "api.example.com", "/home"),
+		hit("/admin/a"), hit("/admin/b"), hit("/admin/b"), access("GET", "api.example.com", "/admin/a"), access("GET", "api.example.com", "/admin/a")), http.StatusAccepted)
+	h.routes(pub)
+	l := decode[routeList](t, pub.do("GET", "/api/observed-routes?rule=admin-route", nil))
+	if len(l.Routes) != 2 || l.Routes[0].Template != "/admin/b" || l.Routes[1].Template != "/admin/a" {
+		t.Fatalf("routes %+v", l.Routes)
+	}
+	// A log only rate limit is named on the requests that went over it.
+	status(t, h.shipper().post(access("POST", "api.example.com", "/login", "edge.logged_rules", []string{"login"})), http.StatusAccepted)
+	h.routes(pub)
+	if l := decode[routeList](t, pub.do("GET", "/api/observed-routes?rule=login", nil)); len(l.Routes) != 1 || l.Routes[0].Template != "/login" {
+		t.Fatalf("routes %+v", l.Routes)
+	}
+}
+
 // Many sibling routes get a suggested pattern; creating it merges their
 // history into one route, and later traffic is grouped under it.
 func TestPatternsGroupSiblingRoutes(t *testing.T) {

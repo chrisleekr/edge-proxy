@@ -70,6 +70,16 @@ Two shortcuts reach the same list:
 
 A value list's own page also has **Delete value list**. It leaves the draft, and a rule that still uses it shows a problem until you change the rule.
 
+### Explain the entries
+
+A list of 22 patterns says little to someone who did not write it. Under **What the entries mean** on the list's page, **Explain the entries** puts them under headings, such as `SQL injection`, each with a line on what they are.
+
+1. **Add group** starts a group with every entry not explained yet. Delete the lines that don't belong.
+2. Give it a **Heading**, up to 60 characters, and optionally **What these are**, up to 200.
+3. Add the next group for the rest, then **Save explanations**.
+
+The page of every rule that uses the list then says what it covers and how many entries are not explained yet. The groups save at once, without a publish, and no edge gets them. They work on the entries in the saved draft: a new entry shows as not explained yet, and a removed one leaves its group. An entry can be in one group, and a list has at most 50. They follow a list renamed on its page.
+
 ### Rename and change the kind
 
 Renaming a value list changes `$name` in every rule that uses it, in any phase, in the same draft edit, and the page names those rules first. A name another value list has is refused.

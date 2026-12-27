@@ -177,6 +177,25 @@ Host is chosen by the client, and the edge forwards that same Host to the one up
 
 [Raise the login limit for one host](cases/rate-limits.md#raise-the-login-limit-for-one-host) is a ready example.
 
+## Explain a rule
+
+A rule's page says what the rule does, but not why somebody added it. With `config.write`, **Why it is here** on the page takes two texts:
+
+- **In a few words**, up to 120 characters, becomes the page's title, such as `Stops attack attempts in web addresses`.
+- **Why it is here**, up to 500 characters, is for the next person who wonders whether the rule can go.
+
+They are kept beside the policy, not in it:
+
+- They save at once, without a publish. Each save is in the [audit log](../tour/admin.md#audit-log) with the text before and after. No edge gets them.
+- Everyone who can read the policy can read them.
+- The rule must be in the saved draft or live first.
+- If somebody else saves while you are typing, your text stays and you choose which one to keep.
+- They follow a rule renamed on its page. A deleted rule's texts stay with its ID, so they are back if a revert brings the rule back. A new rule given that ID shows them too, and editing them there, or renaming another rule to that ID, replaces them. The audit log keeps what was replaced.
+
+**Why this change**, under **Condition and settings**, is a different text: the reason for one edit, kept in the change log.
+
+A rule that uses a value list is easier to read when the list's entries are [explained](value-lists.md#explain-the-entries) too.
+
 ## Expressions
 
 Expressions are built in the UI with a rule builder, or typed as text:

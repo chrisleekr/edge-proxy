@@ -402,6 +402,11 @@ func TestDocScreenshots(t *testing.T) {
 		}
 	}
 	at(0)
+	// Written past the API, whose audit row would push others off the audit log's picture.
+	if _, err := h.owner.Exec(t.Context(), `INSERT INTO policy_texts (kind, name, body, updated_by, updated_at, revision) VALUES ('rule', 'login-per-ip',
+		'{"headline":"Slows down password guessing","why":"A person rarely needs more than a few tries. A guessing script makes hundreds."}', 'user:admin', $1, 1)`, shotTime.Add(-2*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.owner.Exec(t.Context(), `INSERT INTO settings (key, value, updated_at) VALUES ('traffic_map', '{"edge":{"lat":50.11,"long":8.68,"name":"Frankfurt"}}', now())`); err != nil {
 		t.Fatal(err)
 	}

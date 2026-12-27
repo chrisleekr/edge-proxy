@@ -30,10 +30,15 @@ const confirm = (action: string) => page.getByRole('dialog').getByRole('button',
 // liveMap is the war room map's Live request: its last 5 full minutes, without a country.
 const liveMap = (u: URL) => u.pathname === '/api/traffic' && !u.searchParams.has('country') && Date.parse(u.searchParams.get('to') ?? '') - Date.parse(u.searchParams.get('from') ?? '') === 300_000;
 
-async function saveDraft(revision: number) {
+// The button reads "Saving…" until the answer is in, so a hidden "Save draft"
+// does not mean saved: leaving the page then can cancel the save.
+async function saveDraft(revision?: number) {
   await page.getByRole('button', { name: 'Save draft' }).click();
-  await expect(page.getByRole('status').filter({ hasText: `Saved revision ${revision}` })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: revision ? `Saved revision ${revision}` : /Saved revision \d+/ })).toBeVisible();
 }
+
+// editRule opens the settings of the rule on screen.
+const editRule = () => page.getByRole('button', { name: 'Edit rule' }).click();
 
 async function publish(message: string, version: number, canary?: string) {
   await nav('Publish');
@@ -114,6 +119,23 @@ test('a wrong password is refused and the right one signs in', async () => {
 
 test('a fresh install publishes its starter draft without editing anything', async () => {
   await expect(page.getByText('The starter draft is not saved yet.')).toBeVisible();
+  // A save that fails says why, and so does one somebody else beat, though there is no edit to keep.
+  let answer = { status: 503, title: 'Postgres is restarting' };
+  await page.route('**/api/draft', async (r) => {
+    if (r.request().method() === 'PUT') return r.fulfill({ status: answer.status, contentType: 'application/problem+json', body: JSON.stringify({ title: answer.title }) });
+    const response = await r.fetch();
+    return r.fulfill({ response, json: { ...((await response.json()) as object), ...(answer.status === 412 && { revision: 1 }) } });
+  });
+  const painted = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  for (answer of [answer, { status: 412, title: 'The draft is at revision 1' }]) {
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    const failed = page.getByRole('alert').filter({ hasText: answer.title });
+    await expect(failed).toBeVisible();
+    await painted();
+    await expect(failed).toBeVisible();
+  }
+  await page.unroute('**/api/draft');
+  await page.reload();
   await saveDraft(1);
   await publish('Starter policy', 1);
   await nav('Versions');
@@ -154,14 +176,10 @@ test('a rule built with And and Or survives a trip through text', async () => {
   await expect(page.locator('.ruleGroup .ruleGroup .rule')).toHaveCount(2);
   await expect(preview).toHaveText(text!);
 
-  // The diagram follows the builder and the form; a new rate limit rule only logs.
-  const diagram = page.getByRole('figure', { name: 'What this rule does' });
-  await expect(diagram).toContainText('All of these');
-  await expect(diagram).toContainText('Any of these');
-  await expect(diagram).toContainText('/login');
-  await expect(diagram).toContainText('Logged as over the limit');
+  // Admin words the rule from what the builder and the form hold; a new rate limit rule only logs.
+  await expect(page.getByText('Counts a request when its path is “/login”, and its method is one of “POST”, “PUT”.')).toContainText('It refuses nothing.');
+  await expect(page.getByRole('figure', { name: 'What happens then' })).toContainText('Logged as over the limit');
   await page.getByLabel('Why this change').fill('stop password guessing');
-  await expect(diagram).toContainText('stop password guessing');
 
   await page.getByRole('button', { name: 'Apply to draft' }).click();
   await expect(page.getByRole('link', { name: 'login', exact: true })).toBeVisible();
@@ -178,7 +196,7 @@ test('a new rule published to all traffic goes live', async () => {
   await page.getByRole('link', { name: 'login', exact: true }).click();
   await expect(page.getByText('Publish message: Add login limit')).toBeVisible();
   await expect(page.getByText('Why: stop password guessing')).toBeVisible();
-  await expect(page.getByRole('figure', { name: 'What this rule does' })).toContainText('stop password guessing');
+  await expect(page.getByRole('region', { name: 'Why it is here' })).toContainText('Last change: stop password guessing');
 });
 
 test('invalid JSON stays on screen and blocks saving until discarded', async () => {
@@ -247,14 +265,14 @@ test('going back two entries from one rule editor shows the other rule', async (
   await nav('Rules');
   await page.getByRole('link', { name: 'login', exact: true }).click();
   await expect(page.getByLabel('Rule ID')).toHaveValue('login');
-  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Back to rules' }).click();
   const limits = page.getByRole('list', { name: 'Rate limit rules' }).locator('..');
   await limits.getByRole('button', { name: 'Add rate limit rule' }).click();
   await expect(page.getByLabel('Rule ID')).toHaveValue('');
   await page.evaluate(() => history.go(-2));
-  await expect(page.getByRole('heading', { name: 'Edit login' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'login', exact: true })).toBeVisible();
   await expect(page.getByLabel('Rule ID')).toHaveValue('login');
-  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Back to rules' }).click();
 });
 
 test('a new rule cannot take an ID another phase already uses', async () => {
@@ -313,6 +331,7 @@ test('a rate limit counts by a body field and by different body values, and the 
   await expect(row).toContainText('by username body field + IP');
 
   await page.getByRole('link', { name: 'sign-in-account', exact: true }).click();
+  await editRule();
   await page.getByLabel('Count by, part 1').selectOption('ip');
   await page.getByRole('button', { name: 'Remove', exact: true }).last().click();
   await page.getByRole('combobox', { name: /^Algorithm/ }).selectOption('distinct');
@@ -1204,7 +1223,7 @@ test('Cmd or Ctrl+K finds a rule, a version, a route, a user and an IP, and Ente
   // Rules come before routes, so the rule is the first match for its ID.
   await find('login', /login/);
   await expect(page).toHaveURL(/\/rules\/rate_limit\/login$/);
-  await expect(page.getByRole('heading', { name: 'Edit login' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'login', exact: true })).toBeVisible();
   await find('version 2', /Version 2\b/);
   await expect(page.getByRole('heading', { name: 'Version 2', exact: true })).toBeVisible();
   await find('api.example.com/login', /POST api\.example\.com\/login/);
@@ -1221,9 +1240,9 @@ test('Cmd or Ctrl+K finds a rule, a version, a route, a user and an IP, and Ente
 
 test('a rule page shows its live counts over the range and its change log', async () => {
   await page.goto('/rules/rate_limit/login');
-  const live = page.getByRole('region', { name: 'Traffic', exact: true });
-  await expect(live).toContainText('3,500 matched');
-  await expect(live).toContainText('1,120 logged instead of limited');
+  const lately = page.getByRole('region', { name: 'Last 24 hours', exact: true });
+  await expect(lately).toContainText('1,120 recorded and let through, of 3,500 requests it checked');
+  await expect(lately.getByRole('link', { name: 'POST /login' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Change log' })).toBeVisible();
 });
 
@@ -1795,6 +1814,7 @@ test('a host rule that replaces a shared rate limit marks it, and renaming or de
 
   // Renaming the shared rule rewrites the reference, and the check accepts the draft.
   await phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login', exact: true }).click();
+  await editRule();
   await page.getByLabel('Rule ID').fill('shared-login-2');
   await applyRule();
   await hostLink().click();
@@ -1803,10 +1823,12 @@ test('a host rule that replaces a shared rate limit marks it, and renaming or de
 
   // Deleting it strips the reference instead of leaving one the save would refuse.
   await phaseList('Rate limit rules for every host').getByRole('link', { name: 'shared-login-2', exact: true }).click();
+  await editRule();
   await page.getByRole('button', { name: 'Delete rule' }).click();
   await confirm('Delete rule');
   await hostLink().click();
   await page.getByRole('link', { name: 'api-login', exact: true }).click();
+  await editRule();
   await expect(page.getByLabel('Replaced rule 1', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Cancel' }).click();
 });
@@ -1852,7 +1874,7 @@ test('at 1280 pixels wide no page scrolls sideways or has a serious accessibilit
     ['/', 'Dashboard'],
     ['/rules', 'Rules'],
     ['/rules?host=api.example.com', 'api.example.com'],
-    ['/rules/rate_limit/login', 'Edit login'],
+    ['/rules/rate_limit/login', 'login'],
     ['/templates', 'Templates'],
     ['/templates/rate_limited', 'rate_limited'],
     ['/cors', 'CORS policies'],
@@ -2343,6 +2365,63 @@ test('the Banned IPs list and the page of an address never scroll sideways, howe
   await other.context().close();
 });
 
+test('the page of a banned address says in words what its rule does now, and never as what it did then', async ({ browser }) => {
+  const settings = { block: 'block', ban: '24h' };
+  const is = (field: string, operator: string, value: unknown) => ({ field, operator, value });
+  const simple = { id: 'trap-paths', expression: is('http.request.uri.path', 'in', ['/wp-login.php', '/.env']), settings };
+  const long = {
+    id: 'trap-long',
+    expression: { combinator: 'and', rules: [{ combinator: 'or', rules: [is('http.request.uri.path', 'eq', '/a'), is('http.request.uri.path', 'starts_with', '/b/')] }, is('http.request.method', 'eq', 'POST'), is('http.user_agent', 'contains', 'curl')] },
+    settings,
+  };
+  await withSavedDraft({}, [simple], async () => {
+    const other = await (await browser.newContext({ storageState: await page.context().storageState() })).newPage();
+    const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+    let rule = 'trap-paths';
+    await other.route('**/api/bans/203.0.113.88', (r) => {
+      const trap = {
+        edge: 'edge-a', rule, host: 'www.example.com', path: '/.env', country: 'NL', asn: 64500, user_agent: 'curl', tripped_at: at(-1), ends_at: at(5), lifted_at: null, in_force: true, run_at: at(-1), first_at: at(-1), times: 1,
+      };
+      return r.fulfill({ json: { ip: '203.0.113.88', ban: { ip: '203.0.113.88', state: 'in_force', last_at: at(-1), ends_at: at(5), trap, manual: null }, exempt: [], own: false, lists: [], crawlers: [], edges: [], max_length: '720h0m0s' } });
+    });
+    // The live version has both rules; admin words them itself.
+    await other.route(/\/api\/versions\/\d+$/, async (r) => {
+      const res = await r.fetch();
+      const v = (await res.json()) as { config: object };
+      await r.fulfill({ response: res, json: { ...v, config: { ...v.config, config_rules: [simple, long] } } });
+    });
+    let live = true;
+    await other.clock.install();
+    await other.route('**/api/rules/describe', async (r) => {
+      const res = await r.fetch();
+      await r.fulfill({ response: res, json: { ...((await res.json()) as object), live, live_version: 77 } });
+    });
+    const why = other.locator('dd').first();
+    await other.goto('/banned-ips/203.0.113.88');
+    await expect(why).toContainText('Refuses a request when its path is one of “/wp-login.php”, “/.env”. It also bans the client address for 24 hours.');
+    await expect(why).toContainText('What it does now, in the live version. It may have been different when it set this ban.');
+    await expect(why).not.toContainText('http.request');
+    // Somebody can publish without changing the rule: the link is to the version the words are about.
+    await expect(why.getByRole('link', { name: 'live version' })).toHaveAttribute('href', '/versions/77');
+    await expect(why.getByRole('link', { name: 'trap-paths' })).toHaveAttribute('href', '/rules/config/trap-paths');
+
+    // A condition too long for a sentence is listed under it. The draft no
+    // longer has this rule, so there is no page of it to open.
+    rule = 'trap-long';
+    await other.reload();
+    await expect(why).toContainText('Refuses a request when it meets the conditions below.');
+    await expect(why.getByRole('listitem').filter({ hasText: /^its path starts with “\/b\/”$/ })).toBeVisible();
+    await expect(why.getByRole('link', { name: 'trap-long' })).toHaveCount(0);
+
+    // Somebody published while the page was open: the old rule is not shown as the live one.
+    live = false;
+    await other.clock.runFor(31_000);
+    await expect(why).toContainText('The live version has changed. Reload the page to see what the rule does now.');
+    await expect(why).not.toContainText('Refuses a request');
+    await other.context().close();
+  });
+});
+
 test('a person who may only read stats sees a ban without its controls, history or condition', async ({ browser }) => {
   const other = await (await browser.newContext({ viewport: { width: 375, height: 812 } })).newPage();
   // No built-in role is this narrow.
@@ -2368,7 +2447,7 @@ test('a person who may only read stats sees a ban without its controls, history 
   await expect(other.getByRole('heading', { name: 'Ban this address' })).toHaveCount(0);
   await expect(other.getByRole('heading', { name: 'What people did' })).toHaveCount(0);
   await other.waitForLoadState('networkidle');
-  expect(asked.filter((p) => p === '/api/audit' || p.startsWith('/api/versions'))).toEqual([]);
+  expect(asked.filter((p) => p === '/api/audit' || p.startsWith('/api/versions') || p === '/api/rules/describe')).toEqual([]);
   await other.context().close();
 });
 
@@ -2522,6 +2601,7 @@ test('renaming a value list rewrites the rules that use it', async () => {
   await expect(used).toContainText('rename-limit');
   for (const id of ['rename-agents', 'rename-limit']) {
     await page.getByRole('link', { name: id }).click();
+    await editRule();
     await expect(page.getByTestId('preview-text')).toContainText('$new-agents');
     await page.getByRole('button', { name: 'Cancel' }).click();
     await nav('Value lists');
@@ -2565,7 +2645,8 @@ test('Delete value list removes the list from the draft', async () => {
 // Saves a draft holding these value lists and access rules through the admin
 // API, as a save from another session would, runs the flow on it, and puts the
 // saved draft back.
-async function withSavedDraft(lists: Record<string, { field: string; values: string[] }>, rules: object[], run: () => Promise<void>) {
+// more overrides other parts of the policy.
+async function withSavedDraft(lists: Record<string, { field: string; values: string[] }>, rules: object[], run: () => Promise<void>, more: object = {}) {
   const put = (config: unknown) =>
     page.evaluate(async (c) => {
       const cur = (await (await fetch('/api/draft')).json()) as { revision: number; tests: unknown };
@@ -2574,7 +2655,7 @@ async function withSavedDraft(lists: Record<string, { field: string; values: str
     }, config);
   await page.goto('/value-lists');
   const before = await page.evaluate(async () => ((await (await fetch('/api/draft')).json()) as { config: { global: object; config_rules: object[] | null } }).config);
-  await put({ ...before, global: { ...before.global, lists }, config_rules: [...(before.config_rules ?? []), ...rules] });
+  await put({ ...before, global: { ...before.global, lists }, config_rules: [...(before.config_rules ?? []), ...rules], ...more });
   try {
     await page.goto('/value-lists');
     await run();
@@ -2672,11 +2753,171 @@ test('a viewer reads a value list and a rule with no word about Apply, even when
     await expect(other.getByRole('button', { name: 'Apply to draft' })).toHaveCount(0);
     const ruleChecked = other.waitForResponse((r) => r.url().endsWith('/api/draft/check'));
     await other.goto('/rules/config/reader-rule');
+    await other.getByText('Condition and settings', { exact: true }).click();
     await expect(other.getByText('Your role can read the policy but not change it.')).toBeVisible();
     await ruleChecked;
     await other.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     await expect(other.getByText(/Could not check|Checking the/)).toHaveCount(0);
     await other.context().close();
+  });
+});
+
+test('a rule page says what the rule does, why it is here and what its list covers', async ({ browser }) => {
+  const kinds = { sql: 9, script: 6, file: 5, odd: 2 };
+  const values = Object.entries(kinds).flatMap(([k, n]) => Array.from({ length: n }, (_, i) => `*${k}-${i}*`));
+  const rule = { id: 'block-attack-query', expression: { combinator: 'and', rules: [{ field: 'http.request.uri.query.decoded', operator: 'wildcard', value: { list: 'attack-query' } }] }, settings: { block: 'block' } };
+  await withSavedDraft({ 'attack-query': { field: 'http.request.uri.query.decoded', values } }, [rule], async () => {
+    await page.goto('/rules/config/block-attack-query');
+    // The draft's kill switch for blocks is on, left by a test above, and the words say what that does.
+    await expect(page.getByText('Once published: Would refuse a request when the text after ? in its address fits one of the 22 patterns in the list “attack-query”. The kill switch for blocks is on, so it is only recorded.')).toBeVisible();
+    await expect(page.getByText('Not live yet', { exact: true })).toBeVisible();
+    await expect(page.getByText('* stands for any text.')).toBeVisible();
+    await expect(page.getByLabel('Rule ID')).toBeHidden();
+
+    // What a person writes becomes the page's title, without touching the draft.
+    const why = page.getByRole('region', { name: 'Why it is here' });
+    await expect(why).toContainText('Nobody has written this yet.');
+    await why.getByRole('button', { name: 'Add' }).click();
+    await why.getByLabel('In a few words').fill('Stops attack attempts in web addresses');
+    await why.getByLabel('Why it is here').fill('Scanners try these on every site.');
+    await why.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('heading', { name: 'Stops attack attempts in web addresses' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save draft' })).toBeHidden();
+
+    // A group starts with every entry not explained yet; the lines deleted go to the next.
+    await page.getByRole('link', { name: 'Explain it' }).click();
+    await page.getByRole('button', { name: 'Explain the entries' }).click();
+    for (const [i, [k, heading]] of [['sql', 'SQL injection'], ['script', 'Script injection'], ['file', 'Reading server files']].entries()) {
+      await page.getByRole('button', { name: 'Add group' }).click();
+      const group = page.getByRole('group', { name: `Group ${i + 1}` });
+      await group.getByLabel('Heading').fill(heading!);
+      await group.getByLabel('Entries, one per line').fill(values.filter((v) => v.includes(k!)).join('\n'));
+    }
+    await expect(page.getByText('Not explained yet: 2 of 22.')).toBeVisible();
+    await page.getByRole('button', { name: 'Save explanations' }).click();
+    // Apply is for the list, so it asks before it drops explanations still being written.
+    await page.getByRole('button', { name: 'Edit explanations' }).click();
+    await page.getByRole('group', { name: 'Group 1' }).getByLabel('Heading').fill('Half written');
+    page.once('dialog', (dialog) => void dialog.dismiss());
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await expect(page.getByRole('group', { name: 'Group 1' }).getByLabel('Heading')).toHaveValue('Half written');
+    await page.getByRole('button', { name: 'Save explanations' }).locator('..').getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('link', { name: 'block-attack-query', exact: true }).click();
+    await expect(page.getByText('The list covers: SQL injection (9), Script injection (6), Reading server files (5), not explained yet (2).')).toBeVisible();
+
+    // Somebody else saves while this person is typing: neither text is lost.
+    await why.getByRole('button', { name: 'Edit' }).click();
+    await why.getByLabel('Why it is here').fill('Mine.');
+    await page.evaluate(() => fetch('/api/rules/block-attack-query/texts', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ headline: 'Theirs', why: 'Theirs.', revision: 1 }) }));
+    await why.getByRole('button', { name: 'Save' }).click();
+    await expect(why).toContainText('saved another version');
+    await expect(why.getByLabel('Why it is here')).toHaveValue('Mine.');
+    // A later failure shows too, beside the other person's version.
+    await page.route('**/api/rules/block-attack-query/texts', (r) => r.abort(), { times: 1 });
+    await why.getByRole('button', { name: 'Save' }).click();
+    await expect(why.getByRole('alert')).toBeVisible();
+    await expect(why).toContainText('saved another version');
+    // Taking theirs while mine is being saved would show one text and keep the other.
+    let end!: () => void;
+    const ended = new Promise<void>((r) => (end = r));
+    await page.route('**/api/rules/block-attack-query/texts', async (r) => (await ended, await r.fallback()), { times: 1 });
+    await why.getByRole('button', { name: 'Save' }).click();
+    await expect(why.getByRole('button', { name: 'use theirs' })).toBeDisabled();
+    end();
+    await expect(why.getByText('Mine.')).toBeVisible();
+
+    // Words for a rule with a problem would be wrong, so the last ones stay, marked.
+    await editRule();
+    await page.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill('721');
+    await expect(page.getByText('Before your last edit:')).toBeVisible();
+    await page.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill('720');
+    await expect(page.getByText('Before your last edit:')).toBeHidden();
+    await expect(page.getByText('And this client IP is refused on every edge for 30 days.')).toBeVisible();
+
+    // The text follows the rule to its new name.
+    await page.getByLabel('Rule ID').fill('block-attacks');
+    // Apply is for the rule, so it asks before it drops a reason still being written.
+    await why.getByRole('button', { name: 'Edit' }).click();
+    await why.getByLabel('Why it is here').fill('Half written');
+    page.once('dialog', (dialog) => void dialog.dismiss());
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await expect(why.getByLabel('Why it is here')).toHaveValue('Half written');
+    await why.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await page.getByRole('link', { name: 'block-attacks', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Stops attack attempts in web addresses' })).toBeVisible();
+    await saveDraft();
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Stops attack attempts in web addresses' })).toBeVisible();
+
+    const other = await (await browser.newContext()).newPage();
+    await other.goto('/');
+    await other.getByLabel('Username').fill(viewer);
+    await other.getByLabel('Password').fill(password);
+    await other.getByRole('button', { name: 'Sign in' }).click();
+    await expect(other.getByRole('navigation', { name: 'Main' })).toBeVisible();
+    await other.goto('/rules/config/block-attacks');
+    await expect(other.getByRole('region', { name: 'Why it is here' })).toContainText('Mine.');
+    await expect(other.getByRole('button', { name: /^(Add|Edit|Edit rule)$/ })).toHaveCount(0);
+    await expect(other.getByRole('link', { name: 'Explain the rest' })).toHaveCount(0);
+    await other.context().close();
+  });
+});
+
+test('a rule keeps its page with a name every object has, and with an expiry that is not a time', async () => {
+  await withSavedDraft({}, [{ ...slowRule, id: 'constructor' }], async () => {
+    await page.goto('/rules/config/constructor');
+    await expect(page.getByText('Only records a request when its path is “/slow-save”.')).toBeVisible();
+    await expect(page.getByText('Nobody has written this yet.')).toBeVisible();
+    await editRule();
+    await page.getByRole('button', { name: 'Edit as JSON' }).click();
+    const json = page.getByLabel('Rule settings', { exact: true });
+    const wrong = JSON.stringify({ settings: { block: 'log' }, expires_at: 'tomorrow' });
+    await json.fill(wrong);
+    await expect(page.getByText('Before your last edit:')).toBeVisible();
+    await expect(json).toHaveText(wrong);
+    await page.goto('/rules');
+  });
+});
+
+test('an explanation cannot be changed while it is being saved', async () => {
+  await withSavedDraft({ 'slow-list': { field: 'http.user_agent', values: ['curl'] } }, [{ ...slowRule, id: 'slow-explained' }], async () => {
+    for (const [path, open, field, button] of [
+      ['/rules/config/slow-explained', 'Add', 'In a few words', 'Save'],
+      ['/value-lists/slow-list', 'Explain the entries', 'Heading', 'Save explanations'],
+    ] as const) {
+      let end!: () => void;
+      const ended = new Promise<void>((r) => (end = r));
+      await page.route('**/texts', async (r) => {
+        if (r.request().method() === 'PUT') await ended;
+        await r.fallback();
+      });
+      await page.goto(path);
+      await page.getByRole('button', { name: open, exact: true }).click();
+      if (field === 'Heading') await page.getByRole('button', { name: 'Add group' }).click();
+      await page.getByLabel(field).fill('First');
+      await page.getByRole('button', { name: button, exact: true }).click();
+      await expect(page.getByLabel(field)).toBeDisabled();
+      end();
+      await expect(page.getByLabel(field)).toBeHidden();
+      await page.unroute('**/texts');
+    }
+  });
+});
+
+test('the routes a rule matched on are for the hours its counts are for', async () => {
+  const minute = new Date(Math.floor(Date.now() / 60_000) * 60_000 - 40 * 60_000).toISOString();
+  const row = { minute, version: 1, requests: 9, edge_5xx: 0, upstream_5xx: 0, auth_failures: 0, rate_limit_rules: null, top_limited: null, rules: [{ phase: 'config', id: 'slow-save', matched: 4, blocked: 0, logged: 4, lifted: 0 }], status_codes: {}, upstream_errors: {}, client_signals: null };
+  await withSavedDraft({}, [slowRule], async () => {
+    await page.route('**/api/stats?*', (r) => r.fulfill({ json: [row] }));
+    const asked = page.waitForRequest((r) => r.url().includes('/api/observed-routes?rule=slow-save&'));
+    await page.goto('/rules/config/slow-save?range=1h');
+    const q = new URL((await asked).url()).searchParams;
+    await page.unroute('**/api/stats?*');
+    const [from, to] = [Date.parse(q.get('from')!), Date.parse(q.get('to')!)];
+    expect(from).toBeLessThanOrEqual(Date.parse(minute));
+    expect(to).toBeGreaterThan(Date.now() - 60_000);
+    expect([from % 3_600_000, to % 3_600_000]).toEqual([0, 0]);
   });
 });
 
@@ -2795,30 +3036,30 @@ test('a reason given on a host rule left as it was never stops the draft from sa
   await limits.getByRole('button', { name: 'Add rate limit rule' }).click();
   await page.getByLabel('Rule ID').fill('reasons-host');
   await page.getByRole('button', { name: 'Apply to draft' }).click();
-  const save = page.getByRole('button', { name: 'Save draft' });
-  await save.click();
-  await expect(save).toBeHidden();
+  await saveDraft();
 
   // Only a reason: the rule itself is as saved.
   await limits.getByRole('link', { name: 'reasons-host', exact: true }).click();
+  await editRule();
   await page.getByLabel('Why this change').fill('nothing really changed');
   await page.getByRole('button', { name: 'Apply to draft' }).click();
   // A real change elsewhere is saved with it.
   await limits.getByRole('button', { name: 'Add rate limit rule' }).click();
   await page.getByLabel('Rule ID').fill('reasons-host-2');
   await page.getByRole('button', { name: 'Apply to draft' }).click();
-  await save.click();
-  await expect(save).toBeHidden();
+  await saveDraft();
   await expect(limits.getByRole('link', { name: 'reasons-host-2', exact: true })).toBeVisible();
 });
 
 test('an applied reason shows when the rule is reopened, and goes when its change is undone or its rule is deleted', async () => {
   await page.goto('/rules?host=reasons.example.com');
-  const open = (id = 'reasons-host') => page.getByRole('link', { name: id, exact: true }).click();
+  const open = async (id = 'reasons-host') => {
+    await page.getByRole('link', { name: id, exact: true }).click();
+    await editRule();
+  };
   const apply = () => page.getByRole('button', { name: 'Apply to draft' }).click();
   const limit = page.getByLabel('Limit', { exact: true });
   const why = page.getByLabel('Why this change');
-  const diagram = page.getByRole('figure', { name: 'What this rule does' });
   const save = page.getByRole('button', { name: 'Save draft' });
   await open();
   const saved = await limit.inputValue();
@@ -2829,7 +3070,6 @@ test('an applied reason shows when the rule is reopened, and goes when its chang
 
   await open();
   await expect(why).toHaveValue('raise it for the sale');
-  await expect(diagram).toContainText('raise it for the sale');
   await limit.fill(saved);
   await apply();
   await expect(save).toBeHidden();
@@ -2852,14 +3092,13 @@ test('an applied reason shows when the rule is reopened, and goes when its chang
   await open('reasons-host-2');
   await page.getByRole('button', { name: 'Delete rule' }).click();
   await confirm('Delete rule');
-  await save.click();
-  await expect(save).toBeHidden();
+  await saveDraft();
   const kept = await page.evaluate(async () => ((await (await fetch('/api/draft')).json()) as { notes: { rule: string; text: string }[] }).notes);
   expect(kept.filter((n) => n.rule.startsWith('reasons-host'))).toEqual([]);
 });
 
 test('a half-typed or wrong value in the rule JSON leaves the editor and its diagram up', async () => {
-  const diagram = page.getByRole('figure', { name: 'What this rule does' });
+  const diagram = page.getByRole('figure', { name: 'What happens then' });
   const json = page.getByLabel('Rule settings', { exact: true });
   for (const [phase, values] of [
     ['config', [{ settings: { body_limit: 1.5 } }, { settings: { auth: { mode: 'required', accepted: 'main' } } }, { settings: {}, expires_at: 'tomorrow' }, { settings: { responses: { blocked: { toString: null } } } }]],
@@ -2880,7 +3119,7 @@ test('the diagram has replaced rules stand down only once the rule cannot skip t
   await page.getByRole('button', { name: 'Edit as JSON' }).click();
   const rule = { hosts: ['a.example.com'], replaces: ['login'], algorithm: 'distinct', distinct_of: 'query:q', limit: 5, period: '1m', key: ['ip', 'header:x-tenant'], on_missing_key: 'skip', action: 'block', fail_mode: 'open' };
   const json = page.getByLabel('Rule settings', { exact: true });
-  const diagram = page.getByRole('figure', { name: 'What this rule does' });
+  const diagram = page.getByRole('figure', { name: 'What happens then' });
   await json.fill(JSON.stringify(rule));
   await expect(diagram).toContainText(/The value is missing.*A part is missing.*Other rules stand down/s);
   // Every request has a path and a client IP, so there is nothing to skip.
@@ -2898,23 +3137,556 @@ test('the change log and the current reason hold up after an aborted canary and 
   });
   await page.route(history, (route) => route.fulfill({ json: [entry(1, 'rolled_back', 'the first try'), entry(2, 'active', 'the live reason'), entry(999, 'rolled_back', 'the aborted reason')] }));
   await page.goto('/rules/rate_limit/reasons-host');
-  const diagram = page.getByRole('figure', { name: 'What this rule does' });
-  await expect(diagram).toContainText('the live reason');
-  await expect(diagram).not.toContainText('the aborted reason');
+  const why = page.getByRole('region', { name: 'Why it is here' });
+  await expect(why).toContainText('the live reason');
+  await expect(why).not.toContainText('the aborted reason');
   await expect(page.getByRole('listitem').filter({ hasText: 'Version 999' })).toContainText('changed, then rolled back');
   await expect(page.getByRole('listitem').filter({ hasText: 'Version 2' })).toContainText('added');
 
+  await editRule();
   await page.getByLabel('Limit', { exact: true }).fill('66');
   await page.getByLabel('Why this change').fill('waiting in the draft');
   await page.getByRole('button', { name: 'Apply to draft' }).click();
-  await page.getByRole('button', { name: 'Save draft' }).click();
-  await expect(page.getByRole('button', { name: 'Save draft' })).toBeHidden();
+  await saveDraft();
   await page.unroute(history);
   await page.route(history, (route) => route.fulfill({ status: 500, contentType: 'application/problem+json', body: '{"title":"History is unavailable"}' }));
   await page.goto('/rules/rate_limit/reasons-host');
   await expect(page.getByText('In the draft, not published yet: waiting in the draft')).toBeVisible();
   await expect(page.getByText('History is unavailable')).toBeVisible();
   await page.unroute(history);
+});
+
+// holdSave stops the next save of the draft until end is called: before it
+// reaches the server, or, with its answer in hand, after.
+async function holdSave(on: Page, reaches: 'reaches the server' | 'waits before it') {
+  let end!: (fail?: 'fail') => void;
+  const ended = new Promise<'fail' | undefined>((r) => (end = r));
+  const sent: { renamed: object[]; notes: object[] }[] = [];
+  let held = false;
+  await on.route('**/api/draft', async (r) => {
+    if (r.request().method() !== 'PUT') return r.fallback();
+    sent.push(r.request().postDataJSON() as { renamed: object[]; notes: object[] });
+    if (sent.length > 1) return r.fallback();
+    const response = reaches === 'reaches the server' ? await r.fetch() : undefined;
+    held = true;
+    if ((await ended) === 'fail') return r.fulfill({ status: 503, contentType: 'application/problem+json', body: '{"title":"Postgres is restarting"}' });
+    return response ? r.fulfill({ response }) : r.fallback();
+  });
+  await on.getByRole('button', { name: 'Save draft' }).click();
+  await expect(on.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+  await expect.poll(() => held).toBe(true);
+  return { end, sent };
+}
+
+type SavedDraft = { revision: number; config: { kill_switch: Record<string, boolean | undefined>; config_rules: { id: string }[] }; notes: { rule: string; text: string }[] };
+const savedDraft = () => page.evaluate(async () => (await (await fetch('/api/draft')).json()) as SavedDraft);
+const slowRule = { id: 'slow-save', expression: { field: 'http.request.uri.path', operator: 'eq', value: '/slow-save' }, settings: { block: 'log' } };
+const allOn = { kill_switch: { rate_limit: false, auth: false } };
+
+test('a save goes on when the page changes, and what is changed or changed back meanwhile stays and saves next', async () => {
+  const blocking = page.getByLabel('Disable blocking by access rules');
+  const auth = page.getByLabel('Disable JWT checks');
+  const bar = page.locator('div.sticky', { has: page.getByRole('button', { name: /^(Save draft|Saving…)$/ }) });
+  const notShown = page.getByText('Your unsaved changes are not shown here or published.');
+  await withSavedDraft({}, [slowRule], async () => {
+    // Only the save: every page shows it run, no second one starts, and the page it ends on says so.
+    await nav('Settings');
+    await page.getByText('Disable blocking by access rules').click();
+    let save = await holdSave(page, 'reaches the server');
+    await nav('Templates');
+    await expect(page.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Discard' })).toBeDisabled();
+    await page.keyboard.press('ControlOrMeta+s');
+    await nav('Publish');
+    await expect(notShown).toBeVisible();
+    save.end();
+    await expect(page.getByRole('status').filter({ hasText: /Saved revision \d+/ })).toBeVisible();
+    await expect(notShown).toBeHidden();
+    expect(save.sent).toHaveLength(1);
+    await nav('Settings');
+    await expect(blocking).toBeChecked();
+    await expect(page.getByText(/Saved revision/)).toBeHidden();
+    await page.unroute('**/api/draft');
+
+    // Changed back on the same page, and another change made on another page.
+    await page.getByText('Disable JWT checks').click();
+    save = await holdSave(page, 'reaches the server');
+    await page.getByText('Disable JWT checks').click();
+    await expect(auth).not.toBeChecked();
+    await nav('Rules');
+    await page.getByRole('link', { name: 'slow-save', exact: true }).click();
+    await editRule();
+    await page.getByLabel('Rule ID').fill('slow-save-edited');
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    save.end();
+    await expect(bar).toContainText('Unsaved changes to the draft.');
+    await expect(page.getByRole('link', { name: 'slow-save-edited', exact: true })).toBeVisible();
+    const first = await savedDraft();
+    expect(first.config.kill_switch.auth).toBe(true);
+    expect(first.config.config_rules.map((r) => r.id)).toContain('slow-save');
+    await nav('Publish');
+    await expect(notShown).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Publish to all traffic' })).toBeDisabled();
+    await nav('Settings');
+    await expect(auth).not.toBeChecked();
+
+    // It is based on the new revision, so it saves.
+    await saveDraft(first.revision + 1);
+    const second = await savedDraft();
+    expect(second.config.kill_switch.auth).toBeFalsy();
+    expect(second.config.config_rules.map((r) => r.id)).toContain('slow-save-edited');
+    await page.unroute('**/api/draft');
+
+    // The shortcut does not save what the open question is about to discard.
+    await page.getByText('Disable JWT checks').click();
+    await expect(page.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+    await page.getByRole('button', { name: 'Discard' }).click();
+    await page.keyboard.press('ControlOrMeta+s');
+    await confirm('Discard changes');
+    await expect(auth).not.toBeChecked();
+    expect((await savedDraft()).revision).toBe(second.revision);
+
+    // A rule typed as text is applied once it is parsed. The save landing in between is not somebody else's.
+    await page.getByText('Disable JWT checks').click();
+    save = await holdSave(page, 'reaches the server');
+    await nav('Rules');
+    await page.getByRole('link', { name: 'slow-save-edited', exact: true }).click();
+    await editRule();
+    await page.getByRole('button', { name: 'Edit expression' }).click();
+    await page.getByLabel('Expression', { exact: true }).click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText('http.request.uri.path eq "/typed"');
+    await expect(page.getByRole('button', { name: 'Apply to draft' })).toBeEnabled();
+    let parse!: () => void;
+    const parsed = new Promise<void>((r) => (parse = r));
+    const asked = page.waitForRequest('**/api/expr/parse');
+    await page.route('**/api/expr/parse', async (r) => (await parsed, r.fallback()));
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await asked;
+    save.end();
+    await expect(page.getByRole('status').filter({ hasText: /Saved revision \d+/ })).toBeVisible();
+    parse();
+    await expect(page.getByRole('link', { name: 'slow-save-edited', exact: true })).toBeVisible();
+    await saveDraft(second.revision + 2);
+    const third = await savedDraft();
+    expect(third.config.kill_switch.auth).toBe(true);
+    expect(JSON.stringify(third.config.config_rules)).toContain('/typed');
+    await page.unroute('**/api/expr/parse');
+    await page.unroute('**/api/draft');
+  }, allOn);
+});
+
+test('a rule renamed again while its new name is being saved keeps its texts and its reason, whether the save lands or fails', async () => {
+  const rename = async (from: string, to: string, why: string) => {
+    await nav('Rules');
+    await page.getByRole('link', { name: from, exact: true }).click();
+    await editRule();
+    await page.getByLabel('Rule ID').fill(to);
+    await page.getByLabel('Why this change').fill(why);
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await expect(page.getByRole('link', { name: to, exact: true })).toBeVisible();
+  };
+  const headline = (id: string) => page.evaluate(async (id) => ((await (await fetch('/api/texts')).json()) as { rules: Record<string, { body: { headline: string } } | undefined> }).rules[id]?.body.headline, id);
+  const reasons = async () => (await savedDraft()).notes.filter((n) => n.rule.startsWith('slow-')).map((n) => [n.rule, n.text]);
+  await withSavedDraft({}, [slowRule, { ...slowRule, id: 'slow-two' }], async () => {
+    await page.evaluate(async () => {
+      for (const [id, headline] of [['slow-save', 'Written once'], ['slow-two', 'The second']]) await fetch(`/api/rules/${id}/texts`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ headline, why: '', revision: 0 }) });
+    });
+
+    await rename('slow-save', 'slow-b', 'first name');
+    let save = await holdSave(page, 'reaches the server');
+    await rename('slow-b', 'slow-c', 'second name');
+    save.end();
+    await saveDraft();
+    expect(save.sent.map((s) => s.renamed)).toEqual([[{ kind: 'rule', from: 'slow-save', to: 'slow-b' }], [{ kind: 'rule', from: 'slow-b', to: 'slow-c' }]]);
+    expect(await headline('slow-c')).toBe('Written once');
+    // The reason sent went with its own save, and is not given again.
+    expect(save.sent[1]!.notes).toEqual([{ rule: 'slow-c', text: 'second name' }]);
+    expect(await reasons()).toEqual([['slow-c', 'second name']]);
+    await page.unroute('**/api/draft');
+
+    // Named back to what the server had before the save.
+    await rename('slow-c', 'slow-d', '');
+    save = await holdSave(page, 'reaches the server');
+    await rename('slow-d', 'slow-c', '');
+    save.end();
+    await saveDraft();
+    expect(save.sent[1]!.renamed).toEqual([{ kind: 'rule', from: 'slow-d', to: 'slow-c' }]);
+    await page.unroute('**/api/draft');
+
+    // A failed save puts back what it sent, under what came after.
+    await rename('slow-c', 'slow-e', 'kept through a failure');
+    save = await holdSave(page, 'waits before it');
+    await rename('slow-e', 'slow-f', '');
+    await nav('Settings');
+    save.end('fail');
+    await expect(page.getByRole('alert').filter({ hasText: 'Postgres is restarting' })).toBeVisible();
+    await nav('Rules');
+    await expect(page.getByRole('alert').filter({ hasText: 'Postgres is restarting' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'slow-f', exact: true })).toBeVisible();
+    await saveDraft();
+    expect(save.sent[1]!.renamed).toEqual([{ kind: 'rule', from: 'slow-c', to: 'slow-f' }]);
+    expect(await headline('slow-f')).toBe('Written once');
+    expect(await reasons()).toContainEqual(['slow-f', 'kept through a failure']);
+    await page.unroute('**/api/draft');
+
+    // Two rules that swap names swap their texts too.
+    await rename('slow-f', 'slow-tmp', '');
+    save = await holdSave(page, 'waits before it');
+    await rename('slow-two', 'slow-f', '');
+    await rename('slow-tmp', 'slow-two', '');
+    save.end('fail');
+    await expect(page.getByRole('alert').filter({ hasText: 'Postgres is restarting' })).toBeVisible();
+    await page.getByRole('link', { name: 'slow-f', exact: true }).click();
+    await expect(page.getByText('The second')).toBeVisible();
+    await saveDraft();
+    expect(save.sent[1]!.renamed).toEqual([
+      { kind: 'rule', from: 'slow-two', to: 'slow-f' },
+      { kind: 'rule', from: 'slow-f', to: 'slow-two' },
+    ]);
+    expect([await headline('slow-f'), await headline('slow-two')]).toEqual(['The second', 'Written once']);
+    await page.unroute('**/api/draft');
+
+    // An editor opened during a save shows the reason again when the save fails, so applying keeps it.
+    await rename('slow-f', 'slow-g', 'put back');
+    save = await holdSave(page, 'waits before it');
+    await page.getByRole('link', { name: 'slow-g', exact: true }).click();
+    await editRule();
+    await expect(page.getByLabel('Why this change')).toHaveValue('');
+    save.end('fail');
+    await expect(page.getByLabel('Why this change')).toHaveValue('put back');
+    await page.goto('/settings');
+    await page.unroute('**/api/draft');
+
+    // The error goes with the edit it was about.
+    await nav('Settings');
+    await page.getByText('Disable JWT checks').click();
+    save = await holdSave(page, 'waits before it');
+    save.end('fail');
+    await expect(page.getByRole('alert').filter({ hasText: 'Postgres is restarting' })).toBeVisible();
+    await page.getByText('Disable JWT checks').click();
+    await expect(page.getByText('Unsaved changes to the draft.')).toBeHidden();
+    await page.getByText('Disable rate limiting').click();
+    await expect(page.getByText('Unsaved changes to the draft.')).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await discardDraft();
+    await page.unroute('**/api/draft');
+  }, allOn);
+});
+
+test('a text follows the rule it was written for when its old name is used again', async () => {
+  const open = async (id: string) => {
+    await nav('Rules');
+    await page.getByRole('link', { name: id, exact: true }).click();
+    await editRule();
+  };
+  const apply = async (id: string) => {
+    await page.getByRole('button', { name: 'Apply to draft' }).click();
+    await expect(page.getByRole('link', { name: id, exact: true })).toBeVisible();
+  };
+  const rename = async (from: string, to: string) => {
+    await open(from);
+    await page.getByLabel('Rule ID').fill(to);
+    await apply(to);
+  };
+  const remove = async (id: string) => {
+    await open(id);
+    await page.getByRole('button', { name: 'Delete rule' }).click();
+    await confirm('Delete rule');
+    await expect(page.getByRole('link', { name: id, exact: true })).toHaveCount(0);
+  };
+  const create = async (id: string) => {
+    const cond = await newAccessRule(id);
+    await cond.getByLabel('Value').fill('/new');
+    await page.getByLabel(/^Action/).selectOption('log');
+    await apply(id);
+  };
+  const saved = async () => {
+    const put = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/api/draft'));
+    await saveDraft();
+    return ((await put).postDataJSON() as { renamed: object[] }).renamed;
+  };
+  await withSavedDraft({}, [slowRule, { ...slowRule, id: 'slow-two' }], async () => {
+    // Its name goes to a new rule, which is renamed in turn: only the first was explained.
+    await rename('slow-save', 'slow-b');
+    await create('slow-save');
+    await rename('slow-save', 'slow-new');
+    expect(await saved()).toEqual([{ kind: 'rule', from: 'slow-save', to: 'slow-b' }]);
+
+    // A new name is given up by a deleted rule and taken by another.
+    await rename('slow-b', 'slow-tmp');
+    await remove('slow-tmp');
+    await rename('slow-two', 'slow-tmp');
+    await rename('slow-tmp', 'slow-c');
+    expect(await saved()).toEqual([{ kind: 'rule', from: 'slow-two', to: 'slow-c' }]);
+  }, allOn);
+});
+
+test('an explanation waits for the save when an unsaved rename took or gave up the name of a saved rule or list', async () => {
+  const list = { field: 'http.user_agent', values: ['curl'] };
+  await withSavedDraft({ 'slow-list': list, 'slow-other': list }, [slowRule, { ...slowRule, id: 'slow-two' }], async () => {
+    for (const [page_, from, to, name, remove] of [
+      ['Rules', 'slow-save', 'slow-two', 'Rule ID', 'Delete rule'],
+      ['Value lists', 'slow-list', 'slow-other', 'Name', 'Delete value list'],
+    ] as const) {
+      const open = async (id: string) => {
+        await nav(page_);
+        await page.getByRole('link', { name: id, exact: true }).click();
+        if (page_ === 'Rules') await editRule();
+      };
+      await open(to);
+      await page.getByRole('button', { name: remove }).click();
+      await confirm(remove);
+      await open(from);
+      await page.getByLabel(name, { exact: true }).fill(to);
+      await page.getByRole('button', { name: 'Apply to draft' }).click();
+      await page.getByRole('link', { name: to, exact: true }).click();
+      const waits = async () => {
+        await expect(page.getByText(/Save the draft first to (add it|explain its entries)\./)).toBeVisible();
+        await expect(page.getByRole('button', { name: /^(Add|Edit|Explain the entries)$/ }).and(page.locator(':enabled'))).toHaveCount(0);
+      };
+      await waits();
+      // The save copies what is under the old name, so a new one there waits too.
+      if (page_ === 'Rules') {
+        await (await newAccessRule(from)).getByLabel('Value').fill('/new');
+        await page.getByLabel(/^Action/).selectOption('log');
+        await page.getByRole('button', { name: 'Apply to draft' }).click();
+      } else await addAgentList(from);
+      await page.getByRole('link', { name: from, exact: true }).click();
+      await waits();
+    }
+    await discardDraft();
+  }, allOn);
+});
+
+test('a rule with one pattern of its own says how the pattern is compared', async () => {
+  await withSavedDraft({}, [{ ...slowRule, expression: { field: 'http.request.uri.path', operator: 'wildcard', value: '/Slow*' } }], async () => {
+    await page.goto('/rules/config/slow-save');
+    await expect(page.getByText('Its path fits the pattern “/Slow*”. * stands for any text. Capital and small letters count as the same.')).toBeVisible();
+  });
+});
+
+test('a reason taken away while a save runs stays away when that save fails', async () => {
+  await withSavedDraft({}, [slowRule], async () => {
+    const edit = async (path: string, why: string) => {
+      await nav('Rules');
+      await page.getByRole('link', { name: 'slow-save', exact: true }).click();
+      await editRule();
+      await page.locator('.rule').getByLabel('Value').fill(path);
+      await page.getByLabel('Why this change').fill('typed');
+      await page.getByLabel('Why this change').fill(why);
+      await page.getByRole('button', { name: 'Apply to draft' }).click();
+      await expect(page.getByRole('link', { name: 'slow-save', exact: true })).toBeVisible();
+    };
+    await edit('/one', 'a reason');
+    const save = await holdSave(page, 'waits before it');
+    await edit('/two', '');
+    save.end('fail');
+    await expect(page.getByRole('alert').filter({ hasText: 'Postgres is restarting' })).toBeVisible();
+    await saveDraft();
+    expect(save.sent.map((s) => s.notes)).toEqual([[{ rule: 'slow-save', text: 'a reason' }], []]);
+    await page.unroute('**/api/draft');
+  }, allOn);
+});
+
+test('a save that somebody else beat says so and keeps newer edits, and its own revision seen early is not taken for theirs', async ({ browser }) => {
+  await withSavedDraft({}, [], async () => {
+    const other = await (await browser.newContext({ storageState: await page.context().storageState() })).newPage();
+    await other.clock.install();
+    await other.goto('/settings');
+    const blocking = other.getByLabel('Disable blocking by access rules');
+    const auth = other.getByLabel('Disable JWT checks');
+    const beaten = other.getByText(/saved the draft at .*, after you started editing/);
+
+    // Another person's save has been read but not drawn: an edit made then is based on what the screen shows.
+    await expect(other.getByLabel('Burst')).not.toHaveValue('4321');
+    await other.clock.pauseAt(Date.now() + 60_000);
+    await page.evaluate(async () => {
+      const cur = (await (await fetch('/api/draft')).json()) as { revision: number; tests: unknown; config: { global: { backstop: object } } };
+      const config = { ...cur.config, global: { ...cur.config.global, backstop: { ...cur.config.global.backstop, burst: 4321 } } };
+      await fetch('/api/draft', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': `"${cur.revision}"` }, body: JSON.stringify({ config, tests: cur.tests ?? [] }) });
+    });
+    const read = other.waitForResponse((r) => r.url().endsWith('/api/draft'));
+    await other.evaluate(() => ['offline', 'online'].forEach((e) => window.dispatchEvent(new Event(e))));
+    await (await read).finished();
+    await other.evaluate(() => fetch('/api/auth/me')); // the page has read it by now
+    await expect(other.getByLabel('Burst')).not.toHaveValue('4321');
+    await other.getByLabel('Backstop limit').fill('77');
+    await other.clock.runFor(1000);
+    await expect(beaten).toBeVisible();
+    await expect(other.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+    await other.clock.resume();
+    await other.getByRole('button', { name: 'Discard' }).click();
+    await other.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+    await expect(other.getByLabel('Burst')).toHaveValue('4321');
+
+    // The draft is read again every 30 seconds, here before the save's own answer is in.
+    await other.getByText('Disable blocking by access rules').click();
+    let save = await holdSave(other, 'reaches the server');
+    await other.getByText('Disable JWT checks').click();
+    const again = other.waitForResponse((r) => r.url().endsWith('/api/draft') && r.request().method() === 'GET');
+    await other.clock.runFor(31_000);
+    const { revision } = (await (await again).json()) as SavedDraft;
+    await other.evaluate(() => fetch('/api/auth/me')); // the page has read it by now
+    await other.clock.runFor(1000); // and drawn it
+    await expect(beaten).toBeHidden();
+    save.end();
+    await other.getByRole('button', { name: 'Save draft' }).click();
+    await expect(other.getByRole('status').filter({ hasText: `Saved revision ${revision + 1}` })).toBeVisible();
+    await other.unroute('**/api/draft');
+
+    // An edit that was checked is not checked again when its save fails: with the
+    // connection lost that would fail too, and keep Save off once it is back.
+    await other.getByText('Disable blocking by access rules').click();
+    await other.clock.runFor(1000);
+    save = await holdSave(other, 'waits before it');
+    const checks: string[] = [];
+    other.on('request', (r) => void (r.url().endsWith('/api/draft/check') && checks.push(r.url())));
+    save.end('fail');
+    await expect(other.getByRole('alert').filter({ hasText: 'Postgres is restarting' })).toBeVisible();
+    await other.clock.runFor(1000);
+    await other.evaluate(() => fetch('/api/auth/me')); // any check sent before it is counted by now
+    expect(checks).toEqual([]);
+    await other.getByRole('button', { name: 'Discard' }).click();
+    await other.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+    await other.unroute('**/api/draft');
+
+    // A check that failed is tried again on the same edit until one gets an answer.
+    const off = other.getByText(/^Could not check your changes: .* Save is off until they can be checked\.$/);
+    await other.route('**/api/draft/check', (r) => r.abort());
+    await other.getByText('Disable blocking by access rules').click();
+    await other.clock.runFor(1000);
+    await expect(off).toBeVisible();
+    await expect(other.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+    await other.unroute('**/api/draft/check');
+    await other.clock.runFor(10_000);
+    await expect(other.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+    await expect(off).toBeHidden();
+    checks.length = 0;
+    await other.clock.runFor(30_000);
+    await other.evaluate(() => fetch('/api/auth/me'));
+    expect(checks).toEqual([]);
+
+    // Offline, a save fails at once and can be tried again, not held to be sent later.
+    await other.context().setOffline(true);
+    await other.getByRole('button', { name: 'Save draft' }).click();
+    await expect(other.getByRole('alert').filter({ hasText: 'Failed to fetch' })).toBeVisible();
+    await expect(other.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+    await other.context().setOffline(false);
+    await other.getByRole('button', { name: 'Discard' }).click();
+    await other.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+
+    // Another person's save lands first.
+    await other.getByText('Disable blocking by access rules').click();
+    save = await holdSave(other, 'waits before it');
+    await other.getByText('Disable JWT checks').click();
+    await page.evaluate(async () => {
+      const cur = (await (await fetch('/api/draft')).json()) as SavedDraft & { tests: unknown };
+      const config = { ...cur.config, kill_switch: { ...cur.config.kill_switch, rate_limit: true } };
+      await fetch('/api/draft', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': `"${cur.revision}"` }, body: JSON.stringify({ config, tests: cur.tests ?? [] }) });
+    });
+    save.end();
+    await expect(beaten).toBeVisible();
+    await expect(other.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+    await expect(blocking).not.toBeChecked();
+    await expect(auth).not.toBeChecked();
+    expect((await savedDraft()).config.kill_switch).toMatchObject({ rate_limit: true, auth: true, block: true });
+    await other.getByRole('button', { name: 'Discard' }).click();
+    await other.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+    await expect(other.getByLabel('Disable rate limiting')).toBeChecked();
+    await other.context().close();
+  }, allOn);
+});
+
+test('a form left open while somebody else changes the same rule or value list says so, and does not put the old one back', async ({ browser }) => {
+  const list = { field: 'http.request.uri.path', values: ['/a'] };
+  await withSavedDraft({ 'slow-list': list }, [slowRule], async () => {
+    const other = await (await browser.newContext({ storageState: await page.context().storageState() })).newPage();
+    const theirs = async (config: object) => {
+      const saved = await page.evaluate(async (c) => {
+        const cur = (await (await fetch('/api/draft')).json()) as { revision: number; tests: unknown; config: { global: object; config_rules: { id: string }[] } };
+        const next = { ...cur.config, ...c, global: { ...cur.config.global, ...(c as { global?: object }).global } };
+        return (await fetch('/api/draft', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': `"${cur.revision}"` }, body: JSON.stringify({ config: next, tests: cur.tests ?? [] }) })).ok;
+      }, config);
+      expect(saved).toBe(true);
+      // The connection coming back reads the draft again.
+      const read = other.waitForResponse((r) => r.url().endsWith('/api/draft'));
+      await other.evaluate(() => ['offline', 'online'].forEach((e) => window.dispatchEvent(new Event(e))));
+      await (await read).finished();
+      await drawn();
+    };
+    const drawn = () => other.evaluate(() => fetch('/api/auth/me').then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))));
+    const apply = other.getByRole('button', { name: 'Apply to draft' });
+
+    await other.goto('/rules/config/slow-save');
+    await other.getByRole('button', { name: 'Edit rule' }).click();
+    await other.getByLabel('Rule ID').fill('slow-mine');
+    await expect(apply).toBeEnabled();
+    const rules = (await savedDraft()).config.config_rules;
+    await theirs({ config_rules: rules.map((r) => (r.id === 'slow-save' ? { ...r, settings: { block: 'block' } } : r)) });
+    await expect(other.getByText('This rule changed in the draft after you opened it. Go back and open it again to edit it as it is now.')).toBeVisible();
+    await expect(apply).toBeDisabled();
+
+    // The person's own save is no such change, though the server writes 5h back as 5h0m0s.
+    const warned = other.getByText('This rule changed in the draft after you opened it.');
+    const ban = async (hours: string) => {
+      await other.goto('/rules/config/slow-save');
+      await other.getByRole('button', { name: 'Edit rule' }).click();
+      await other.getByRole('spinbutton', { name: 'Ban the client IP for hours' }).fill(hours);
+      await apply.click();
+    };
+    const openAndType = async () => {
+      await other.getByRole('link', { name: 'slow-save', exact: true }).click();
+      await other.getByRole('button', { name: 'Edit rule' }).click();
+      await other.getByLabel('Rule ID').fill('slow-mine');
+      await expect(apply).toBeEnabled();
+    };
+    const keepsTyping = async () => {
+      await drawn();
+      await expect(warned).toBeHidden();
+      await expect(other.getByLabel('Rule ID')).toHaveValue('slow-mine');
+      await expect(apply).toBeEnabled();
+    };
+    await ban('5');
+    await openAndType();
+    await other.getByRole('button', { name: 'Save draft' }).click();
+    await expect(other.getByRole('status').filter({ hasText: /Saved revision \d+/ })).toBeVisible();
+    expect(JSON.stringify((await savedDraft()).config.config_rules)).toContain('"ban":"5h0m0s"');
+    await keepsTyping();
+    // Nor is somebody else's save that leaves the rule alone, but their change to it is.
+    await theirs({ kill_switch: { auth: true } });
+    await keepsTyping();
+    await theirs({ config_rules: (await savedDraft()).config.config_rules.map((r) => (r.id === 'slow-save' ? { ...r, settings: { block: 'log' } } : r)) });
+    await expect(warned).toBeVisible();
+    await expect(apply).toBeDisabled();
+
+    // The same when a newer edit hid the saved draft, and was discarded after its own save failed.
+    await theirs({ config_rules: rules.map((r) => (r.id === 'slow-save' ? { ...r, settings: { block: 'block' } } : r)) });
+    await ban('7');
+    let save = await holdSave(other, 'reaches the server');
+    await other.getByRole('link', { name: 'Settings', exact: true }).click();
+    await other.getByText('Disable rate limiting').click();
+    await other.getByRole('link', { name: 'Rules', exact: true }).click();
+    save.end();
+    await expect(other.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+    await other.unroute('**/api/draft');
+    save = await holdSave(other, 'waits before it');
+    save.end('fail');
+    await expect(other.getByRole('alert').filter({ hasText: 'Postgres is restarting' })).toBeVisible();
+    await openAndType();
+    await other.getByRole('button', { name: 'Discard' }).click();
+    await other.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+    await keepsTyping();
+    await other.unroute('**/api/draft');
+
+    await other.goto('/value-lists/slow-list');
+    await other.getByLabel('Name', { exact: true }).fill('slow-list-mine');
+    await expect(apply).toBeEnabled();
+    await theirs({ global: { lists: { 'slow-list': { ...list, values: ['/a', '/b'] } } } });
+    await expect(other.getByText('This value list changed in the draft after you opened it. Go back and open it again to edit it as it is now.')).toBeVisible();
+    await expect(apply).toBeDisabled();
+    await other.context().close();
+  });
 });
 
 test('when admin stops answering the screen says traffic is unaffected, and Try again recovers', async () => {
