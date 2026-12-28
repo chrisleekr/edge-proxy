@@ -12,7 +12,7 @@ Environment variables only. The image's commands:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATABASE_URL` | required | Postgres URL for the runtime role |
+| `DATABASE_URL` | required | Postgres URL for the runtime role. With `sslmode=verify-ca`, set `sslrootcert` too: without it, [the host name must match the certificate](https://github.com/jackc/pgx/security/advisories/GHSA-w722-7wvf-5whx), as with `verify-full` |
 | `AUDIT_HMAC_KEY_ID` | required | Name of the current audit key, recorded on every audit row |
 | `AUDIT_HMAC_KEY` | required | Base64, at least 32 bytes. Keep it in a secret store, never in Postgres |
 | `AUDIT_HMAC_PREVIOUS_KEYS` | none | `id=base64,...` of retired keys, so older rows still verify |
@@ -46,7 +46,7 @@ Environment variables only. The image's commands:
 | `BOOTSTRAP_PUBLISH_DEFAULT` | `false` | `true` publishes the starter policy at start when no version has ever been published, so edges on a fresh install load a policy and become ready. It has no rules, so every request goes to `UPSTREAM_URL`, with a per-IP backstop of 100 requests a second (burst 200) |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `TRACE_SAMPLE_RATE`, `TRACE_MAX_PER_SECOND`, `TRACE_SHUTDOWN_TIMEOUT` | as the edge | [Tracing](edge.md#tracing), off unless an endpoint is set. Admin traces `/api/` requests, with a span per Postgres query. See below |
 | `OTEL_SERVICE_NAME` | `edge-proxy-admin` | `service.name` on admin's spans |
-| `MIGRATION_DATABASE_URL` | `migrate` only | Postgres URL for the owner role |
+| `MIGRATION_DATABASE_URL` | `migrate` only | Postgres URL for the owner role. `sslmode` works as for `DATABASE_URL` |
 | `DB_RUNTIME_ROLE` | `migrate` only | The role `DATABASE_URL` connects as |
 
 **`VERIFIED_BOT_SOURCES`:**
