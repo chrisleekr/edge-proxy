@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.10.0](https://github.com/chrisleekr/edge-proxy/compare/v1.9.0...v1.10.0) (2026-12-28)
+
+
+### Features
+
+* **admin:** explain a rule in words on its own page ([#78](https://github.com/chrisleekr/edge-proxy/issues/78)) ([d37146e](https://github.com/chrisleekr/edge-proxy/commit/d37146ea19bac1c5884e7972279bb8b4bada3d5c))
+* let people ban IPs and manage every ban on a Banned IPs page ([#77](https://github.com/chrisleekr/edge-proxy/issues/77)) ([060ee0b](https://github.com/chrisleekr/edge-proxy/commit/060ee0be237b62d0095ec36a7d73fbd8edb4fd5d))
+* share rule bans between every edge and allow bans up to 30 days ([#76](https://github.com/chrisleekr/edge-proxy/issues/76)) ([17c8ebd](https://github.com/chrisleekr/edge-proxy/commit/17c8ebdb4ecb685a69712c7b31a17d8627f98a7a))
+* test a rule against live and past requests before publishing it ([#79](https://github.com/chrisleekr/edge-proxy/issues/79)) ([86f2c05](https://github.com/chrisleekr/edge-proxy/commit/86f2c0549c6d5d528ebeffb9de2b4990961847f6))
+
+
+### Bug Fixes
+
+* **admin:** show the new-rule note for the rule ID that was checked ([#82](https://github.com/chrisleekr/edge-proxy/issues/82)) ([b9ca992](https://github.com/chrisleekr/edge-proxy/commit/b9ca99289c2c80afe81e446121300ae67a2fd3c8))
+
 ## [1.9.0](https://github.com/chrisleekr/edge-proxy/compare/v1.8.0...v1.9.0) (2026-12-22)
 
 
