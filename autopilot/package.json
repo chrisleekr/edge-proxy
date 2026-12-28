@@ -10,8 +10,8 @@
     "replay": "node src/replay.ts"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.354",
-    "@anthropic-ai/sdk": "1.24.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.358",
+    "@anthropic-ai/sdk": "1.25.0",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@openai/agents": "0.25.0",
     "zod": "4.6.7"

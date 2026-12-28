@@ -28,7 +28,7 @@ The edge and admin are static Go binaries on distroless, and the runner is Node 
 | CDN, WAF or load balancer in front | edge | Must set a client-IP header the edge can trust: CloudFront, Cloudflare, a named header, or `X-Forwarded-For` |
 | Load balancer or gateway behind | edge | `UPSTREAM_URL`. It routes each host and path to a service. Over HTTPS it must present a certificate for every host it serves, because the edge names the request's host in TLS |
 | Valkey, standalone or cluster (tested with 9.2) | edge | Rate-limit state only. No persistence needed; every key has a TTL. A cluster must set `cluster-require-full-coverage no`, as explained below |
-| Postgres (tested with 19.0) | admin | Source of truth for policy, versions, users, stats and audit |
+| Postgres 15 or later (tested with 19.0) | admin | Source of truth for policy, versions, users, stats and audit |
 | HTTPS in front of admin | admin | The session cookie is `Secure`; browsers allow it over plain HTTP only on `localhost` |
 
 **Valkey cluster:** with the default `yes`, one failed primary makes [every node refuse every key](https://github.com/valkey-io/valkey/blob/unstable/valkey.conf), while the edge's per-node breaker can only contain a failure that stays on that node's keys.

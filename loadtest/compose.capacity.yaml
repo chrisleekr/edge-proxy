@@ -25,7 +25,7 @@ x-delay: &delay
   build:
     context: .
     dockerfile_inline: |
-      FROM valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+      FROM valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
       RUN apk add --no-cache iproute2-tc
   cap_add: [NET_ADMIN]
   cpuset: "7"
