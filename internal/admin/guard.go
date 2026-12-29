@@ -559,12 +559,16 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
-// previousVersion is the version active before v. A rolled-back version is
-// skipped: an aborted canary never served everyone, and a guard rollback is
-// followed by the version that restored its predecessor.
+// previousVersion is the version active before v. An aborted canary is
+// skipped, since it never served everyone. So is a version the guard rolled
+// back, except as the baseline of the rollback that replaced it: that one
+// served the traffic before it. The guard judged it against the version the
+// rollback restored, unlike a canary aborted in between.
 func (s *Server) previousVersion(ctx context.Context, v *versionRow) (*versionRow, error) {
 	var prev int64
-	err := s.db.QueryRow(ctx, "SELECT version FROM config_versions WHERE version < $1 AND status = 'superseded' ORDER BY version DESC LIMIT 1", v.Version).Scan(&prev)
+	err := s.db.QueryRow(ctx, `SELECT version FROM config_versions WHERE version < $1 AND (status = 'superseded'
+		OR $2 AND status = 'rolled_back' AND (guard_outcome->>'baseline_version')::bigint = $3) ORDER BY version DESC LIMIT 1`,
+		v.Version, v.Source == "guard_rollback", v.BasedOn).Scan(&prev)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

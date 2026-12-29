@@ -1009,7 +1009,8 @@ function Guard({ canManage }: { canManage: boolean }) {
   useLeaveGuard(edit !== undefined || !ok ? 'The rollback guard has changes that are not saved. Leave and lose them?' : undefined);
   const save = useMutation({
     mutationFn: (sent: Json) => api('PUT', '/api/settings/guard', sent),
-    onSuccess: (_, sent) => (setEdit((e: Json) => (e === sent ? undefined : e)), qc.invalidateQueries({ queryKey: ['guard'] })),
+    // Edits made while the save ran stay, and so does JSON that does not parse yet, which never reached edit.
+    onSuccess: (_, sent) => (setEdit((e: Json) => (e === sent && ok ? undefined : e)), qc.invalidateQueries({ queryKey: ['guard'] })),
   });
   if (!q.data) return <Pending error={q.error} />;
   return (

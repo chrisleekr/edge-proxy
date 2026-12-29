@@ -239,6 +239,40 @@ test('the guard form saves a percent as a ratio', async () => {
   await saveGuard();
 });
 
+test('guard JSON still being typed stays when a save finishes', async () => {
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route('**/api/settings/guard', async (r) => {
+    if (r.request().method() === 'PUT') await held;
+    await r.continue();
+  });
+  await nav('Settings');
+  const floor = page.getByRole('listitem').filter({ has: page.getByText('Edge 5xx', { exact: true }) }).getByLabel('Never below');
+  await floor.fill('2');
+  await page.getByRole('button', { name: 'Edit as JSON' }).click();
+  await page.getByRole('button', { name: 'Save guard settings' }).click();
+  await confirm('Save guard settings');
+  const editor = page.getByLabel('Guard settings', { exact: true });
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.type('unfinished');
+  const reloaded = page.waitForResponse((r) => r.url().endsWith('/api/settings/guard') && r.request().method() === 'GET');
+  release();
+  await reloaded;
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(editor).toContainText('unfinished');
+  await expect(page.getByRole('alert').filter({ hasText: 'Not valid JSON' })).toBeVisible();
+  await page.unroute('**/api/settings/guard');
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(editor).not.toContainText('unfinished');
+  // Put the default 1% back so later tests see the default guard.
+  await page.getByRole('button', { name: 'Use the form' }).click();
+  await floor.fill('1');
+  await page.getByRole('button', { name: 'Save guard settings' }).click();
+  await confirm('Save guard settings');
+  await expect(page.getByRole('status').filter({ hasText: 'Guard settings saved.' })).toBeVisible();
+});
+
 test('a rule gets its own notification setting, which outlives a reload', async () => {
   const saveNotifications = async () => {
     await page.getByRole('button', { name: 'Save notification settings' }).click();
