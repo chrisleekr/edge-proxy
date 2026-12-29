@@ -346,8 +346,8 @@ func TestAPITokens(t *testing.T) {
 		status(t, root.do("PUT", "/api/users/"+users[0].ID+"/roles", map[string]any{"roles": []string{"viewer"}}), 204)
 		status(t, c.do("GET", "/api/users", nil), 403)
 		me := c.do("GET", "/api/auth/me", nil)
-		if perms := decode[struct{ Permissions []string }](t, me).Permissions; me.StatusCode != 200 || len(perms) != 0 {
-			t.Fatalf("status %d with perms %v, want 200 with none", me.StatusCode, perms)
+		if perms := decode[struct{ Permissions []string }](t, me).Permissions; me.StatusCode != 200 || perms == nil || len(perms) != 0 {
+			t.Fatalf("status %d with perms %#v, want 200 with an empty list", me.StatusCode, perms)
 		}
 	})
 	t.Run("an expired token stops working", func(t *testing.T) {
