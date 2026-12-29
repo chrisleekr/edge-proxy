@@ -38,13 +38,17 @@ func TestCompileWarns(t *testing.T) {
 		{"denylist naming trace context", func(c *Config) {
 			c.Global.RequestHeaders.Forward = Forward{Mode: "denylist", Names: []string{"tracestate"}}
 		}, "global.request_headers.forward.names[0]", "Tracestate is always forwarded"},
-		// An ip rule that expires or only logs leaves the header rule alone.
+		// An ip rule that expires or only logs is no partner for the header rule.
 		{"keyed only on a header beside an ip rule that expires", func(c *Config) {
 			c.RateLimitRules[0].ExpiresAt = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-		}, "rate_limit_rules[2].key", "no rule matching all requests keyed on ip blocks without expiring"},
+		}, "rate_limit_rules[2].key", "no rule matching all requests keyed on ip alone blocks without expiring"},
 		{"keyed only on a header beside an ip rule that only logs", func(c *Config) {
 			c.RateLimitRules[0].Action = "log"
-		}, "rate_limit_rules[2].key", "no rule matching all requests keyed on ip blocks without expiring"},
+		}, "rate_limit_rules[2].key", "no rule matching all requests keyed on ip alone blocks without expiring"},
+		// The client rotates the header out of both counters at once.
+		{"keyed only on a header beside an ip rule that also keys on a header", func(c *Config) {
+			c.RateLimitRules[0].Key = []string{"ip", "header:x-api-key"}
+		}, "rate_limit_rules[2].key", "no rule matching all requests keyed on ip alone blocks without expiring"},
 		{"rule overwritten by a later catch-all", func(c *Config) {
 			c.ConfigRules = append(c.ConfigRules, ConfigRule{ID: "catch-all", Expression: expr.True(), Settings: Settings{
 				Auth: &AuthSetting{Mode: "none"}, CORSPolicy: new(""), UpstreamTimeout: new(dur("5s")),

@@ -426,7 +426,8 @@ func TestClientGone(t *testing.T) {
 }
 
 // A request still waiting on the upstream when SHUTDOWN_TIMEOUT runs out is
-// answered 503. Left unanswered, net/http would send an empty 200.
+// answered 503 and logged before Run returns, since the process exits then.
+// Left unanswered, net/http would send an empty 200.
 func TestRequestCutByShutdown(t *testing.T) {
 	admin := newFakeAdmin(t, envelope(testConfig(1)))
 	h := newHarness(t, map[string]string{"ADMIN_URL": admin.srv.URL, "EDGE_SERVICE_TOKEN": "t0k", "DRAIN_DELAY": "1ms", "SHUTDOWN_TIMEOUT": "100ms"})
@@ -441,17 +442,20 @@ func TestRequestCutByShutdown(t *testing.T) {
 	req, _ := http.NewRequest("GET", "http://"+pub.Addr().String()+"/", nil)
 	req.Host = "api.example.com"
 	req.Header.Set("CloudFront-Viewer-Address", "198.51.100.7:1")
-	// The connection may close before the answer is sent.
-	if resp, err := http.DefaultClient.Do(req); err == nil {
-		resp.Body.Close()
-		if resp.StatusCode != 503 {
-			t.Errorf("client got %d", resp.StatusCode)
-		}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 503 {
+		t.Errorf("client got %d", resp.StatusCode)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return h.srv.edge.active.Load() == 0 })
+	if logs := h.logs.String(); !strings.Contains(logs, `"edge.action":"shutdown"`) {
+		t.Errorf("no access line for the cut request when Run returned: %s", logs)
+	}
 	m := h.metrics()
 	if gone, cut := m[`edge_rejected_total{reason="client_gone"}`], m[`edge_rejected_total{reason="shutdown"}`]; gone != 0 || cut != 1 {
 		t.Fatalf("client_gone %v, shutdown %v, want 0 and 1", gone, cut)
