@@ -431,20 +431,32 @@ func TestClientGone(t *testing.T) {
 // net/http would send an empty 200.
 func TestRequestCutByShutdown(t *testing.T) {
 	for _, tc := range []struct {
-		name                             string
-		uploading, noHandshake, bodyRule bool
+		name                   string
+		uploading, noHandshake bool
+		bodyRule               func(c *snapshot.Config) // a rule that reads the body
 	}{
 		{name: "waiting on the upstream"},
 		{name: "still uploading", uploading: true},
 		// The transport has not read the body yet, and closing it unread waits
 		// on the client too.
 		{name: "still uploading, upstream not connected", uploading: true, noHandshake: true},
-		{name: "still uploading a body a rule reads", uploading: true, bodyRule: true},
+		{name: "still uploading a body a rule reads", uploading: true, bodyRule: func(c *snapshot.Config) {
+			c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "large", Expression: mustParse(`http.request.body.size gt 900`), Settings: snapshot.Settings{Block: new("block")}})
+		}},
+		// The edge cut the body, so the client is not refused or banned for it.
+		{name: "still uploading, a rule bans unreadable bodies", uploading: true, bodyRule: func(c *snapshot.Config) {
+			c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "unreadable", Expression: mustParse(`http.request.body.state eq "unparsed"`), Settings: snapshot.Settings{Block: new("block"), Ban: new(dur(time.Hour))}})
+		}},
+		{name: "still uploading, a rate limit needs a body value", uploading: true, bodyRule: func(c *snapshot.Config) {
+			r := rlRule("per-user", `http.request.method eq "POST"`, "sliding_window", 10, "ip", "body_json:user")
+			r.OnMissingKey = "reject"
+			c.RateLimitRules = append(c.RateLimitRules, r)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testConfig(1)
-			if tc.bodyRule {
-				c = bodyConfig(`http.request.body.size gt 900`)
+			if tc.bodyRule != nil {
+				tc.bodyRule(c)
 			}
 			c.Global.Defaults.BodyReadTimeout = dur(5 * time.Second)
 			admin := newFakeAdmin(t, envelope(c))
@@ -464,7 +476,9 @@ func TestRequestCutByShutdown(t *testing.T) {
 				go func() { _, _ = client.Write([]byte("partial")) }()
 				body = stalled
 			}
+			entered := make(chan struct{})
 			h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
 				_, _ = io.Copy(io.Discard, r.Body)
 				<-r.Context().Done()
 			}
@@ -474,8 +488,13 @@ func TestRequestCutByShutdown(t *testing.T) {
 			go func() { done <- h.srv.Run(ctx, pub, in) }()
 			waitFor(t, func() bool { return h.srv.ready() })
 			go func() {
-				for h.srv.edge.active.Load() == 0 {
-					time.Sleep(time.Millisecond)
+				if tc.noHandshake || tc.bodyRule != nil {
+					// The request never reaches the upstream.
+					for h.srv.edge.active.Load() == 0 {
+						time.Sleep(time.Millisecond)
+					}
+				} else {
+					<-entered
 				}
 				stop()
 			}()
@@ -499,6 +518,9 @@ func TestRequestCutByShutdown(t *testing.T) {
 			m := h.metrics()
 			if gone, cut := m[`edge_rejected_total{reason="client_gone"}`], m[`edge_rejected_total{reason="shutdown"}`]; gone != 0 || cut != 1 {
 				t.Fatalf("client_gone %v, shutdown %v, want 0 and 1", gone, cut)
+			}
+			if n := h.srv.edge.bans.Len(); n != 0 {
+				t.Fatalf("%d clients banned", n)
 			}
 		})
 	}

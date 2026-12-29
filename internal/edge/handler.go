@@ -374,6 +374,9 @@ func (e *Edge) serve(st *reqState, r *http.Request) {
 	if st.set.locale {
 		st.fields.loc = st.ver.locale
 	}
+	if e.rejectCutBody(st, r) {
+		return
+	}
 	// A blocked request costs no backstop token, token check or quota.
 	switch st.set.block {
 	case "block":

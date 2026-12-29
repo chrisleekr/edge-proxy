@@ -70,10 +70,6 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 	case st.bodyLarge.Load():
 		e.reject(st, kPayloadTooLarge, reasonPayloadTooLarge)
 		return
-	// Before bodySlow, which cutting the read also sets.
-	case errors.Is(context.Cause(r.Context()), errShutdown):
-		e.reject(st, kUnavailable, reasonShutdown)
-		return
 	case st.bodySlow.Load():
 		e.reject(st, kBadRequest, reasonBodyTimeout)
 		return
@@ -402,6 +398,17 @@ func (b *body) cutWhenDone(ctx context.Context) (stop func() bool) {
 			_ = b.rc.SetReadDeadline(time.Unix(1, 0))
 		}
 	})
+}
+
+// rejectCutBody answers a request whose body shutdown cut while a rule read it.
+// The rules saw an unreadable body, so acting on them would refuse or ban a
+// client for the edge's own shutdown.
+func (e *Edge) rejectCutBody(st *reqState, r *http.Request) bool {
+	if st.bodyEnd.Load() != bodyCut || !errors.Is(context.Cause(r.Context()), errShutdown) {
+		return false
+	}
+	e.reject(st, kUnavailable, reasonShutdown)
+	return true
 }
 
 // bufferSize is the size of every pooled buffer.
