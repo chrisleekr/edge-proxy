@@ -430,14 +430,46 @@ func TestClientGone(t *testing.T) {
 // answered 503 and logged before Run returns, since the process exits then.
 // Left unanswered, net/http would send an empty 200.
 func TestRequestCutByShutdown(t *testing.T) {
-	stalled, client := io.Pipe()
-	defer client.Close()
-	go func() { _, _ = client.Write([]byte("partial")) }()
-	for name, body := range map[string]io.Reader{"waiting on the upstream": nil, "still uploading": stalled} {
-		t.Run(name, func(t *testing.T) {
-			admin := newFakeAdmin(t, envelope(testConfig(1)))
-			h := newHarness(t, map[string]string{"ADMIN_URL": admin.srv.URL, "EDGE_SERVICE_TOKEN": "t0k", "DRAIN_DELAY": "1ms", "SHUTDOWN_TIMEOUT": "100ms"})
+	for _, tc := range []struct {
+		name                   string
+		uploading, noHandshake bool
+	}{
+		{"waiting on the upstream", false, false},
+		{"still uploading", true, false},
+		// The transport has not read the body yet, and closing it unread waits
+		// on the client too.
+		{"still uploading, upstream not connected", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testConfig(1)
+			c.Global.Defaults.BodyReadTimeout = dur(5 * time.Second)
+			admin := newFakeAdmin(t, envelope(c))
+			set := map[string]string{"ADMIN_URL": admin.srv.URL, "EDGE_SERVICE_TOKEN": "t0k", "DRAIN_DELAY": "1ms", "SHUTDOWN_TIMEOUT": "100ms"}
 			entered := make(chan struct{})
+			if tc.noHandshake {
+				up := listen(t)
+				defer up.Close()
+				set["UPSTREAM_URL"] = "https://" + up.Addr().String()
+				go func() {
+					if c, err := up.Accept(); err == nil {
+						defer c.Close()
+						close(entered)
+						<-t.Context().Done()
+					}
+				}()
+			}
+			h := newHarness(t, set)
+			h.stopLog()
+			var body io.Reader
+			if tc.uploading {
+				stalled, client := io.Pipe()
+				// Go's client reports a dropped connection only once its own
+				// body read ends, so a missing answer would hang the test.
+				defer time.AfterFunc(3*time.Second, func() { client.Close() }).Stop()
+				defer client.Close()
+				go func() { _, _ = client.Write([]byte("partial")) }()
+				body = stalled
+			}
 			h.appHandler = func(w http.ResponseWriter, r *http.Request) {
 				close(entered)
 				_, _ = io.Copy(io.Discard, r.Body)
@@ -471,6 +503,45 @@ func TestRequestCutByShutdown(t *testing.T) {
 				t.Fatalf("client_gone %v, shutdown %v, want 0 and 1", gone, cut)
 			}
 		})
+	}
+}
+
+// A fully sent body leaves nothing to wait for, so an upstream timeout after
+// it does not cost the load balancer its kept connection.
+func TestUpstreamTimeoutKeepsTheConnection(t *testing.T) {
+	h := newHarness(t, nil)
+	h.load(envelope(testConfig(1)))
+	h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Method == "POST" {
+			<-r.Context().Done()
+		}
+		_, _ = io.WriteString(w, "upstream ok")
+	}
+	conn, err := net.Dial("tcp", h.front.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	br := bufio.NewReader(conn)
+	const head = " /admin/upload HTTP/1.1\r\nHost: api.example.com\r\nCloudFront-Viewer-Address: 198.51.100.7:1\r\n"
+	for _, tc := range []struct {
+		req    string
+		status int
+		body   string
+	}{
+		{"POST" + head + "Content-Length: 4\r\n\r\nbody", 504, "gateway_timeout"},
+		{"GET" + head + "\r\n", 200, "upstream ok"},
+	} {
+		_, _ = io.WriteString(conn, tc.req)
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A request on a connection the edge gave up on gets an empty 200.
+		if b, _ := io.ReadAll(resp.Body); resp.StatusCode != tc.status || !strings.Contains(string(b), tc.body) {
+			t.Fatalf("got %d %q, want %d %q", resp.StatusCode, b, tc.status, tc.body)
+		}
 	}
 }
 

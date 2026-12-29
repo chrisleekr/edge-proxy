@@ -264,6 +264,7 @@ type reqState struct {
 	bodySlow  atomic.Bool // the body read deadline passed
 	bodyBad   atomic.Bool // the body could not be read, such as broken chunk framing
 	bodyWait  atomic.Bool // a body read is waiting on the client
+	bodyRead  atomic.Bool // the body was read to its end
 	// bodies is the budget the body read reserved from, nil in Simulate, and
 	// bodyReserved is what it holds until the upstream has read the body or
 	// finish runs; atomic because the transport releases it from its goroutine.

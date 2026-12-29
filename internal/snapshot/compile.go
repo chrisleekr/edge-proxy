@@ -1612,7 +1612,7 @@ func (v *validator) key(p string, parts []string) {
 	}
 	// A warning: refusing it would stop an upgraded edge loading a version it serves.
 	if attacker && !partner && v.siteWideIP && !v.firmIP {
-		v.warn(p, "keys only on client-controlled values, and no rule matching all requests keyed on ip alone blocks without expiring, so a client can get a fresh counter by changing the value; add ip or jwt_claim, or have a rule matching all requests keyed on ip alone block with no expires_at")
+		v.warn(p, "keys only on client-controlled values, and no rule matching all requests keyed on ip alone blocks without expiring, so a client can get a fresh counter by changing the value; have a rule matching all requests keyed on ip alone block with no expires_at")
 	}
 }
 

@@ -98,6 +98,9 @@ type harness struct {
 	front *httptest.Server
 	app   *httptest.Server
 	logs  *syncBuffer
+	// stopLog ends the harness's own log writer, for a test that asserts what
+	// Run's writer wrote before Run returned.
+	stopLog func()
 	// appHandler is swapped by tests; default echo 200.
 	appHandler http.HandlerFunc
 	mu         sync.Mutex
@@ -139,7 +142,8 @@ func newHarness(t *testing.T, set map[string]string) *harness {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { h.srv.alog.run(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
+	h.stopLog = func() { cancel(); <-done }
+	t.Cleanup(h.stopLog)
 	h.front = httptest.NewServer(h.srv.edge)
 	t.Cleanup(h.front.Close)
 	return h

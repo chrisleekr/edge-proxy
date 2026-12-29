@@ -123,9 +123,11 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 	defer timer.Stop()
 	if rc != nil {
 		// The transport reports a failed exchange only after a pending body
-		// read returns, so a silent client would hold up the answer.
+		// read, or closing an unread body, returns, and both wait on the
+		// client, so a silent one would hold up the answer. After the end of
+		// the body the deadline would break the kept connection instead.
 		defer context.AfterFunc(ctx, func() {
-			if st.bodyWait.Load() {
+			if !st.bodyRead.Load() {
 				_ = rc.SetReadDeadline(time.Unix(1, 0))
 			}
 		})()
@@ -365,6 +367,7 @@ func (b *body) Read(p []byte) (int, error) {
 	switch {
 	case err == nil:
 	case errors.Is(err, io.EOF):
+		b.st.bodyRead.Store(true)
 		_ = b.rc.SetReadDeadline(time.Time{})
 	case errors.As(err, &mbe):
 		b.st.bodyLarge.Store(true)
