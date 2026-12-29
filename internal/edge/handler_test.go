@@ -426,37 +426,31 @@ func TestClientGone(t *testing.T) {
 	}
 }
 
-// A request still in its upstream exchange when SHUTDOWN_TIMEOUT runs out is
-// answered 503 and logged before Run returns, since the process exits then.
-// Left unanswered, net/http would send an empty 200.
+// A request still running when SHUTDOWN_TIMEOUT runs out is answered 503 and
+// logged before Run returns, since the process exits then. Left unanswered,
+// net/http would send an empty 200.
 func TestRequestCutByShutdown(t *testing.T) {
 	for _, tc := range []struct {
-		name                   string
-		uploading, noHandshake bool
+		name                             string
+		uploading, noHandshake, bodyRule bool
 	}{
-		{"waiting on the upstream", false, false},
-		{"still uploading", true, false},
+		{name: "waiting on the upstream"},
+		{name: "still uploading", uploading: true},
 		// The transport has not read the body yet, and closing it unread waits
 		// on the client too.
-		{"still uploading, upstream not connected", true, true},
+		{name: "still uploading, upstream not connected", uploading: true, noHandshake: true},
+		{name: "still uploading a body a rule reads", uploading: true, bodyRule: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testConfig(1)
+			if tc.bodyRule {
+				c = bodyConfig(`http.request.body.size gt 900`)
+			}
 			c.Global.Defaults.BodyReadTimeout = dur(5 * time.Second)
 			admin := newFakeAdmin(t, envelope(c))
 			set := map[string]string{"ADMIN_URL": admin.srv.URL, "EDGE_SERVICE_TOKEN": "t0k", "DRAIN_DELAY": "1ms", "SHUTDOWN_TIMEOUT": "100ms"}
-			entered := make(chan struct{})
 			if tc.noHandshake {
-				up := listen(t)
-				defer up.Close()
-				set["UPSTREAM_URL"] = "https://" + up.Addr().String()
-				go func() {
-					if c, err := up.Accept(); err == nil {
-						defer c.Close()
-						close(entered)
-						<-t.Context().Done()
-					}
-				}()
+				set["UPSTREAM_URL"] = noHandshakeUpstream(t)
 			}
 			h := newHarness(t, set)
 			h.stopLog()
@@ -471,7 +465,6 @@ func TestRequestCutByShutdown(t *testing.T) {
 				body = stalled
 			}
 			h.appHandler = func(w http.ResponseWriter, r *http.Request) {
-				close(entered)
 				_, _ = io.Copy(io.Discard, r.Body)
 				<-r.Context().Done()
 			}
@@ -480,7 +473,12 @@ func TestRequestCutByShutdown(t *testing.T) {
 			done := make(chan error)
 			go func() { done <- h.srv.Run(ctx, pub, in) }()
 			waitFor(t, func() bool { return h.srv.ready() })
-			go func() { <-entered; stop() }()
+			go func() {
+				for h.srv.edge.active.Load() == 0 {
+					time.Sleep(time.Millisecond)
+				}
+				stop()
+			}()
 			req, _ := http.NewRequest("POST", "http://"+pub.Addr().String()+"/", body)
 			req.Host = "api.example.com"
 			req.Header.Set("CloudFront-Viewer-Address", "198.51.100.7:1")
@@ -506,43 +504,74 @@ func TestRequestCutByShutdown(t *testing.T) {
 	}
 }
 
-// A fully sent body leaves nothing to wait for, so an upstream timeout after
-// it does not cost the load balancer its kept connection.
-func TestUpstreamTimeoutKeepsTheConnection(t *testing.T) {
-	h := newHarness(t, nil)
-	h.load(envelope(testConfig(1)))
-	h.appHandler = func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		if r.Method == "POST" {
-			<-r.Context().Done()
+// noHandshakeUpstream accepts connections and never answers the TLS handshake,
+// so the transport never gets to read a request body.
+func noHandshakeUpstream(t *testing.T) string {
+	t.Helper()
+	ln := listen(t)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
 		}
-		_, _ = io.WriteString(w, "upstream ok")
-	}
-	conn, err := net.Dial("tcp", h.front.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	br := bufio.NewReader(conn)
+	}()
+	return "https://" + ln.Addr().String()
+}
+
+// A load balancer sends another client's request on a connection it keeps, and
+// on one the edge's body deadline broke, that request gets an empty 200.
+func TestConnectionAfterUpstreamTimeout(t *testing.T) {
 	const head = " /admin/upload HTTP/1.1\r\nHost: api.example.com\r\nCloudFront-Viewer-Address: 198.51.100.7:1\r\n"
-	for _, tc := range []struct {
-		req    string
-		status int
-		body   string
-	}{
-		{"POST" + head + "Content-Length: 4\r\n\r\nbody", 504, "gateway_timeout"},
-		{"GET" + head + "\r\n", 200, "upstream ok"},
-	} {
-		_, _ = io.WriteString(conn, tc.req)
+	// post sends a complete upload and returns its 504 and the connection.
+	post := func(t *testing.T, h *harness) (*http.Response, net.Conn, *bufio.Reader) {
+		t.Helper()
+		conn, err := net.Dial("tcp", h.front.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_, _ = io.WriteString(conn, "POST"+head+"Content-Length: 4\r\n\r\nbody")
+		br := bufio.NewReader(conn)
 		resp, err := http.ReadResponse(br, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A request on a connection the edge gave up on gets an empty 200.
-		if b, _ := io.ReadAll(resp.Body); resp.StatusCode != tc.status || !strings.Contains(string(b), tc.body) {
-			t.Fatalf("got %d %q, want %d %q", resp.StatusCode, b, tc.status, tc.body)
+		if _, _ = io.Copy(io.Discard, resp.Body); resp.StatusCode != 504 {
+			t.Fatalf("upload got %d, want 504", resp.StatusCode)
 		}
+		return resp, conn, br
 	}
+	t.Run("the upstream read the body, so it stays usable", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.load(envelope(testConfig(1)))
+		h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if r.Method == "POST" {
+				<-r.Context().Done()
+			}
+			_, _ = io.WriteString(w, "upstream ok")
+		}
+		_, conn, br := post(t, h)
+		_, _ = io.WriteString(conn, "GET"+head+"\r\n")
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := readBody(t, resp); resp.StatusCode != 200 || b != "upstream ok" {
+			t.Fatalf("next request got %d %q", resp.StatusCode, b)
+		}
+	})
+	t.Run("the upstream never connected, so it is closed", func(t *testing.T) {
+		h := newHarness(t, map[string]string{"UPSTREAM_URL": noHandshakeUpstream(t)})
+		h.load(envelope(testConfig(1)))
+		if resp, _, _ := post(t, h); !resp.Close {
+			t.Fatal("the connection was kept")
+		}
+	})
 }
 
 // WebSocket upgrades pass through, both directions.

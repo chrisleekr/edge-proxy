@@ -260,11 +260,11 @@ type reqState struct {
 	cause upstreamCause
 	// Atomic because the transport reads the body on its own goroutine, and
 	// the exchange can fail while a read is still waiting on the client.
-	bodyLarge atomic.Bool // the body hit the limit
-	bodySlow  atomic.Bool // the body read deadline passed
-	bodyBad   atomic.Bool // the body could not be read, such as broken chunk framing
-	bodyWait  atomic.Bool // a body read is waiting on the client
-	bodyRead  atomic.Bool // the body was read to its end
+	bodyLarge atomic.Bool  // the body hit the limit
+	bodySlow  atomic.Bool  // the body read deadline passed
+	bodyBad   atomic.Bool  // the body could not be read, such as broken chunk framing
+	bodyWait  atomic.Bool  // a body read is waiting on the client
+	bodyEnd   atomic.Int32 // bodyAtEnd or bodyCut, whichever came first
 	// bodies is the budget the body read reserved from, nil in Simulate, and
 	// bodyReserved is what it holds until the upstream has read the body or
 	// finish runs; atomic because the transport releases it from its goroutine.

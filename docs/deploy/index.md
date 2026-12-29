@@ -144,7 +144,7 @@ Ports: `:8080` for traffic, `:9090` for `/livez`, `/readyz` and `/metrics`. Neve
 
 Because `/readyz` ignores those dependencies, an outage of them can't take edges out of rotation.
 
-On SIGTERM the edge fails `/readyz`, waits `DRAIN_DELAY` for the load balancer to notice, answering with `Connection: close` so it stops reusing connections, then finishes in-flight requests for up to `SHUTDOWN_TIMEOUT`. Requests still waiting on the upstream, or still sending it a body, then get a 503, within 1 second. With tracing on, it then flushes buffered spans for up to `TRACE_SHUTDOWN_TIMEOUT`.
+On SIGTERM the edge fails `/readyz`, waits `DRAIN_DELAY` for the load balancer to notice, answering with `Connection: close` so it stops reusing connections, then finishes in-flight requests for up to `SHUTDOWN_TIMEOUT`. Requests still waiting on the upstream, or still sending their body, then get a 503, within 1 second. With tracing on, it then flushes buffered spans for up to `TRACE_SHUTDOWN_TIMEOUT`.
 
 ### Check it works
 

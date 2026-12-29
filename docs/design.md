@@ -704,7 +704,7 @@ responses:
 1. Fail `/readyz`.
 2. Wait `DRAIN_DELAY`, still serving. Every answer now carries `Connection: close`, so the load balancer drops the connection after the answer instead of sending its next request on it. Without this, `Shutdown` closes a kept connection just as a request arrives, and a proxy built on Go's `http.Transport` [retries that request only when it is idempotent](https://pkg.go.dev/net/http#Transport), so a `POST` fails. A connection that stays idle for all of `DRAIN_DELAY` can still meet that race. A WebSocket handshake is unaffected.
 3. `Shutdown` with `SHUTDOWN_TIMEOUT`.
-4. Cancel the base context, which closes hijacked connections and streams, wait up to 1 second for the requests this cut to be answered and logged, then close every connection. A request still waiting on the upstream, or still sending it a body, is answered 503 (`shutdown`).
+4. Cancel the base context, which closes hijacked connections and streams, wait up to 1 second for the requests this cut to be answered and logged, then close every connection. A request still waiting on the upstream, or still sending its body, is answered 503 (`shutdown`).
 5. With tracing on, wait for the handlers that step 4 ended to record their spans, then flush, all within `TRACE_SHUTDOWN_TIMEOUT`.
 
 Clients must reconnect streams.

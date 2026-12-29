@@ -572,6 +572,7 @@ func (f *fields) readBody(field, key string) *bodyData {
 		rc := http.NewResponseController(st.sw.ResponseWriter)
 		_ = rc.SetReadDeadline(st.start.Add(time.Duration(c.Config.Global.Defaults.BodyReadTimeout)))
 		src := &body{ReadCloser: http.MaxBytesReader(st.sw.ResponseWriter, r.Body, limit), rc: rc, st: st}
+		defer src.cutWhenDone(r.Context())()
 		// Capacity is reserved as bytes arrive, so a sender that has sent nothing
 		// holds one step. The extra byte lets the read see EOF without growing.
 		maxLen := limit

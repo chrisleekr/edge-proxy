@@ -70,6 +70,10 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 	case st.bodyLarge.Load():
 		e.reject(st, kPayloadTooLarge, reasonPayloadTooLarge)
 		return
+	// Before bodySlow, which cutting the read also sets.
+	case errors.Is(context.Cause(r.Context()), errShutdown):
+		e.reject(st, kUnavailable, reasonShutdown)
+		return
 	case st.bodySlow.Load():
 		e.reject(st, kBadRequest, reasonBodyTimeout)
 		return
@@ -98,13 +102,14 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 		st.bodies.held.Add(-b.textRoom)
 		b.textRoom = 0
 	}
-	var rc *http.ResponseController
+	var upload *body
 	if r.ContentLength != 0 && !buffered {
 		// A slow-body client can't hold a connection forever, and the
 		// deadline is cleared at EOF so it never cuts a response stream.
-		rc = http.NewResponseController(st.sw.ResponseWriter)
+		rc := http.NewResponseController(st.sw.ResponseWriter)
 		_ = rc.SetReadDeadline(st.start.Add(time.Duration(st.ver.c.Config.Global.Defaults.BodyReadTimeout)))
-		r.Body = &body{ReadCloser: http.MaxBytesReader(st.sw.ResponseWriter, r.Body, st.set.bodyLimit), rc: rc, st: st}
+		upload = &body{ReadCloser: http.MaxBytesReader(st.sw.ResponseWriter, r.Body, st.set.bodyLimit), rc: rc, st: st}
+		r.Body = upload
 	}
 
 	// The upstream must send response headers within the timeout; the body
@@ -121,16 +126,8 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 		cancel(errUpstreamTimeout)
 	})
 	defer timer.Stop()
-	if rc != nil {
-		// The transport reports a failed exchange only after a pending body
-		// read, or closing an unread body, returns, and both wait on the
-		// client, so a silent one would hold up the answer. After the end of
-		// the body the deadline would break the kept connection instead.
-		defer context.AfterFunc(ctx, func() {
-			if !st.bodyRead.Load() {
-				_ = rc.SetReadDeadline(time.Unix(1, 0))
-			}
-		})()
+	if upload != nil {
+		defer upload.cutWhenDone(ctx)()
 	}
 
 	st.upTimer = timer
@@ -265,6 +262,12 @@ func (e *Edge) proxyError(st *reqState, r *http.Request, err error) {
 	}
 	// ReverseProxy runs ModifyResponse before it checks a 101's Upgrade; the edge writes this response.
 	st.upstream = false
+	// The transport may have drained the body as it closed it, so net/http would
+	// keep a connection whose deadline was cut, and the next request on it would
+	// get an empty 200.
+	if r.ContentLength != 0 && st.bodyEnd.Load() != bodyAtEnd {
+		st.sw.Header().Set("Connection", "close")
+	}
 	var ne net.Error
 	switch {
 	case st.bodyLarge.Load():
@@ -367,7 +370,7 @@ func (b *body) Read(p []byte) (int, error) {
 	switch {
 	case err == nil:
 	case errors.Is(err, io.EOF):
-		b.st.bodyRead.Store(true)
+		b.st.bodyEnd.CompareAndSwap(0, bodyAtEnd)
 		_ = b.rc.SetReadDeadline(time.Time{})
 	case errors.As(err, &mbe):
 		b.st.bodyLarge.Store(true)
@@ -381,6 +384,24 @@ func (b *body) Read(p []byte) (int, error) {
 		b.st.bodyBad.Store(true)
 	}
 	return n, err
+}
+
+// How a request's body ended. The first to be set wins.
+const (
+	bodyAtEnd int32 = iota + 1 // read to its end
+	bodyCut                    // its read deadline was expired
+)
+
+// cutWhenDone expires the read deadline when ctx is done, until the returned
+// stop is called. Reading a body, or closing it unread, waits on the client,
+// so a silent one would hold up the answer. At the end of the body net/http
+// watches the connection for the next request, and the deadline would break it.
+func (b *body) cutWhenDone(ctx context.Context) (stop func() bool) {
+	return context.AfterFunc(ctx, func() {
+		if b.st.bodyEnd.CompareAndSwap(0, bodyCut) {
+			_ = b.rc.SetReadDeadline(time.Unix(1, 0))
+		}
+	})
 }
 
 // bufferSize is the size of every pooled buffer.
