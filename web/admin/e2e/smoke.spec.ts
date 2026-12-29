@@ -1424,6 +1424,42 @@ test('turning the hourly sweep off is saved, shown in the status card, and turne
   await expect(page.getByRole('checkbox', { name: 'Daily review' })).toBeChecked();
 });
 
+test('an autopilot setting changed elsewhere during a save is not saved back over', async () => {
+  await page.goto('/autopilot?tab=settings');
+  const save = async () => {
+    await page.getByRole('button', { name: 'Save autopilot settings' }).click();
+    await confirm('Save autopilot settings');
+  };
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route('**/api/settings/autopilot', async (r) => {
+    if (r.request().method() !== 'PUT') return r.fallback();
+    const response = await r.fetch();
+    // Another tab turns the sweep back on before this page hears of its save.
+    const url = r.request().url();
+    const now = (await (await page.request.get(url)).json()) as object;
+    expect((await page.request.put(url, { data: { ...now, sweep_enabled: true } })).ok()).toBe(true);
+    await held;
+    await r.fulfill({ response });
+  });
+  await page.getByRole('checkbox', { name: 'Hourly sweep' }).uncheck();
+  await save();
+  await page.getByRole('checkbox', { name: 'Daily review' }).uncheck();
+  release();
+  await expect(page.getByRole('checkbox', { name: 'Hourly sweep' })).toBeChecked();
+  await page.unroute('**/api/settings/autopilot');
+  await expect(page.getByRole('checkbox', { name: 'Daily review' })).not.toBeChecked();
+  await save();
+  await expect(page.getByRole('status').filter({ hasText: 'Autopilot settings saved.' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('checkbox', { name: 'Hourly sweep' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Daily review' })).not.toBeChecked();
+  // Later tests rely on the review.
+  await page.getByRole('checkbox', { name: 'Daily review' }).check();
+  await save();
+  await expect(page.getByRole('status').filter({ hasText: 'Autopilot settings saved.' })).toBeVisible();
+});
+
 test('Investigate from a rule opens a case that leads with its answer, and Find opens it by its rule', async () => {
   await page.goto('/rules/rate_limit/login');
   await page.getByRole('button', { name: 'Investigate', exact: true }).click();
@@ -3016,7 +3052,9 @@ test('a rule is tested on live traffic from its page, which marks what matched a
     await expect.poll(running, { timeout: 5000 }).toBeNull();
     await other.goto('/rules/config/block-traversal');
     await other.getByRole('button', { name: 'Test on live traffic', exact: true }).click();
-    await expect.poll(running).not.toBeNull();
+    // Until the page has the test's ID, closing it can't stop the test.
+    await expect(other.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+    expect(await running()).not.toBeNull();
     await other.close({ runBeforeUnload: true });
     await expect.poll(running, { timeout: 5000 }).toBeNull();
     await page.unroute('**/api/capture/*/results');

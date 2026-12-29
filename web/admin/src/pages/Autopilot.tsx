@@ -753,8 +753,14 @@ function SettingsCard({ canManage }: { canManage: boolean }) {
   useLeaveGuard(edit ? 'The autopilot settings have changes that are not saved. Leave and lose them?' : undefined);
   const save = useMutation({
     mutationFn: (sent: Partial<Settings>) => api('PUT', '/api/settings/autopilot', { ...q.data, ...sent }),
-    // Edits made while the save ran stay.
-    onSuccess: (_, sent) => (setEdit((e) => (e === sent ? undefined : e)), qc.invalidateQueries({ queryKey: ['autopilot'] })),
+    onSuccess: (_, sent) => {
+      // Edits made while the save ran stay, without what it saved.
+      setEdit((e) => {
+        const left = Object.entries(e ?? {}).filter(([k, x]) => x !== sent[k]);
+        return left.length ? Object.fromEntries(left) : undefined;
+      });
+      return qc.invalidateQueries({ queryKey: ['autopilot'] });
+    },
   });
   if (!q.data) return <Pending error={q.error} />;
   const v: Settings = { ...q.data, ...edit };

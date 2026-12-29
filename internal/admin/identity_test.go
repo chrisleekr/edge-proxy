@@ -90,13 +90,17 @@ func TestSignedInUserGetsTheLogSearchTemplate(t *testing.T) {
 	}
 }
 
-// A username Postgres can't take as text is a failed login like any other.
+// A username Postgres can't take as text is a failed login like any other,
+// even when the part that audit can store names an account.
 func TestLoginWithUnstorableUsername(t *testing.T) {
 	h := newHarness(t)
-	for _, name := range []string{"a\x00", strings.Repeat("a", 63) + "é"} {
+	h.user("zed", "admin")
+	h.user(strings.Repeat("z", 63), "admin")
+	start := len(h.actions())
+	for _, name := range []string{"zed\x00", strings.Repeat("z", 63) + "é"} {
 		status(t, h.client().do("POST", "/api/auth/login", map[string]string{"username": name, "password": goodPassword}), 401)
 	}
-	if got := h.actions(); !slices.Equal(got, []string{"auth.login.failure a", "auth.login.failure " + strings.Repeat("a", 63)}) {
+	if got := h.actions()[start:]; !slices.Equal(got, []string{"auth.login.failure zed", "auth.login.failure " + strings.Repeat("z", 63)}) {
 		t.Fatalf("audit %q", got)
 	}
 }
@@ -341,8 +345,9 @@ func TestAPITokens(t *testing.T) {
 		users := decode[[]userView](t, root.do("GET", "/api/users", nil))
 		status(t, root.do("PUT", "/api/users/"+users[0].ID+"/roles", map[string]any{"roles": []string{"viewer"}}), 204)
 		status(t, c.do("GET", "/api/users", nil), 403)
-		if me := decode[struct{ Permissions []string }](t, c.do("GET", "/api/auth/me", nil)); len(me.Permissions) != 0 {
-			t.Fatalf("perms %v, want none", me.Permissions)
+		me := c.do("GET", "/api/auth/me", nil)
+		if perms := decode[struct{ Permissions []string }](t, me).Permissions; me.StatusCode != 200 || len(perms) != 0 {
+			t.Fatalf("status %d with perms %v, want 200 with none", me.StatusCode, perms)
 		}
 	})
 	t.Run("an expired token stops working", func(t *testing.T) {

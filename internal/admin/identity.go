@@ -141,8 +141,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	// Audit stores what was tried, bounded. Postgres refuses a NUL or a cut character as text.
-	name := strings.ToLower(in.Username)
-	name = strings.ReplaceAll(strings.ToValidUTF8(name[:min(len(name), 64)], ""), "\x00", "")
+	tried := strings.ToLower(in.Username)
+	name := strings.ReplaceAll(strings.ToValidUTF8(tried[:min(len(tried), 64)], ""), "\x00", "")
 	if !s.throttle(name, s.peer(r)) {
 		return errTooMany
 	}
@@ -151,6 +151,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		WHERE u.username = $1 AND NOT u.disabled`, name).Scan(&userID, &hash)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if name != tried {
+		userID = "" // what is left of the name may be someone else's
 	}
 	if userID == "" {
 		hash = dummyHash // same work as a wrong password, so timing doesn't reveal users
