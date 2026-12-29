@@ -394,7 +394,13 @@ func (p *parser) parseList() ([]string, error) {
 // canonKey lowercases keys of case-insensitive fields (header names).
 func canonKey(field, key string) string {
 	if f, ok := LookupField(field); ok && f.LowerKey {
-		return strings.ToLower(key)
+		// ASCII only: strings.ToLower folds U+212A to "k", which would turn a
+		// key that is not a token into a real header name.
+		b := []byte(key)
+		for i, c := range b {
+			b[i] = lowerASCII(c)
+		}
+		return string(b)
 	}
 	return key
 }

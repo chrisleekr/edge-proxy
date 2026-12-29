@@ -288,6 +288,31 @@ func TestSlowBody(t *testing.T) {
 	}
 }
 
+// A client that stalls its upload past the route's upstream timeout is the
+// slow side: a 400, and nothing counted against the upstream.
+func TestSlowBodyOutlastsUpstreamTimeout(t *testing.T) {
+	h := newHarness(t, nil)
+	c := testConfig(1)
+	c.Global.Defaults.BodyReadTimeout = dur(5 * time.Second)
+	h.load(envelope(c))
+	h.appHandler = func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }
+	pr, pw := io.Pipe()
+	defer pw.Close() // the client stays silent until it has the answer
+	go func() { _, _ = pw.Write([]byte("partial")) }()
+	start := time.Now()
+	resp := h.do("POST", "/admin/upload", pr)
+	resp.Body.Close()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("answered after %s, want about the 1s upstream timeout", took)
+	}
+	if resp.StatusCode != 400 || h.srv.m.rejected[reasonBodyTimeout].Load() != 1 {
+		t.Fatalf("status %d, body_timeout %d", resp.StatusCode, h.srv.m.rejected[reasonBodyTimeout].Load())
+	}
+	if got := upstreamErrors(t, h.srv.store.load().active.stats.counts()); len(got) != 0 {
+		t.Errorf("upstream_errors %v, want none", got)
+	}
+}
+
 // A client body with broken chunk framing is the client's error, a 400,
 // not an upstream failure.
 func TestMalformedChunkedBody(t *testing.T) {
@@ -399,6 +424,176 @@ func TestClientGone(t *testing.T) {
 	if h.srv.m.rejected[reasonClientGone].Load() != 1 {
 		t.Fatal("client_gone not recorded")
 	}
+}
+
+// A request still running when SHUTDOWN_TIMEOUT runs out is answered 503 and
+// logged before Run returns, since the process exits then. Left unanswered,
+// net/http would send an empty 200.
+func TestRequestCutByShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		uploading, noHandshake bool
+		bodyRule               func(c *snapshot.Config) // a rule that reads the body
+	}{
+		{name: "waiting on the upstream"},
+		{name: "still uploading", uploading: true},
+		// The transport has not read the body yet, and closing it unread waits
+		// on the client too.
+		{name: "still uploading, upstream not connected", uploading: true, noHandshake: true},
+		{name: "still uploading a body a rule reads", uploading: true, bodyRule: func(c *snapshot.Config) {
+			c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "large", Expression: mustParse(`http.request.body.size gt 900`), Settings: snapshot.Settings{Block: new("block")}})
+		}},
+		// The edge cut the body, so the client is not refused or banned for it.
+		{name: "still uploading, a rule bans unreadable bodies", uploading: true, bodyRule: func(c *snapshot.Config) {
+			c.ConfigRules = append(c.ConfigRules, snapshot.ConfigRule{ID: "unreadable", Expression: mustParse(`http.request.body.state eq "unparsed"`), Settings: snapshot.Settings{Block: new("block"), Ban: new(dur(time.Hour))}})
+		}},
+		{name: "still uploading, a rate limit needs a body value", uploading: true, bodyRule: func(c *snapshot.Config) {
+			r := rlRule("per-user", `http.request.method eq "POST"`, "sliding_window", 10, "ip", "body_json:user")
+			r.OnMissingKey = "reject"
+			c.RateLimitRules = append(c.RateLimitRules, r)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testConfig(1)
+			if tc.bodyRule != nil {
+				tc.bodyRule(c)
+			}
+			c.Global.Defaults.BodyReadTimeout = dur(5 * time.Second)
+			admin := newFakeAdmin(t, envelope(c))
+			set := map[string]string{"ADMIN_URL": admin.srv.URL, "EDGE_SERVICE_TOKEN": "t0k", "DRAIN_DELAY": "1ms", "SHUTDOWN_TIMEOUT": "100ms"}
+			if tc.noHandshake {
+				set["UPSTREAM_URL"] = noHandshakeUpstream(t)
+			}
+			h := newHarness(t, set)
+			h.stopLog()
+			var body io.Reader
+			if tc.uploading {
+				stalled, client := io.Pipe()
+				// Go's client reports a dropped connection only once its own
+				// body read ends, so a missing answer would hang the test.
+				defer time.AfterFunc(3*time.Second, func() { client.Close() }).Stop()
+				defer client.Close()
+				go func() { _, _ = client.Write([]byte("partial")) }()
+				body = stalled
+			}
+			entered := make(chan struct{})
+			h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+			}
+			pub, in := listen(t), listen(t)
+			ctx, stop := context.WithCancel(t.Context())
+			done := make(chan error)
+			go func() { done <- h.srv.Run(ctx, pub, in) }()
+			waitFor(t, func() bool { return h.srv.ready() })
+			go func() {
+				if tc.noHandshake || tc.bodyRule != nil {
+					// The request never reaches the upstream.
+					for h.srv.edge.active.Load() == 0 {
+						time.Sleep(time.Millisecond)
+					}
+				} else {
+					<-entered
+				}
+				stop()
+			}()
+			req, _ := http.NewRequest("POST", "http://"+pub.Addr().String()+"/", body)
+			req.Host = "api.example.com"
+			req.Header.Set("CloudFront-Viewer-Address", "198.51.100.7:1")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 503 {
+				t.Errorf("client got %d", resp.StatusCode)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if logs := h.logs.String(); !strings.Contains(logs, `"edge.action":"shutdown"`) {
+				t.Errorf("no access line for the cut request when Run returned: %s", logs)
+			}
+			m := h.metrics()
+			if gone, cut := m[`edge_rejected_total{reason="client_gone"}`], m[`edge_rejected_total{reason="shutdown"}`]; gone != 0 || cut != 1 {
+				t.Fatalf("client_gone %v, shutdown %v, want 0 and 1", gone, cut)
+			}
+			if n := h.srv.edge.bans.Len(); n != 0 {
+				t.Fatalf("%d clients banned", n)
+			}
+		})
+	}
+}
+
+// noHandshakeUpstream accepts connections and never answers the TLS handshake,
+// so the transport never gets to read a request body.
+func noHandshakeUpstream(t *testing.T) string {
+	t.Helper()
+	ln := listen(t)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	return "https://" + ln.Addr().String()
+}
+
+// A load balancer sends another client's request on a connection it keeps, and
+// on one the edge's body deadline broke, that request gets an empty 200.
+func TestConnectionAfterUpstreamTimeout(t *testing.T) {
+	const head = " /admin/upload HTTP/1.1\r\nHost: api.example.com\r\nCloudFront-Viewer-Address: 198.51.100.7:1\r\n"
+	// post sends a complete upload and returns its 504 and the connection.
+	post := func(t *testing.T, h *harness) (*http.Response, net.Conn, *bufio.Reader) {
+		t.Helper()
+		conn, err := net.Dial("tcp", h.front.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_, _ = io.WriteString(conn, "POST"+head+"Content-Length: 4\r\n\r\nbody")
+		br := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _ = io.Copy(io.Discard, resp.Body); resp.StatusCode != 504 {
+			t.Fatalf("upload got %d, want 504", resp.StatusCode)
+		}
+		return resp, conn, br
+	}
+	t.Run("the upstream read the body, so it stays usable", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.load(envelope(testConfig(1)))
+		h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if r.Method == "POST" {
+				<-r.Context().Done()
+			}
+			_, _ = io.WriteString(w, "upstream ok")
+		}
+		_, conn, br := post(t, h)
+		_, _ = io.WriteString(conn, "GET"+head+"\r\n")
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := readBody(t, resp); resp.StatusCode != 200 || b != "upstream ok" {
+			t.Fatalf("next request got %d %q", resp.StatusCode, b)
+		}
+	})
+	t.Run("the upstream never connected, so it is closed", func(t *testing.T) {
+		h := newHarness(t, map[string]string{"UPSTREAM_URL": noHandshakeUpstream(t)})
+		h.load(envelope(testConfig(1)))
+		if resp, _, _ := post(t, h); !resp.Close {
+			t.Fatal("the connection was kept")
+		}
+	})
 }
 
 // WebSocket upgrades pass through, both directions.

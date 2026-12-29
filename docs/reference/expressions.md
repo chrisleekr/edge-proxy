@@ -131,7 +131,7 @@ How the edge reads a body, so a value can't hide in a difference from the upstre
 | `eq`, `ne` | string, ip, int | `eq`, `ne` |
 | `contains`, `starts_with`, `ends_with` | string | `contains`, functions |
 | `wildcard`, `strict_wildcard` | string | `wildcard "*.example.com"` (ASCII case-insensitive), `strict wildcard` (case-sensitive) |
-| `in`, `not_in` | string, ip (CIDRs allowed), int | `in {...}`, `not ... in {...}` |
+| `in`, `not_in` | string, ip (CIDRs allowed; an IPv4-mapped IPv6 range must be `/96` or longer, so write a shorter one as the IPv4 range), int | `in {...}`, `not ... in {...}` |
 | `gt`, `ge`, `lt`, `le` | int | |
 | `matches` | string | RE2 regex. Only when the deployment sets `ALLOW_REGEX=true` |
 | `is_true`, `is_false` | bool | bare field, `not field` |

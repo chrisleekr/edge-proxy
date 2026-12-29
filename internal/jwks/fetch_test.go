@@ -137,6 +137,26 @@ func TestGuard(t *testing.T) {
 		{"::ffff:127.0.0.1", true},
 		{"64:ff9b::7f00:1", true}, // NAT64 of 127.0.0.1
 		{"64:ff9b::808:808", false},
+		// Reserved and transition ranges that can route to something internal.
+		{"0.0.0.1", true},
+		{"192.0.0.8", true},
+		{"198.18.0.1", true},
+		{"240.0.0.1", true},
+		{"::127.0.0.1", true},
+		{"::ffff:0:127.0.0.1", true},
+		{"64:ff9b:1::7f00:1", true},
+		{"2001::1", true},
+		{"2002:a9fe:a9fe::1", true}, // 6to4 of 169.254.169.254
+		{"fec0::1", true},
+		{"192.0.2.1", true},
+		{"192.88.99.1", true},
+		{"198.51.100.1", true},
+		{"203.0.113.1", true},
+		{"100::1", true},
+		{"5f00::1", true},
+		{"2001:2::1", true},
+		{"2001:db8::1", true},
+		{"3fff::1", true},
 		{"8.8.8.8", false},
 		{"2001:4860:4860::8888", false},
 	}

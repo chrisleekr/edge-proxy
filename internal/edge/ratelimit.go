@@ -89,6 +89,9 @@ func (e *Edge) rateLimit(st *reqState) bool {
 		pending [maxRateLimitCalls]int
 	)
 	checks, capped, reject := st.planChecks(v, buf[:0])
+	if e.rejectCutBody(st, st.fields.r) {
+		return false
+	}
 	if capped {
 		e.m.rulesCapped.Add(1)
 	}

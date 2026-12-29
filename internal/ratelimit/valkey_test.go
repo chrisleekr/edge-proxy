@@ -416,6 +416,21 @@ func TestConnectedWithoutSlotMap(t *testing.T) {
 	}
 }
 
+// A cluster node that knows no slots (cluster not created yet, or its nodes
+// file was wiped) gives no map to route by: calls take their fail_mode.
+func TestClusterNodeWithoutSlots(t *testing.T) {
+	v := NewValkey(valkey.ClientOption{InitAddress: []string{testenv.ValkeySlotless(t)}}, time.Second, quiet)
+	if err := v.Connect(t.Context()); err == nil {
+		t.Fatal("connect read a slot map from a node that owns no slots")
+	}
+	t.Cleanup(func() { v.client.Load().Close() })
+	out := make([]Outcome, 1)
+	v.Do([]Call{{Key: uniqueKey(t, "noslots"), P: Params{Algo: FixedWindow, Limit: 1, Period: 1000}}}, out)
+	if !errors.Is(out[0].Err, ErrNotConnected) {
+		t.Fatalf("outcome %+v", out[0])
+	}
+}
+
 // A node that refuses SCRIPT LOAD (an ACL without it) doesn't stop the slot
 // map from being read; calls still work through the EVAL fallback.
 func TestScriptLoadRefused(t *testing.T) {

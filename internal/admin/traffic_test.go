@@ -180,12 +180,15 @@ func TestRefusedRequestsCountAsBlocked(t *testing.T) {
 		{"client gone", "AJ", func(c string) string {
 			return geo(c, "edge.action", "client_gone", "http.response.status_code", 0)
 		}, 0},
+		{"cut by shutdown", "AT", func(c string) string {
+			return geo(c, "edge.action", "shutdown", "http.response.status_code", 503)
+		}, 0},
 	}
 	var lines []string
 	for _, tc := range cases {
 		lines = append(lines, tc.line(tc.country))
 	}
-	if got := decode[map[string]int](t, h.shipper().post(lines...)); got["accepted"] != 11 || got["skipped"] != 2 {
+	if got := decode[map[string]int](t, h.shipper().post(lines...)); got["accepted"] != 12 || got["skipped"] != 2 {
 		t.Fatalf("ingest = %v", got)
 	}
 	got := h.traffic(vera, "?minutes=5")

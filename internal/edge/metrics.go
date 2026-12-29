@@ -37,6 +37,7 @@ const (
 	reasonPanic
 	reasonBlocked
 	reasonBanned
+	reasonShutdown
 	numReasons
 )
 
@@ -44,7 +45,7 @@ var reasonNames = [numReasons]string{
 	"overloaded", "streams_overloaded", "untrusted_peer", "ingress_secret",
 	"client_ip", "path", "method", "host", "no_snapshot", "auth", "backstop", "rate_limited", "rate_limit_key",
 	"rate_limit_unavailable",
-	"payload_too_large", "upstream_timeout", "upstream_error", "upstream_tls", "body_timeout", "body_invalid", "client_gone", "panic", "blocked", "banned",
+	"payload_too_large", "upstream_timeout", "upstream_error", "upstream_tls", "body_timeout", "body_invalid", "client_gone", "panic", "blocked", "banned", "shutdown",
 }
 
 // metrics are process-wide counters, exposed on /metrics in Prometheus text
