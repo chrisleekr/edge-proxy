@@ -756,7 +756,7 @@ function SettingsCard({ canManage }: { canManage: boolean }) {
     onSuccess: (_, sent) => {
       // Edits made while the save ran stay, without what it saved.
       setEdit((e) => {
-        const left = Object.entries(e ?? {}).filter(([k, x]) => x !== sent[k]);
+        const left = Object.entries(e ?? {}).filter(([k, x]) => !(k in sent) || x !== sent[k]);
         return left.length ? Object.fromEntries(left) : undefined;
       });
       return qc.invalidateQueries({ queryKey: ['autopilot'] });

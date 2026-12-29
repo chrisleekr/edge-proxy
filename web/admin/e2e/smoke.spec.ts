@@ -1445,10 +1445,16 @@ test('an autopilot setting changed elsewhere during a save is not saved back ove
   await page.getByRole('checkbox', { name: 'Hourly sweep' }).uncheck();
   await save();
   await page.getByRole('checkbox', { name: 'Daily review' }).uncheck();
+  // A cleared number is an edit too, though it has no value.
+  const enforcing = page.getByLabel('Enforce rules at once');
+  const before = await enforcing.inputValue();
+  await enforcing.fill('');
   release();
   await expect(page.getByRole('checkbox', { name: 'Hourly sweep' })).toBeChecked();
   await page.unroute('**/api/settings/autopilot');
   await expect(page.getByRole('checkbox', { name: 'Daily review' })).not.toBeChecked();
+  await expect(enforcing).toHaveValue('');
+  await enforcing.fill(before);
   await save();
   await expect(page.getByRole('status').filter({ hasText: 'Autopilot settings saved.' })).toBeVisible();
   await page.reload();
