@@ -144,6 +144,8 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   const [textBase, setTextBase] = useState<string>();
   const [exprError, setExprError] = useState<unknown>();
   const [asJSON, setAsJSON] = useState(false);
+  // A second click while the text is being parsed would append a new rule twice.
+  const applying = useRef(false);
   const preview = usePreview(query, p?.phase ?? 'config', text);
   const snapshot = JSON.stringify({ ruleID, ast: toAST(query), rest });
   const [initial] = useState(snapshot);
@@ -224,17 +226,23 @@ function Editor({ phase, id, host, start, from }: { phase: string; id: string; h
   // Text is parsed on apply, so a rule typed as text applies without a trip
   // back through the builder.
   const apply = async () => {
+    if (applying.current) return;
+    applying.current = true;
     let expression = toAST(query);
     if (text !== undefined) {
       try {
         expression = (await api<{ ast: Json }>('POST', '/api/expr/parse', { text })).ast;
       } catch (e) {
         setExprError(e);
+        applying.current = false;
         return;
       }
     }
     // The page's other form, which says why the rule is here, saves on its own.
-    if (!leaveOK(unapplied)) return;
+    if (!leaveOK(unapplied)) {
+      applying.current = false;
+      return;
+    }
     const rule: Rule = { id: ruleID, expression, ...rest };
     // An untouched box says nothing about the reason a running save took with it.
     if (why || typedWhy !== undefined) d.setNote(ruleID, why.trim());

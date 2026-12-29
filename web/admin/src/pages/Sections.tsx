@@ -947,8 +947,9 @@ function BanLimits() {
   const [edit, setEdit] = useState<BanSettings>();
   useLeaveGuard(edit && 'The limits on bans set by people have changes that are not saved. Leave and lose them?');
   const save = useMutation({
-    mutationFn: () => api('PUT', '/api/settings/bans', edit),
-    onSuccess: () => (setEdit(undefined), Promise.all([qc.invalidateQueries({ queryKey: ['ban-settings'] }), qc.invalidateQueries({ queryKey: ['bans'] })])),
+    mutationFn: (sent: BanSettings) => api('PUT', '/api/settings/bans', sent),
+    // Edits made while the save ran stay.
+    onSuccess: (_, sent) => (setEdit((e) => (e === sent ? undefined : e)), Promise.all([qc.invalidateQueries({ queryKey: ['ban-settings'] }), qc.invalidateQueries({ queryKey: ['bans'] })])),
   });
   if (!q.data) return <Pending error={q.error} />;
   const v = edit ?? q.data;
@@ -960,7 +961,7 @@ function BanLimits() {
       intro="Limits on the bans people set on the Banned IPs page. How long a rule bans is set in the rule."
       note="A limit applies to the next ban a person sets or changes. Bans that already run keep their end, even past a lower limit."
     >
-      <form onSubmit={(e) => (e.preventDefault(), save.mutate())} className="flex flex-col items-start gap-3">
+      <form onSubmit={(e) => (e.preventDefault(), save.mutate(edit!))} className="flex flex-col items-start gap-3">
         <Labeled label="Longest ban" hint="From 1 minute to 365 days, counted from when the ban is set or changed. Addresses change hands, so put one to block for good in an IP list." issues={[]}>
           <Amount value={v.max_length} units={spanUnits} fallback="d" duration onChange={(x) => setEdit({ ...v, max_length: x })} />
         </Labeled>
@@ -1007,8 +1008,8 @@ function Guard({ canManage }: { canManage: boolean }) {
   const [asJson, setAsJson] = useState(false);
   useLeaveGuard(edit !== undefined || !ok ? 'The rollback guard has changes that are not saved. Leave and lose them?' : undefined);
   const save = useMutation({
-    mutationFn: () => api('PUT', '/api/settings/guard', edit),
-    onSuccess: () => (setEdit(undefined), qc.invalidateQueries({ queryKey: ['guard'] })),
+    mutationFn: (sent: Json) => api('PUT', '/api/settings/guard', sent),
+    onSuccess: (_, sent) => (setEdit((e: Json) => (e === sent ? undefined : e)), qc.invalidateQueries({ queryKey: ['guard'] })),
   });
   if (!q.data) return <Pending error={q.error} />;
   return (
@@ -1044,7 +1045,7 @@ function Guard({ canManage }: { canManage: boolean }) {
           action="Save guard settings"
           confirm="They apply at once to every canary and new publish, without a publish of their own."
           disabled={!canManage || !edit || !ok || save.isPending}
-          onConfirm={() => save.mutate()}
+          onConfirm={() => save.mutate(edit)}
         >
           Save guard settings
         </ConfirmButton>

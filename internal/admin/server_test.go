@@ -252,13 +252,53 @@ func hungPostgres(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// A report's minute is read with the aggregator locked. Read before the
+// lock, a flush could write that minute first, and the late add would then
+// replace the row with its own counts alone.
+func TestStatsReportReadsTheClockUnderTheLock(t *testing.T) {
+	h, _ := published(t)
+	m := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
+	at := m.Add(30 * time.Second)
+	now := func() time.Time {
+		if h.s.agg.mu.TryLock() {
+			h.s.agg.mu.Unlock()
+			t.Error("clock read without the aggregator lock")
+		}
+		return at
+	}
+	h.s.agg.add(now, []edge.StatsCounts{{Version: 1, Requests: 1000, LatencyMS: []uint64{1000}}})
+	at = m.Add(time.Minute)
+	h.s.agg.add(now, []edge.StatsCounts{{Version: 1, Requests: 5, LatencyMS: []uint64{5}}})
+	if err := h.s.flush(t.Context(), m.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var first, second int64
+	if err := h.db.QueryRow(t.Context(), "SELECT sum(requests) FILTER (WHERE minute = $1), sum(requests) FILTER (WHERE minute = $2) FROM edge_stats_minute", m, m.Add(time.Minute)).Scan(&first, &second); err != nil {
+		t.Fatal(err)
+	}
+	if first != 1000 || second != 5 {
+		t.Fatalf("minutes hold %d and %d requests, want 1000 and 5", first, second)
+	}
+}
+
+// A token holder reporting made-up version numbers can't grow the held stats without bound.
+func TestStatsHeldVersionsAreBounded(t *testing.T) {
+	h, _ := published(t)
+	for v := range int64(10 * maxAggKeys) {
+		h.s.agg.add(h.s.now, []edge.StatsCounts{{Version: v, Requests: 1, LatencyMS: []uint64{1}}})
+	}
+	if n := len(h.s.agg.m); n != maxAggKeys {
+		t.Fatalf("holding %d (minute, version) entries, want %d", n, maxAggKeys)
+	}
+}
+
 // With Postgres accepting connections but never answering, shutdown still
 // finishes: the last stats flush gives up instead of hanging the replica.
 func TestShutdownWithPostgresHungFinishes(t *testing.T) {
 	h := newHarness(t)
 	pool := hungPostgres(t)
 	s := NewServer(h.s.cfg, pool, slog.New(slog.DiscardHandler))
-	s.agg.add(s.now(), []edge.StatsCounts{{Version: 1, Requests: 3, LatencyMS: []uint64{3}}})
+	s.agg.add(s.now, []edge.StatsCounts{{Version: 1, Requests: 3, LatencyMS: []uint64{3}}})
 	defer func(d time.Duration) { flushTimeout = d }(flushTimeout)
 	flushTimeout = 200 * time.Millisecond
 
@@ -277,7 +317,7 @@ func TestStatsFlushWithPostgresHungKeepsLoopRunning(t *testing.T) {
 	b := &syncBuffer{}
 	s := NewServer(h.s.cfg, pool, slog.New(slog.NewJSONHandler(b, nil)))
 	// A held minute makes the first tick write stats.
-	s.agg.add(s.now(), []edge.StatsCounts{{Version: 1, Requests: 3, LatencyMS: []uint64{3}}})
+	s.agg.add(s.now, []edge.StatsCounts{{Version: 1, Requests: 3, LatencyMS: []uint64{3}}})
 	defer func(e, d time.Duration) { flushEvery, flushTimeout = e, d }(flushEvery, flushTimeout)
 	flushEvery, flushTimeout = 50*time.Millisecond, 200*time.Millisecond
 

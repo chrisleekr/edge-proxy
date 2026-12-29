@@ -28,12 +28,13 @@ const leaderLock = 0x6c656164 // "lead"
 
 // Job intervals. Variables so tests can shorten them.
 var (
-	leaderRetry   = 10 * time.Second
-	leaderPing    = 5 * time.Second
-	jwksEvery     = 10 * time.Minute // also refreshes the verified crawler ranges
-	auditEvery    = 5 * time.Minute
-	notifyEvery   = time.Minute
-	retentionDays = 30
+	leaderRetry       = 10 * time.Second
+	leaderPing        = 5 * time.Second
+	leaderPingTimeout = 5 * time.Second
+	jwksEvery         = 10 * time.Minute // also refreshes the verified crawler ranges
+	auditEvery        = 5 * time.Minute
+	notifyEvery       = time.Minute
+	retentionDays     = 30
 )
 
 // lead runs background jobs while this replica holds the leader lock.
@@ -78,7 +79,12 @@ func (s *Server) leadOnce(ctx context.Context, dsn string) error {
 			case <-jobs.Done():
 				return
 			case <-t.C:
-				if conn.Ping(jobs) != nil {
+				// A network that drops packets leaves a ping unanswered for
+				// minutes, while Postgres can hand the lock to another replica.
+				ping, cancel := context.WithTimeout(jobs, leaderPingTimeout)
+				err := conn.Ping(ping)
+				cancel()
+				if err != nil {
 					s.log.Warn("leader connection lost; stopping jobs")
 					stop()
 					return
@@ -121,6 +127,8 @@ func (s *Server) runJobs(ctx context.Context) {
 	job(jobJWKS, s.refreshKeys)
 	job(jobVerifiedBots, s.refreshBots)
 	job(jobAudit, s.verifyAudit)
+	// At takeover too: a replica that never leads for a whole day would never prune.
+	job(jobRetention, s.dropOldStats)
 	for {
 		select {
 		case <-ctx.Done():

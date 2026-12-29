@@ -151,7 +151,12 @@ test('a rule built with And and Or survives a trip through text', async () => {
   const root = page.locator('.ruleGroup').first();
   await root.locator('.ruleGroup-addRule').first().click();
   const first = page.locator('.rule').nth(0);
+  // A header name typed first must not follow the condition to a field that
+  // takes none: the server would refuse the rule with no input left to clear.
+  await first.locator('.rule-fields').selectOption('http.request.headers');
+  await first.getByLabel('Key').fill('x-api-key');
   await first.locator('.rule-fields').selectOption('http.request.uri.path');
+  await expect(first.getByLabel('Key')).toHaveCount(0);
   await first.getByLabel('Value').fill('/login');
   await root.locator('.ruleGroup-addGroup').first().click();
   const inner = page.locator('.ruleGroup .ruleGroup');

@@ -988,6 +988,7 @@ func (s *Server) publishTx(ctx context.Context, tx pgx.Tx, p *principal, req pub
 	default:
 		cfg = withOverlay(req.config, prevConfig, req.adopted, s.now())
 	}
+	tests = orEmpty(tests) // a nil slice is stored as NULL, which the column refuses
 	check := func(cfg *snapshot.Config, schema bool) ([]TestResult, error) {
 		compiled, _, err := s.validate(ctx, tx, d, cfg, tests)
 		if err != nil {

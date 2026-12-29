@@ -528,11 +528,17 @@ func (s *Server) runGuard(ctx context.Context) error {
 	}
 	out := guardOutcome{At: now, Decision: decisionInsufficient, Baseline: baseline.Version}
 	if sub.Requests >= g.MinRequests && base.Requests >= g.MinRequests {
-		adoption, err := s.adoption(ctx, subject.Version, now)
+		adoption, reporting, err := s.adoption(ctx, subject.Version, now)
 		if err != nil {
 			return err
 		}
 		out.Signals = evaluate(g, sub, base, changedRules(&baseline.Config, &subject.Config), adoption, now.Sub(started))
+		if !reporting {
+			// The value alone would read as every edge having loaded it.
+			fa := out.Signals["fleet_adoption"]
+			fa.Detail = "no edge reporting"
+			out.Signals["fleet_adoption"] = fa
+		}
 		out.Decision = decisionOK
 		for _, r := range out.Signals {
 			if r.Tripped && out.Decision == decisionOK {
@@ -553,10 +559,12 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
-// previousVersion is the version active before v.
+// previousVersion is the version active before v. A rolled-back version is
+// skipped: an aborted canary never served everyone, and a guard rollback is
+// followed by the version that restored its predecessor.
 func (s *Server) previousVersion(ctx context.Context, v *versionRow) (*versionRow, error) {
 	var prev int64
-	err := s.db.QueryRow(ctx, "SELECT version FROM config_versions WHERE version < $1 AND status IN ('superseded', 'rolled_back') ORDER BY version DESC LIMIT 1", v.Version).Scan(&prev)
+	err := s.db.QueryRow(ctx, "SELECT version FROM config_versions WHERE version < $1 AND status = 'superseded' ORDER BY version DESC LIMIT 1", v.Version).Scan(&prev)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -588,12 +596,16 @@ const judgedOrAfter = "(version = $1 OR version > $1 AND version IN (SELECT vers
 
 // adoption is the share of live edges that loaded version v or an
 // autopilot version after it, which runs v's rules too.
-func (s *Server) adoption(ctx context.Context, v int64, now time.Time) (float64, error) {
+func (s *Server) adoption(ctx context.Context, v int64, now time.Time) (share float64, reporting bool, err error) {
 	var live, have uint64
-	err := s.db.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM unnest(versions) x WHERE x = $1
+	err = s.db.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM unnest(versions) x WHERE x = $1
 		OR x > $1 AND x IN (SELECT version FROM config_versions WHERE source = 'autopilot'))) FROM fleet WHERE last_seen > $2`,
 		v, now.Add(-fleetWindow)).Scan(&live, &have)
-	return ratio(have, live), err
+	// Silence, as after admin was unreachable, is not evidence that the version failed to load.
+	if live == 0 {
+		return 1, false, err
+	}
+	return ratio(have, live), true, err
 }
 
 // act records the outcome and, for a tripped rollback signal, aborts the

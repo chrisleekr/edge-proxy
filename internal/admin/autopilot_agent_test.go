@@ -295,6 +295,13 @@ func TestAutopilotPolicy(t *testing.T) {
 			t.Fatalf("proposal %+v", p)
 		}
 	})
+	t.Run("an action that is none of the three is refused with what to send", func(t *testing.T) {
+		h, pub, agent := autopilotHarness(t)
+		_, cs := agentCase(t, h, pub, agent)
+		if _, why := callTool(t, cs, "propose", proposal("block", "login-stuffing", loginRule())); !strings.Contains(why, "action is add_sensor, enforce or retire") {
+			t.Fatalf("refusal %q", why)
+		}
+	})
 	t.Run("an enforce ttl that ends before observe_for does is refused when proposed", func(t *testing.T) {
 		h, pub, agent := autopilotHarness(t)
 		pub.setAutopilot(map[string]any{"observe_for": "30m"})

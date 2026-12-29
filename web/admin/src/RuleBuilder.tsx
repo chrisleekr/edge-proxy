@@ -331,6 +331,16 @@ export function RuleBuilder({ schema, phase, query, onChange }: { schema: Schema
     return schema.operators.filter((o) => o.types.includes(f?.type ?? '') && (!f?.exact || ['eq', 'in'].includes(o.negates ?? o.name)));
   };
   const context: Ctx = { schema };
+  // A field change keeps the old key, which the server refuses on a field that takes none.
+  const dropKeys = (g: RuleGroupType): RuleGroupType => ({
+    ...g,
+    rules: g.rules.map((r) => {
+      if ('rules' in r) return dropKeys(r);
+      if (byName.get(r.field)?.keyed !== false) return r;
+      const { key: _, ...rest } = r as typeof r & { key?: string };
+      return rest;
+    }),
+  });
   return (
     <QueryBuilderDnD dnd={dnd}>
       <QueryBuilder
@@ -360,7 +370,7 @@ export function RuleBuilder({ schema, phase, query, onChange }: { schema: Schema
         controlClassnames={{ queryBuilder: 'queryBuilder-branches queryBuilder-responsive' }}
         context={context}
         query={query}
-        onQueryChange={onChange}
+        onQueryChange={(q) => onChange(dropKeys(q))}
         showNotToggle
         resetOnFieldChange
         resetOnOperatorChange

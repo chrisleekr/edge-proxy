@@ -88,6 +88,25 @@ func TestAutopilotRemovalsAreNeverHeldBack(t *testing.T) {
 		}
 		h.wantMetrics(`admin_autopilot_policy_rejections_total{reason="deployment"} 1`)
 	})
+	// Live rules leave out verified crawlers, which admin can no longer check
+	// once its sources are gone, so a renewal is refused. Edges still can.
+	t.Run("a refused renewal still lets a guard rollback out in the same tick", func(t *testing.T) {
+		h, pub, agent := autopilotHarnessWith(t, map[string]string{"VERIFIED_BOT_SOURCES": "https://bots.example.com/googlebot.json"})
+		sensor := liveRule(t, h, pub, agent, proposal("add_sensor", "account-watch", agentRule(`http.request.uri.path eq "/account"`, "ip")))
+		h.advance(37 * time.Minute)
+		id := enforcingRule(t, h, pub, agent)
+		h.advance(3 * time.Minute)
+		// 46 minutes into the sensor's 1h ttl, so its renewal is due.
+		h.s.cfg.Deployment.VerifiedBots = false
+		ruleMinutes(h, pub, 3, 1_000, 1_000, 400, 0, id, "[]")
+		h.tick()
+		if _, live := liveRuleIn(pub.active().Config, id); live || ruleState(t, h, id) != "rolled_back" {
+			t.Fatalf("rule %s, still live %v", ruleState(t, h, id), live)
+		}
+		if _, live := liveRuleIn(pub.active().Config, sensor); !live {
+			t.Fatal("the sensor went with it")
+		}
+	})
 }
 
 // Admin checks the addresses an enforce rule would block, as the edge

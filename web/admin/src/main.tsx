@@ -1,4 +1,4 @@
-import { QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Problem } from './api';
@@ -14,6 +14,12 @@ const qc: QueryClient = new QueryClient({
     // form. 'me' itself is skipped, since App already handles its 401.
     onError: (e, q) => {
       if (e instanceof Problem && e.status === 401 && q.queryKey[0] !== 'me') void qc.invalidateQueries({ queryKey: ['me'] });
+    },
+  }),
+  mutationCache: new MutationCache({
+    // A wrong password is a 401 too: with nobody signed in, refetching 'me' would replace the sign-in form and lose its error.
+    onError: (e) => {
+      if (e instanceof Problem && e.status === 401 && qc.getQueryData(['me'])) void qc.invalidateQueries({ queryKey: ['me'] });
     },
   }),
 });

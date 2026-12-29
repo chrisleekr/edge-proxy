@@ -140,10 +140,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
+	// Audit stores what was tried, bounded. Postgres refuses a NUL or a cut character as text.
 	name := strings.ToLower(in.Username)
-	if len(name) > 64 {
-		name = name[:64] // audit stores what was tried, bounded
-	}
+	name = strings.ReplaceAll(strings.ToValidUTF8(name[:min(len(name), 64)], ""), "\x00", "")
 	if !s.throttle(name, s.peer(r)) {
 		return errTooMany
 	}

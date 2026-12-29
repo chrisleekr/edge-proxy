@@ -965,6 +965,10 @@ func (s *Server) propose(ctx context.Context, call *mcpCall, in proposeIn) (*pro
 	if len(in.Rationale) > 4000 || len(in.Evidence) > 32<<10 {
 		return nil, fail(http.StatusUnprocessableEntity, "rationale is at most 4000 characters and evidence at most 32 KiB")
 	}
+	// The tool call is not checked against its schema, and the column refuses any other action.
+	if !slices.Contains(proposalActions[:], in.Action) {
+		return nil, fail(http.StatusUnprocessableEntity, "action is add_sensor, enforce or retire")
+	}
 	if err := in.sortNotes(); err != nil {
 		return nil, err
 	}

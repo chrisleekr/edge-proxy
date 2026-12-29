@@ -561,6 +561,23 @@ const opFields: Record<string, string[]> = {
   forward: ['mode', 'names'],
 };
 
+// The raw text is kept while typing, since the parsed names drop a trailing comma or space.
+function NamesInput({ names, onChange }: { names: string[]; onChange: (names: string[]) => void }) {
+  const [raw, setRaw] = useState<string>();
+  return (
+    <input
+      className="max-w-md"
+      value={raw ?? names.join(', ')}
+      onChange={(e) => {
+        setRaw(e.target.value);
+        onChange(e.target.value.split(',').map((n) => n.trim()).filter(Boolean));
+      }}
+      // Operations are keyed by position, so kept text would follow a move or removal.
+      onBlur={() => setRaw(undefined)}
+    />
+  );
+}
+
 function HeaderOpsForm({ value, onChange, choices, at }: { value: JsonObject; onChange: (v: JsonObject) => void; choices: RuleChoices; at: At }) {
   const ops = (Array.isArray(value.ops) ? value.ops : []) as JsonObject[];
   const setOps = (o: JsonObject[]) => onChange({ ...value, ops: o });
@@ -633,15 +650,7 @@ function HeaderOpsForm({ value, onChange, choices, at }: { value: JsonObject; on
               </Labeled>
               {op.mode !== 'all' && (
                 <Labeled label="Headers" hint="Names separated by commas, such as accept, authorization." issues={at(`ops[${i}].names`)}>
-                  <input
-                    className="max-w-md"
-                    value={((op.names as string[] | undefined) ?? []).join(', ')}
-                    onChange={(e) => {
-                      const names = e.target.value.split(',').map((n) => n.trim());
-                      // Keep a trailing empty entry while typing, so the comma stays.
-                      setOp(i, setField(op, 'names', names.length === 1 && names[0] === '' ? undefined : names));
-                    }}
-                  />
+                  <NamesInput names={(op.names as string[] | undefined) ?? []} onChange={(names) => setOp(i, setField(op, 'names', names.length ? names : undefined))} />
                 </Labeled>
               )}
             </>

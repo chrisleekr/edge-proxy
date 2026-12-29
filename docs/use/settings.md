@@ -174,7 +174,7 @@ Each signal has a mode: **Roll back** (`rollback`), **Alert only** (`alert`) or 
 
 | Signal | UI label | Default mode | Default thresholds | Bounds | Trips when |
 |---|---|---|---|---|---|
-| `fleet_adoption` | **Edges loading the version** | Roll back | `min_ratio` 0.9, `after` 2m | `min_ratio` above 0 and at most 1 (**Minimum share of edges**); `after` not negative (**Allowed time to load**) | Under `min_ratio` of reporting edges have loaded the version once `after` has passed |
+| `fleet_adoption` | **Edges loading the version** | Roll back | `min_ratio` 0.9, `after` 2m | `min_ratio` above 0 and at most 1 (**Minimum share of edges**); `after` not negative (**Allowed time to load**) | Under `min_ratio` of reporting edges have loaded the version once `after` has passed. With no edge reporting, the signal does not trip |
 | `edge_5xx_ratio` | **Edge 5xx** | Roll back | `factor` 2, `floor` 0.01 | `factor` at least 1 (**Times the old share**); `floor` 0 to 1 (**Never below**) | The 5xx responses the edge sends itself are over `factor` times their share on the old version and over `floor` of requests |
 | `upstream_5xx_ratio` | **Upstream 5xx** | Roll back | `factor` 2, `floor` 0.02 | As `edge_5xx_ratio` | The 5xx responses from upstreams are over `factor` times their old share and over `floor` of requests |
 | `changed_rule_limited_ratio` | **A changed rate limit rule blocking** | Roll back | `max_ratio` 0.05, `max_vs_shadow` 3 | `max_ratio` above 0 and at most 1 (**Cap on requests blocked**); `max_vs_shadow` at least 1 (**Times its log only count**) | A rule the version added or changed blocks over `max_ratio` of the requests it checks, or over `max_vs_shadow` times the share it found while set to log only |

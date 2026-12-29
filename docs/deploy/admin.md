@@ -123,7 +123,7 @@ These are not configurable:
 |---|---|
 | Sign-in throttle | 10 sign-in attempts per 15 minutes per user and IP; 100 per user; 100 per IP. An IP the user signed in from in the last 30 days (remembered in memory by each admin replica) skips the per-user budget, so attackers can't lock users out |
 | User token lifetime | At most 365 days |
-| Background jobs | Run on one replica, chosen by a Postgres advisory lock. A second replica takes over within about 10 seconds after the leader's database connection closes |
+| Background jobs | Run on one replica, chosen by a Postgres advisory lock. A second replica takes over within about 10 seconds after the leader's database connection closes. A leader that gets no answer from Postgres for 5 seconds stops its jobs |
 | JWKS refresh | Every 10 minutes |
 | Shutdown | On SIGTERM admin keeps serving for `DRAIN_DELAY` (5s), then in-flight requests get up to 10 seconds and buffered stats up to 5 seconds to be written. Set the termination grace period above the sum, plus `TRACE_SHUTDOWN_TIMEOUT` (5s) with tracing on |
 | Audit verification | Incremental every 5 minutes, full every 24 hours |

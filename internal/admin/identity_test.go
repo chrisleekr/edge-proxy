@@ -90,6 +90,17 @@ func TestSignedInUserGetsTheLogSearchTemplate(t *testing.T) {
 	}
 }
 
+// A username Postgres can't take as text is a failed login like any other.
+func TestLoginWithUnstorableUsername(t *testing.T) {
+	h := newHarness(t)
+	for _, name := range []string{"a\x00", strings.Repeat("a", 63) + "é"} {
+		status(t, h.client().do("POST", "/api/auth/login", map[string]string{"username": name, "password": goodPassword}), 401)
+	}
+	if got := h.actions(); !slices.Equal(got, []string{"auth.login.failure a", "auth.login.failure " + strings.Repeat("a", 63)}) {
+		t.Fatalf("audit %q", got)
+	}
+}
+
 // Unknown user and wrong password look the same to the client.
 func TestLoginFailuresLookAlike(t *testing.T) {
 	h := newHarness(t)
@@ -330,6 +341,9 @@ func TestAPITokens(t *testing.T) {
 		users := decode[[]userView](t, root.do("GET", "/api/users", nil))
 		status(t, root.do("PUT", "/api/users/"+users[0].ID+"/roles", map[string]any{"roles": []string{"viewer"}}), 204)
 		status(t, c.do("GET", "/api/users", nil), 403)
+		if me := decode[struct{ Permissions []string }](t, c.do("GET", "/api/auth/me", nil)); len(me.Permissions) != 0 {
+			t.Fatalf("perms %v, want none", me.Permissions)
+		}
 	})
 	t.Run("an expired token stops working", func(t *testing.T) {
 		tok := mint(map[string]any{"name": "short", "kind": "user", "scopes": []string{"config.read"}, "expires_in": "1h"})

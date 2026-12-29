@@ -6,10 +6,14 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -120,6 +124,9 @@ func TestLeaderLock(t *testing.T) {
 	_ = holder.Close(ctx)
 	waitFor(t, func() bool { return leaderLockFree(t, h) })
 
+	// Stats past retention are pruned at takeover, not only after a day of leading.
+	h.putStats(1, 1, 10, 0, 0, []int64{10}, "[]", "[]")
+	h.advance(31 * 24 * time.Hour)
 	logs := leaderLogs(h)
 	jobs, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -127,6 +134,13 @@ func TestLeaderLock(t *testing.T) {
 	// The anchor is logged after the JWKS refresh, so seeing it means both
 	// startup jobs ran.
 	waitFor(t, func() bool { return logs.count(`"msg":"audit anchor"`) == 1 })
+	waitFor(t, func() bool {
+		var n int
+		if err := h.db.QueryRow(ctx, "SELECT count(*) FROM edge_stats_minute").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 0
+	})
 	stop()
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -260,6 +274,73 @@ func TestLeaderStepDownWaitsForPing(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A network that drops packets without closing the connection leaves a ping
+// unanswered. The replica must stop its jobs, since Postgres can drop the
+// session and hand the lock to another replica meanwhile.
+func TestLeaderStepsDownWhenThePingHangs(t *testing.T) {
+	h := newHarness(t)
+	logs := leaderLogs(h)
+	defer func(every, timeout time.Duration) { leaderPing, leaderPingTimeout = every, timeout }(leaderPing, leaderPingTimeout)
+	leaderPing, leaderPingTimeout = 50*time.Millisecond, 500*time.Millisecond
+
+	dsn, err := url.Parse(h.s.cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postgres := dsn.Host
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	dsn.Host = ln.Addr().String()
+	var dropping atomic.Bool
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", postgres)
+			if err != nil {
+				client.Close()
+				return
+			}
+			t.Cleanup(func() { client.Close(); server.Close() })
+			go func() { _, _ = io.Copy(client, server) }()
+			go func() {
+				buf := make([]byte, 4096)
+				for {
+					n, err := client.Read(buf)
+					if err != nil {
+						return
+					}
+					if !dropping.Load() {
+						_, _ = server.Write(buf[:n])
+					}
+				}
+			}()
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.s.leadOnce(ctx, dsn.String()) }()
+	waitFor(t, func() bool { return logs.count(`"msg":"audit anchor"`) == 1 })
+	dropping.Store(true)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("still leading with its connection dead")
 	}
 }
 
