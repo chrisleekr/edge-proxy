@@ -141,7 +141,7 @@ The edge forwards every request it allows to one upstream: the load balancer or 
 |---|---|---|
 | `ADMIN_URL` | none | Admin base URL. At least one of `ADMIN_URL`, `SNAPSHOT_CACHE_PATH` or `BOOTSTRAP_PATH` is required |
 | `EDGE_SERVICE_TOKEN` or `EDGE_SERVICE_TOKEN_FILE` | required with `ADMIN_URL` | An edge token created in admin, or the deployment's own token when admin reads the same file through its `EDGE_SERVICE_TOKEN_FILE`. Set one, not both. Prefer the file form, mounted from a secret |
-| `POLL_INTERVAL` | `5s` | How often to poll admin. Backs off to about a minute while admin fails |
+| `POLL_INTERVAL` | `5s` | How often to poll admin. Backs off to about a minute while admin fails, or stays at the interval when that is longer |
 | `SNAPSHOT_CACHE_PATH` | none | Where to keep the last good policy, so a restart works without admin |
 | `BOOTSTRAP_PATH` | none | A policy file exported from admin, used when admin and the cache both fail |
 | `BOOTSTRAP_MAX_AGE` | `168h` | A bootstrap file older than this is refused |
@@ -150,7 +150,7 @@ The edge forwards every request it allows to one upstream: the load balancer or 
 | `INSTANCE` | hostname | The name shown in **Fleet** |
 | `JWKS_ALLOWED_HOSTS` | none | JWKS hosts (as in the URL) allowed to resolve to private addresses. JWKS URLs are entered in admin, so every JWKS fetch goes through the SSRF (server-side request forgery) guard, described below |
 
-**`JWKS_ALLOWED_HOSTS` and the SSRF guard:** a fetch is HTTPS only, uses no proxy and follows redirects only to the same host. Except for the listed hosts, it is also refused when the address actually dialed is loopback, private, link-local (cloud metadata), shared (`100.64.0.0/10`), multicast, unspecified, or a NAT64 (`64:ff9b::/96`) form of one of those.
+**`JWKS_ALLOWED_HOSTS` and the SSRF guard:** a fetch is HTTPS only, uses no proxy and follows redirects only to the same host. Except for the listed hosts, it is also refused when the address actually dialed is loopback, private, link-local (cloud metadata), shared (`100.64.0.0/10`), multicast, unspecified, reserved (`0.0.0.0/8`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `240.0.0.0/4`), IPv6 outside `2000::/3`, an IPv6 special-purpose block inside it (`2001::/23`, `2001:db8::/32`, `2002::/16`, `3fff::/20`), or a NAT64 (`64:ff9b::/96`) form of one of those.
 
 ## Valkey
 

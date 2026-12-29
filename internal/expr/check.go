@@ -354,7 +354,11 @@ func literalProblem(f FieldDef, op OpDef, s string, inList bool) string {
 			return ""
 		}
 		if inList {
-			if _, err := netip.ParsePrefix(s); err == nil {
+			if p, err := netip.ParsePrefix(s); err == nil {
+				// Requests are matched unmapped, and only /96 or longer converts to an IPv4 range.
+				if p.Addr().Is4In6() && p.Bits() < 96 {
+					return fmt.Sprintf("%q can never match an IPv4 client: write the IPv4 range", s)
+				}
 				return ""
 			}
 			return fmt.Sprintf("%q is not an IP address or CIDR range", s)

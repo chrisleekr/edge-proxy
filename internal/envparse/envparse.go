@@ -7,6 +7,7 @@ package envparse
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -97,7 +98,8 @@ func (p *Parser) Fraction(name string, def float64) float64 {
 		return def
 	}
 	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || f < 0 || f > 1 {
+	// NaN parses without error and fails neither comparison.
+	if err != nil || math.IsNaN(f) || f < 0 || f > 1 {
 		p.Fail(name, fmt.Sprintf("%q must be a number from 0 to 1", v))
 		return def
 	}

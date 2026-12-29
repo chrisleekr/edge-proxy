@@ -427,7 +427,7 @@ Every rule then follows its `fail_mode`.
 
 ## Rules that keep limits honest
 
-- **Attacker-controlled keys need a partner.** A rule whose key includes `header`, `cookie`, `query`, `body_json`, `body_form`, `host`, `method` or `ja4` is rejected unless the key also has `ip` or `jwt_claim`, or a site-wide rule keyed on `ip` exists that counts requests in Valkey (not `distinct`). Otherwise a client could rotate the value to get a fresh counter.
+- **Attacker-controlled keys need a partner.** A rule whose key includes `header`, `cookie`, `query`, `body_json`, `body_form`, `host`, `method` or `ja4` is rejected unless the key also has `ip` or `jwt_claim`, or a site-wide rule keyed on `ip` exists that counts requests in Valkey (not `distinct`). If no such rule both blocks and has no `expires_at`, saving gives a warning, since one that only logs or has expired stops nobody. Otherwise a client could rotate the value to get a fresh counter.
 - **JWT claims count only after the token verified.**
 - **Repeated headers, cookies and query arguments use the first value,** so a client can't get a fresh count by adding another after it. Body fields follow [their own rule](#how-the-value-is-read).
 

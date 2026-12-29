@@ -256,11 +256,14 @@ type reqState struct {
 	// upErr is why the upstream exchange failed, and cause its class, for
 	// the access line. The writer goroutine formats it, so the request path
 	// keeps only the value.
-	upErr     error
-	cause     upstreamCause
-	bodyLarge bool // the body hit the limit
-	bodySlow  bool // the body read deadline passed
-	bodyBad   bool // the body could not be read, such as broken chunk framing
+	upErr error
+	cause upstreamCause
+	// Atomic because the transport reads the body on its own goroutine, and
+	// the exchange can fail while a read is still waiting on the client.
+	bodyLarge atomic.Bool // the body hit the limit
+	bodySlow  atomic.Bool // the body read deadline passed
+	bodyBad   atomic.Bool // the body could not be read, such as broken chunk framing
+	bodyWait  atomic.Bool // a body read is waiting on the client
 	// bodies is the budget the body read reserved from, nil in Simulate, and
 	// bodyReserved is what it holds until the upstream has read the body or
 	// finish runs; atomic because the transport releases it from its goroutine.

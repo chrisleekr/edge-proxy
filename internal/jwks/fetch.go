@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -61,6 +62,25 @@ var ErrNonPublic = errors.New("non-public address")
 var (
 	cgnat = netip.MustParsePrefix("100.64.0.0/10") // shared address space, internal in many clouds
 	nat64 = netip.MustParsePrefix("64:ff9b::/96")  // embeds an IPv4 address
+	// Global unicast IPv6 is allocated only from 2000::/3; anything else is
+	// reserved, local or a transition form.
+	globalV6 = netip.MustParsePrefix("2000::/3")
+	// Special-purpose blocks the standard library counts as global unicast.
+	// Labs, tunnels and translators can route them to internal hosts.
+	reserved = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),    // documentation
+		netip.MustParsePrefix("192.88.99.0/24"),  // 6to4 relay
+		netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+		netip.MustParsePrefix("198.51.100.0/24"), // documentation
+		netip.MustParsePrefix("203.0.113.0/24"),  // documentation
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("2001::/23"),     // protocol assignments: Teredo, benchmarking, ORCHID
+		netip.MustParsePrefix("2001:db8::/32"), // documentation
+		netip.MustParsePrefix("2002::/16"),     // 6to4
+		netip.MustParsePrefix("3fff::/20"),     // documentation
+	}
 )
 
 func guard(_, address string, _ syscall.RawConn) error {
@@ -81,7 +101,10 @@ func blocked(a netip.Addr) bool {
 		b := a.As16()
 		a = netip.AddrFrom4([4]byte(b[12:]))
 	}
-	return !a.IsGlobalUnicast() || a.IsPrivate() || cgnat.Contains(a)
+	if !a.IsGlobalUnicast() || a.IsPrivate() || cgnat.Contains(a) || a.Is6() && !globalV6.Contains(a) {
+		return true
+	}
+	return slices.ContainsFunc(reserved, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
 // Fetch GETs a JWKS URL and returns the body, at most MaxBytes.

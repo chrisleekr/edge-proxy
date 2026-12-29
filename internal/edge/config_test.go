@@ -229,6 +229,7 @@ func TestLoadConfigRejects(t *testing.T) {
 		{"days are not a Go duration", map[string]string{"BOOTSTRAP_MAX_AGE": "7d"}, "such as 30s or 168h"},
 		{"zero in-flight cap", map[string]string{"MAX_INFLIGHT": "0"}, "MAX_INFLIGHT"},
 		{"sample rate over 1", map[string]string{"LOG_SAMPLE_RATE": "2"}, "LOG_SAMPLE_RATE"},
+		{"sample rate that is not a number", map[string]string{"LOG_SAMPLE_RATE": "NaN"}, "LOG_SAMPLE_RATE"},
 		{"valkey URL with a bad port", map[string]string{"VALKEY_URL": "redis://u:s3cret@vk:notaport"}, `VALKEY_URL: invalid port ":notaport"`},
 		{"valkey URL with an unknown scheme", map[string]string{"VALKEY_URL": "http://vk:6379"}, "VALKEY_URL: valkey: invalid URL scheme"},
 		{"zero expected replicas", map[string]string{"EXPECTED_REPLICAS": "0"}, "EXPECTED_REPLICAS"},

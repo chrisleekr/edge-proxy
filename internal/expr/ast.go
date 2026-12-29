@@ -25,7 +25,11 @@ type Node struct {
 }
 
 // IsGroup reports whether n is a group rather than a single comparison.
-func (n Node) IsGroup() bool { return n.Field == "" }
+// A node with any condition field is a condition: read as a group it would
+// lose them and match every request.
+func (n Node) IsGroup() bool {
+	return n.Field == "" && n.Key == "" && n.Operator == "" && n.Value.IsZero()
+}
 
 // True returns the expression that matches every request ("All incoming requests").
 func True() Node { return Node{Combinator: "and"} }

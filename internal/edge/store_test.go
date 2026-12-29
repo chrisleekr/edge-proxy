@@ -312,6 +312,13 @@ func TestPollDelay(t *testing.T) {
 			}
 		}
 	}
+	// An interval above the backoff cap is kept, not cut to the cap.
+	p.cfg.PollInterval = 5 * time.Minute
+	for _, failures := range []int{0, 3} {
+		if d := p.delay(failures); d < 4*time.Minute || d > 6*time.Minute {
+			t.Fatalf("failures %d: delay %s outside ±20%% of 5m", failures, d)
+		}
+	}
 }
 
 // A cache write failure is logged; serving continues.

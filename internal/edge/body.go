@@ -616,7 +616,7 @@ func (f *fields) readBody(field, key string) *bodyData {
 		// Forward exactly the bytes the rules saw; the framing is left as sent.
 		r.Body = &heldBody{data: bytes.NewReader(data), st: st}
 		switch {
-		case st.bodyLarge:
+		case st.bodyLarge.Load():
 			b.state, b.size = bodyOversize, limit+1
 		case err != nil:
 			b.state, b.size = bodyUnparsed, int64(len(data))

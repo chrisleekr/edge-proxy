@@ -65,6 +65,40 @@ func Valkey(t testing.TB) string {
 	return standaloneAddr
 }
 
+// ValkeySlotless returns host:port of a cluster-enabled Valkey that owns no
+// slots, as a node is before the cluster is created or after it lost its
+// nodes file.
+func ValkeySlotless(t testing.TB) string {
+	t.Helper()
+	ctx := context.Background() //nolint:usetesting // stopped in Cleanup, after t.Context is cancelled
+	ports, err := freePorts(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same port inside and outside: the client dials the address the node announces.
+	// The bus port is fixed because its default, port+10000, is past 65535 for an ephemeral port.
+	port := strconv.Itoa(ports[0])
+	c, err := testcontainers.Run(ctx, ValkeyImage,
+		testcontainers.WithExposedPorts(port+"/tcp"),
+		testcontainers.WithCmd("valkey-server", "--port", port, "--cluster-port", "16379", "--save", "", "--appendonly", "no", "--cluster-enabled", "yes"),
+		testcontainers.WithHostConfigModifier(func(h *container.HostConfig) {
+			h.PortBindings = network.PortMap{network.MustParsePort(port + "/tcp"): []network.PortBinding{{HostPort: port}}}
+		}),
+		testcontainers.WithWaitStrategy(wait.ForListeningPort(port+"/tcp").WithStartupTimeout(time.Minute)),
+	)
+	if c != nil {
+		t.Cleanup(func() { _ = c.Terminate(context.Background()) }) //nolint:usetesting // t.Context is already cancelled when Cleanup runs
+	}
+	if err != nil {
+		t.Fatalf("start valkey: %v", err)
+	}
+	host, err := hostOf(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return net.JoinHostPort(host, port)
+}
+
 // Cluster is a three-primary Valkey Cluster in one container. Each node
 // listens on the same port inside and outside the container and announces
 // the Docker host, so clients follow CLUSTER SLOTS without NAT tricks.

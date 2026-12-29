@@ -17,7 +17,12 @@ import (
 	"time"
 )
 
-var errUpstreamTimeout = errors.New("upstream response headers timed out")
+var (
+	errUpstreamTimeout = errors.New("upstream response headers timed out")
+	// errBodyStalled is the same deadline passing while the client still owed body bytes.
+	errBodyStalled = errors.New("client body stalled past the upstream timeout")
+	errShutdown    = errors.New("the edge is shutting down")
+)
 
 // upstreamRoots is nil (the system pool) except in tests.
 var upstreamRoots *x509.CertPool
@@ -62,13 +67,13 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 	}
 	// A failed buffered read consumed part of the body, so it can't be forwarded.
 	switch {
-	case st.bodyLarge:
+	case st.bodyLarge.Load():
 		e.reject(st, kPayloadTooLarge, reasonPayloadTooLarge)
 		return
-	case st.bodySlow:
+	case st.bodySlow.Load():
 		e.reject(st, kBadRequest, reasonBodyTimeout)
 		return
-	case st.bodyBad:
+	case st.bodyBad.Load():
 		e.reject(st, kBadRequest, reasonBodyInvalid)
 		return
 	}
@@ -105,7 +110,15 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 	// may then stream for as long as it needs (SSE, downloads).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	timer := time.AfterFunc(st.set.upstreamTimeout, func() { cancel(errUpstreamTimeout) })
+	timer := time.AfterFunc(st.set.upstreamTimeout, func() {
+		// The upstream can't answer a body it has not been sent, so a read
+		// still waiting on the client is the client's delay.
+		if st.bodyWait.Load() {
+			cancel(errBodyStalled)
+			return
+		}
+		cancel(errUpstreamTimeout)
+	})
 	defer timer.Stop()
 
 	st.upTimer = timer
@@ -242,19 +255,22 @@ func (e *Edge) proxyError(st *reqState, r *http.Request, err error) {
 	st.upstream = false
 	var ne net.Error
 	switch {
-	case st.bodyLarge:
+	case st.bodyLarge.Load():
 		e.reject(st, kPayloadTooLarge, reasonPayloadTooLarge)
-	case st.bodySlow:
+	case st.bodySlow.Load(), errors.Is(context.Cause(r.Context()), errBodyStalled):
 		e.reject(st, kBadRequest, reasonBodyTimeout)
 	case errors.Is(context.Cause(r.Context()), errUpstreamTimeout):
 		// err is the cancellation; the cause says which deadline passed.
 		e.upstreamFailed(st, causeTimeout, context.Cause(r.Context()))
 		e.reject(st, kGatewayTimeout, reasonUpstreamTimeout)
+	case errors.Is(context.Cause(r.Context()), errShutdown):
+		// Unanswered, net/http would send an empty 200.
+		e.reject(st, kUnavailable, reasonShutdown)
 	case r.Context().Err() != nil:
 		// The client left; there is no one to answer.
 		st.reason, st.rejected = reasonClientGone, true
 		e.m.rejected[reasonClientGone].Add(1)
-	case st.bodyBad:
+	case st.bodyBad.Load():
 		e.reject(st, kBadRequest, reasonBodyInvalid)
 	case errors.As(err, &ne) && ne.Timeout():
 		e.upstreamFailed(st, causeTimeout, err)
@@ -330,22 +346,24 @@ type body struct {
 }
 
 func (b *body) Read(p []byte) (int, error) {
+	b.st.bodyWait.Store(true)
 	n, err := b.ReadCloser.Read(p)
+	b.st.bodyWait.Store(false)
 	var mbe *http.MaxBytesError
 	switch {
 	case err == nil:
 	case errors.Is(err, io.EOF):
 		_ = b.rc.SetReadDeadline(time.Time{})
 	case errors.As(err, &mbe):
-		b.st.bodyLarge = true
+		b.st.bodyLarge.Store(true)
 	case errors.Is(err, os.ErrDeadlineExceeded):
-		b.st.bodySlow = true
+		b.st.bodySlow.Store(true)
 	case errors.Is(err, http.ErrBodyReadAfterClose):
 		// The transport closes the body when the exchange fails, such as an HTTP/2 reset mid-upload; not the client's fault.
 	default:
 		// Broken framing, such as a bad chunk length. The transport returns
 		// it as the exchange's error, which would read as an upstream failure.
-		b.st.bodyBad = true
+		b.st.bodyBad.Store(true)
 	}
 	return n, err
 }

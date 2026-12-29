@@ -77,6 +77,12 @@ func TestCheckRejectsInvalidRules(t *testing.T) {
 		{"negated condition", Node{Field: "http.host", Operator: "eq", Value: Value{One: "a"}, Not: true}, nil, "group fields"},
 		{"condition with child rules", Node{Field: "http.host", Operator: "eq", Value: Value{One: "a"}, Rules: []Node{}}, nil, "group fields"},
 		{"condition with a combinator", Node{Field: "http.host", Operator: "eq", Value: Value{One: "a"}, Combinator: "or"}, nil, "group fields"},
+		// Read as a group, a condition with no field would lose its operator and value and match every request.
+		{"condition without a field", Node{Operator: "eq", Value: Value{One: "/admin"}}, nil, `unknown field ""`},
+		{"condition without a field inside a group", Node{Combinator: "or", Rules: []Node{rule("http.host", "eq", "a"), {Key: "x"}}}, nil, `unknown field ""`},
+		// strings.ToLower folds the Kelvin sign to "k", which would make a real header name out of a key that is not a token.
+		{"header name with a Kelvin sign", Node{Field: "http.request.headers", Key: "x-to\u212aen", Operator: "eq", Value: Value{One: "a"}}, nil, "header and cookie names contain only"},
+		{"mapped range shorter than /96", listRule("ip.src", "in", "::ffff:1.2.3.4/90"), nil, "can never match an IPv4 client"},
 		{"viewer field with no source configured", rule("ip.src.country", "eq", "AU"), &Env{Phase: PhaseConfig}, "no trusted source configured"},
 		{"viewer field the deployment lacks", rule("ip.src.asnum", "eq", "1"), &Env{Phase: PhaseConfig, ViewerAvailable: func(f string) bool { return f == "ip.src.country" }}, "no trusted source configured"},
 		{"jwt claim in config phase", Node{Field: "http.request.jwt.claims", Key: "sub", Operator: "eq", Value: Value{One: "a"}}, &Env{Phase: PhaseConfig}, "not available in the config phase"},

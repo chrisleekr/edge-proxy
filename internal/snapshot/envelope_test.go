@@ -38,6 +38,13 @@ func TestCompileWarns(t *testing.T) {
 		{"denylist naming trace context", func(c *Config) {
 			c.Global.RequestHeaders.Forward = Forward{Mode: "denylist", Names: []string{"tracestate"}}
 		}, "global.request_headers.forward.names[0]", "Tracestate is always forwarded"},
+		// An ip rule that expires or only logs leaves the header rule alone.
+		{"keyed only on a header beside an ip rule that expires", func(c *Config) {
+			c.RateLimitRules[0].ExpiresAt = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+		}, "rate_limit_rules[2].key", "no rule matching all requests keyed on ip blocks without expiring"},
+		{"keyed only on a header beside an ip rule that only logs", func(c *Config) {
+			c.RateLimitRules[0].Action = "log"
+		}, "rate_limit_rules[2].key", "no rule matching all requests keyed on ip blocks without expiring"},
 		{"rule overwritten by a later catch-all", func(c *Config) {
 			c.ConfigRules = append(c.ConfigRules, ConfigRule{ID: "catch-all", Expression: expr.True(), Settings: Settings{
 				Auth: &AuthSetting{Mode: "none"}, CORSPolicy: new(""), UpstreamTimeout: new(dur("5s")),

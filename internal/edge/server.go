@@ -101,8 +101,8 @@ func (s *Server) Run(ctx context.Context, public, internal net.Listener) error {
 
 	errLog := slog.NewLogLogger(s.log.Handler(), slog.LevelWarn)
 	in := &http.Server{Handler: s.internalMux(), ReadHeaderTimeout: s.cfg.ReadHeaderTimeout, IdleTimeout: s.cfg.IdleTimeout, ErrorLog: errLog}
-	base, cancelBase := context.WithCancel(context.Background())
-	defer cancelBase()
+	base, cancelBase := context.WithCancelCause(context.Background())
+	defer cancelBase(errShutdown)
 	pub := &http.Server{
 		Handler:           s.edge,
 		ReadHeaderTimeout: s.cfg.ReadHeaderTimeout,
@@ -163,7 +163,7 @@ func (s *Server) Run(ctx context.Context, public, internal net.Listener) error {
 	}
 	// Ends hijacked connections: ReverseProxy closes the upstream side of an
 	// upgrade when the request context is done.
-	cancelBase()
+	cancelBase(errShutdown)
 	_ = pub.Close()
 	_ = in.Close()
 	if s.m.tracing != nil {

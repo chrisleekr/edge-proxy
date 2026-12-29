@@ -221,7 +221,8 @@ func (p *poller) run(ctx context.Context) {
 }
 
 func (p *poller) delay(failures int) time.Duration {
-	return jitter(min(p.cfg.PollInterval<<min(failures, 6), time.Minute))
+	// Backoff stops at a minute, or at the interval when that is longer.
+	return jitter(min(p.cfg.PollInterval<<min(failures, 6), max(p.cfg.PollInterval, time.Minute)))
 }
 
 // jitter spreads the fleet by ±20% so admin isn't hit by every edge at once.

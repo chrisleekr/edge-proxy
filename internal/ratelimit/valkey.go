@@ -297,6 +297,11 @@ func (v *Valkey) refresh(ctx context.Context, c *client) error {
 				t.slots[s] = n
 			}
 		}
+		// A node that knows no slots gives nothing to route by. Storing its
+		// empty map would leave every call without a node.
+		if len(t.addrs) == 0 {
+			return errors.New("cluster slots: no node owns a slot")
+		}
 	}
 	for _, a := range t.addrs {
 		br := &breaker{}

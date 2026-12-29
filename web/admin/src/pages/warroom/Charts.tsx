@@ -498,7 +498,7 @@ interface ObservedRoute {
 }
 
 // Actions where the edge did not refuse the request, as admin's traffic count reads them; any other action is a refusal.
-const notRefused = new Set(['allow', 'upstream_timeout', 'upstream_error', 'upstream_tls', 'client_gone']);
+const notRefused = new Set(['allow', 'upstream_timeout', 'upstream_error', 'upstream_tls', 'client_gone', 'shutdown']);
 
 export function RoutesHit({ live, from, to, inView, ...w }: WidgetProps & { live: boolean; from: number; to: number; inView: string }) {
   // Routes are counted by the hour: Live shows the current hour, a period the span, which admin rounds out to whole hours.

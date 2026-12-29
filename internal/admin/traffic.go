@@ -52,7 +52,7 @@ type geoPoint struct {
 // notRefused are the actions where the edge did not refuse the request.
 // Anything else, including a name added later, is a refusal.
 var notRefused = map[string]bool{
-	"allow": true, "upstream_timeout": true, "upstream_error": true, "upstream_tls": true, "client_gone": true,
+	"allow": true, "upstream_timeout": true, "upstream_error": true, "upstream_tls": true, "client_gone": true, "shutdown": true,
 }
 
 type trafficKey struct {

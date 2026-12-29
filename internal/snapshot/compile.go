@@ -565,6 +565,8 @@ type validator struct {
 	cdn                       map[string]bool
 	issuers, locales, ruleIDs map[string]bool
 	siteWideIP                bool
+	// firmIP is set when a site-wide ip rule blocks and never expires.
+	firmIP bool
 	// schema1 is set when the stored config predates schema 2.
 	schema1 bool
 	// addedTemplates is the forbidden template upgrade added, which the
@@ -1439,7 +1441,9 @@ func (v *validator) rateLimitRules() {
 		// matcher for site-wide rules, so it would run on every host.
 		if siteWide(r) {
 			v.out.SiteWide = append(v.out.SiteWide, i)
-			v.siteWideIP = v.siteWideIP || r.Algorithm != "distinct" && slices.Contains(r.Key, "ip")
+			ip := r.Algorithm != "distinct" && slices.Contains(r.Key, "ip")
+			v.siteWideIP = v.siteWideIP || ip
+			v.firmIP = v.firmIP || ip && r.Action == "block" && r.ExpiresAt.IsZero()
 		}
 	}
 	if len(v.out.SiteWide) > MaxSiteWide {
@@ -1604,6 +1608,10 @@ func (v *validator) key(p string, parts []string) {
 	// Clients rotate header, cookie, query and body values to get fresh buckets.
 	if attacker && !partner && !v.siteWideIP {
 		v.err(p, "keys only on client-controlled values; add ip or jwt_claim, or add a rule matching all requests keyed on ip")
+	}
+	// A warning: refusing it would stop an upgraded edge loading a version it serves.
+	if attacker && !partner && v.siteWideIP && !v.firmIP {
+		v.warn(p, "keys only on client-controlled values, and no rule matching all requests keyed on ip blocks without expiring, so a client can get a fresh counter by changing the value; add ip or jwt_claim, or make that rule block with no expires_at")
 	}
 }
 

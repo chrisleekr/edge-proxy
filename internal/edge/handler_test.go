@@ -288,6 +288,30 @@ func TestSlowBody(t *testing.T) {
 	}
 }
 
+// A client that stalls its upload past the route's upstream timeout is the
+// slow side: a 400, and nothing counted against the upstream.
+func TestSlowBodyOutlastsUpstreamTimeout(t *testing.T) {
+	h := newHarness(t, nil)
+	c := testConfig(1)
+	c.Global.Defaults.BodyReadTimeout = dur(5 * time.Second)
+	h.load(envelope(c))
+	h.appHandler = func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write([]byte("partial"))
+		time.Sleep(1500 * time.Millisecond)
+		pw.Close()
+	}()
+	resp := h.do("POST", "/admin/upload", pr)
+	resp.Body.Close()
+	if resp.StatusCode != 400 || h.srv.m.rejected[reasonBodyTimeout].Load() != 1 {
+		t.Fatalf("status %d, body_timeout %d", resp.StatusCode, h.srv.m.rejected[reasonBodyTimeout].Load())
+	}
+	if got := upstreamErrors(t, h.srv.store.load().active.stats.counts()); len(got) != 0 {
+		t.Errorf("upstream_errors %v, want none", got)
+	}
+}
+
 // A client body with broken chunk framing is the client's error, a 400,
 // not an upstream failure.
 func TestMalformedChunkedBody(t *testing.T) {
@@ -398,6 +422,39 @@ func TestClientGone(t *testing.T) {
 	}
 	if h.srv.m.rejected[reasonClientGone].Load() != 1 {
 		t.Fatal("client_gone not recorded")
+	}
+}
+
+// A request still waiting on the upstream when SHUTDOWN_TIMEOUT runs out is
+// answered 503. Left unanswered, net/http would send an empty 200.
+func TestRequestCutByShutdown(t *testing.T) {
+	admin := newFakeAdmin(t, envelope(testConfig(1)))
+	h := newHarness(t, map[string]string{"ADMIN_URL": admin.srv.URL, "EDGE_SERVICE_TOKEN": "t0k", "DRAIN_DELAY": "1ms", "SHUTDOWN_TIMEOUT": "100ms"})
+	entered := make(chan struct{})
+	h.appHandler = func(w http.ResponseWriter, r *http.Request) { close(entered); <-r.Context().Done() }
+	pub, in := listen(t), listen(t)
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() { done <- h.srv.Run(ctx, pub, in) }()
+	waitFor(t, func() bool { return h.srv.ready() })
+	go func() { <-entered; stop() }()
+	req, _ := http.NewRequest("GET", "http://"+pub.Addr().String()+"/", nil)
+	req.Host = "api.example.com"
+	req.Header.Set("CloudFront-Viewer-Address", "198.51.100.7:1")
+	// The connection may close before the answer is sent.
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+		if resp.StatusCode != 503 {
+			t.Errorf("client got %d", resp.StatusCode)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return h.srv.edge.active.Load() == 0 })
+	m := h.metrics()
+	if gone, cut := m[`edge_rejected_total{reason="client_gone"}`], m[`edge_rejected_total{reason="shutdown"}`]; gone != 0 || cut != 1 {
+		t.Fatalf("client_gone %v, shutdown %v, want 0 and 1", gone, cut)
 	}
 }
 

@@ -50,6 +50,7 @@ Prometheus text at `GET :9090/metrics`, per replica.
     - `host` is a 400 for a Host the load balancer could read as a different host: a trailing dot, a port that is not a number, or brackets around anything but an IPv6 address.
     - `body_timeout` is a 400 for a body sent too slowly.
     - `body_invalid` is a 400 for a body that could not be read, such as broken chunk framing.
+    - `shutdown` is a request still waiting on the upstream when `SHUTDOWN_TIMEOUT` ran out.
     - `upstream_tls` is a failed TLS handshake with the upstream: it refused the handshake, or its certificate is not valid for the request's Host, which the client chose, or not trusted. Its error is on the request's access line.
 - `edge_request_duration_seconds`:
     - For SSE and WebSocket it measures the time to response headers, not the stream's lifetime.

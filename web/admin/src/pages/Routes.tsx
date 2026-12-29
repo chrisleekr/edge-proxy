@@ -129,6 +129,7 @@ const actionWords: Record<string, string> = {
   upstream_error: 'Upstream could not be reached',
   upstream_tls: 'Upstream TLS handshake failed',
   client_gone: 'Client left before the answer',
+  shutdown: 'Cut off: the edge was shutting down',
   panic: 'Edge error',
   untrusted_peer: 'Refused: not from a trusted proxy',
   ingress_secret: 'Refused: missing ingress secret',
@@ -151,8 +152,8 @@ const page = 100;
 
 // Actions that are not the edge refusing or shedding: the request was
 // forwarded, also by a log only rule, or limited (its own column), or the
-// upstream or client failed it.
-const notRefused = new Set(['allow', 'rate_limited', 'upstream_timeout', 'upstream_error', 'upstream_tls', 'client_gone']);
+// upstream, client or edge shutdown ended it.
+const notRefused = new Set(['allow', 'rate_limited', 'upstream_timeout', 'upstream_error', 'upstream_tls', 'client_gone', 'shutdown']);
 
 // Derived figures for one route, shared by the list and the detail page.
 function figures(r: RouteStats) {

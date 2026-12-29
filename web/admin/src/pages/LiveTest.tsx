@@ -464,6 +464,7 @@ const actionWords: Record<string, string> = {
   upstream_error: 'Went through, but the upstream failed',
   upstream_tls: 'Went through, but the upstream failed',
   client_gone: 'The client left before the answer',
+  shutdown: 'Cut off, because the edge was shutting down',
 };
 
 // outcome says what happened to a request and what the draft would do.
