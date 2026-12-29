@@ -98,10 +98,11 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 		st.bodies.held.Add(-b.textRoom)
 		b.textRoom = 0
 	}
+	var rc *http.ResponseController
 	if r.ContentLength != 0 && !buffered {
 		// A slow-body client can't hold a connection forever, and the
 		// deadline is cleared at EOF so it never cuts a response stream.
-		rc := http.NewResponseController(st.sw.ResponseWriter)
+		rc = http.NewResponseController(st.sw.ResponseWriter)
 		_ = rc.SetReadDeadline(st.start.Add(time.Duration(st.ver.c.Config.Global.Defaults.BodyReadTimeout)))
 		r.Body = &body{ReadCloser: http.MaxBytesReader(st.sw.ResponseWriter, r.Body, st.set.bodyLimit), rc: rc, st: st}
 	}
@@ -120,6 +121,15 @@ func (e *Edge) proxy(st *reqState, r *http.Request) {
 		cancel(errUpstreamTimeout)
 	})
 	defer timer.Stop()
+	if rc != nil {
+		// The transport reports a failed exchange only after a pending body
+		// read returns, so a silent client would hold up the answer.
+		defer context.AfterFunc(ctx, func() {
+			if st.bodyWait.Load() {
+				_ = rc.SetReadDeadline(time.Unix(1, 0))
+			}
+		})()
+	}
 
 	st.upTimer = timer
 	// st.ctx wraps ctx, so one WithContext copy of r carries both.
@@ -257,8 +267,8 @@ func (e *Edge) proxyError(st *reqState, r *http.Request, err error) {
 	switch {
 	case st.bodyLarge.Load():
 		e.reject(st, kPayloadTooLarge, reasonPayloadTooLarge)
-	case st.bodySlow.Load(), errors.Is(context.Cause(r.Context()), errBodyStalled):
-		e.reject(st, kBadRequest, reasonBodyTimeout)
+	// The causes come before bodySlow: ending the exchange also ends a pending
+	// body read, which sets it.
 	case errors.Is(context.Cause(r.Context()), errUpstreamTimeout):
 		// err is the cancellation; the cause says which deadline passed.
 		e.upstreamFailed(st, causeTimeout, context.Cause(r.Context()))
@@ -266,6 +276,8 @@ func (e *Edge) proxyError(st *reqState, r *http.Request, err error) {
 	case errors.Is(context.Cause(r.Context()), errShutdown):
 		// Unanswered, net/http would send an empty 200.
 		e.reject(st, kUnavailable, reasonShutdown)
+	case st.bodySlow.Load(), errors.Is(context.Cause(r.Context()), errBodyStalled):
+		e.reject(st, kBadRequest, reasonBodyTimeout)
 	case r.Context().Err() != nil:
 		// The client left; there is no one to answer.
 		st.reason, st.rejected = reasonClientGone, true

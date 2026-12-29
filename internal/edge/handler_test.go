@@ -297,13 +297,14 @@ func TestSlowBodyOutlastsUpstreamTimeout(t *testing.T) {
 	h.load(envelope(c))
 	h.appHandler = func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }
 	pr, pw := io.Pipe()
-	go func() {
-		_, _ = pw.Write([]byte("partial"))
-		time.Sleep(1500 * time.Millisecond)
-		pw.Close()
-	}()
+	defer pw.Close() // the client stays silent until it has the answer
+	go func() { _, _ = pw.Write([]byte("partial")) }()
+	start := time.Now()
 	resp := h.do("POST", "/admin/upload", pr)
 	resp.Body.Close()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("answered after %s, want about the 1s upstream timeout", took)
+	}
 	if resp.StatusCode != 400 || h.srv.m.rejected[reasonBodyTimeout].Load() != 1 {
 		t.Fatalf("status %d, body_timeout %d", resp.StatusCode, h.srv.m.rejected[reasonBodyTimeout].Load())
 	}
@@ -425,40 +426,51 @@ func TestClientGone(t *testing.T) {
 	}
 }
 
-// A request still waiting on the upstream when SHUTDOWN_TIMEOUT runs out is
+// A request still in its upstream exchange when SHUTDOWN_TIMEOUT runs out is
 // answered 503 and logged before Run returns, since the process exits then.
 // Left unanswered, net/http would send an empty 200.
 func TestRequestCutByShutdown(t *testing.T) {
-	admin := newFakeAdmin(t, envelope(testConfig(1)))
-	h := newHarness(t, map[string]string{"ADMIN_URL": admin.srv.URL, "EDGE_SERVICE_TOKEN": "t0k", "DRAIN_DELAY": "1ms", "SHUTDOWN_TIMEOUT": "100ms"})
-	entered := make(chan struct{})
-	h.appHandler = func(w http.ResponseWriter, r *http.Request) { close(entered); <-r.Context().Done() }
-	pub, in := listen(t), listen(t)
-	ctx, stop := context.WithCancel(t.Context())
-	done := make(chan error)
-	go func() { done <- h.srv.Run(ctx, pub, in) }()
-	waitFor(t, func() bool { return h.srv.ready() })
-	go func() { <-entered; stop() }()
-	req, _ := http.NewRequest("GET", "http://"+pub.Addr().String()+"/", nil)
-	req.Host = "api.example.com"
-	req.Header.Set("CloudFront-Viewer-Address", "198.51.100.7:1")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 503 {
-		t.Errorf("client got %d", resp.StatusCode)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if logs := h.logs.String(); !strings.Contains(logs, `"edge.action":"shutdown"`) {
-		t.Errorf("no access line for the cut request when Run returned: %s", logs)
-	}
-	m := h.metrics()
-	if gone, cut := m[`edge_rejected_total{reason="client_gone"}`], m[`edge_rejected_total{reason="shutdown"}`]; gone != 0 || cut != 1 {
-		t.Fatalf("client_gone %v, shutdown %v, want 0 and 1", gone, cut)
+	stalled, client := io.Pipe()
+	defer client.Close()
+	go func() { _, _ = client.Write([]byte("partial")) }()
+	for name, body := range map[string]io.Reader{"waiting on the upstream": nil, "still uploading": stalled} {
+		t.Run(name, func(t *testing.T) {
+			admin := newFakeAdmin(t, envelope(testConfig(1)))
+			h := newHarness(t, map[string]string{"ADMIN_URL": admin.srv.URL, "EDGE_SERVICE_TOKEN": "t0k", "DRAIN_DELAY": "1ms", "SHUTDOWN_TIMEOUT": "100ms"})
+			entered := make(chan struct{})
+			h.appHandler = func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+			}
+			pub, in := listen(t), listen(t)
+			ctx, stop := context.WithCancel(t.Context())
+			done := make(chan error)
+			go func() { done <- h.srv.Run(ctx, pub, in) }()
+			waitFor(t, func() bool { return h.srv.ready() })
+			go func() { <-entered; stop() }()
+			req, _ := http.NewRequest("POST", "http://"+pub.Addr().String()+"/", body)
+			req.Host = "api.example.com"
+			req.Header.Set("CloudFront-Viewer-Address", "198.51.100.7:1")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 503 {
+				t.Errorf("client got %d", resp.StatusCode)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if logs := h.logs.String(); !strings.Contains(logs, `"edge.action":"shutdown"`) {
+				t.Errorf("no access line for the cut request when Run returned: %s", logs)
+			}
+			m := h.metrics()
+			if gone, cut := m[`edge_rejected_total{reason="client_gone"}`], m[`edge_rejected_total{reason="shutdown"}`]; gone != 0 || cut != 1 {
+				t.Fatalf("client_gone %v, shutdown %v, want 0 and 1", gone, cut)
+			}
+		})
 	}
 }
 
