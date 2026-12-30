@@ -1435,15 +1435,22 @@ test('an autopilot setting changed elsewhere during a save is not saved back ove
   await page.route('**/api/settings/autopilot', async (r) => {
     if (r.request().method() !== 'PUT') return r.fallback();
     const response = await r.fetch();
-    // Another tab turns the sweep back on before this page hears of its save.
+    // Another tab turns the sweep back on and protects a network before this page hears of its save.
     const url = r.request().url();
-    const now = (await (await page.request.get(url)).json()) as object;
-    expect((await page.request.put(url, { data: { ...now, sweep_enabled: true } })).ok()).toBe(true);
+    const now = (await (await page.request.get(url)).json()) as { protected_subjects: string[] };
+    const theirs = { ...now, sweep_enabled: true, protected_subjects: [...now.protected_subjects, '198.51.100.0/24'] };
+    expect((await page.request.put(url, { data: theirs })).ok()).toBe(true);
     await held;
     await r.fulfill({ response });
   });
+  const subject = (n: number) => page.getByLabel(`Protected subject ${n}`, { exact: true });
   await page.getByRole('checkbox', { name: 'Hourly sweep' }).uncheck();
+  await page.getByRole('button', { name: '+ Add a protected subject' }).click();
+  await subject(1).fill('203.0.113.0/24');
   await save();
+  // A list changed and put back holds what the save sent, so it is not an edit.
+  await subject(1).fill('203.0.113.0/25');
+  await subject(1).fill('203.0.113.0/24');
   await page.getByRole('checkbox', { name: 'Daily review' }).uncheck();
   // A cleared number is an edit too, though it has no value.
   const enforcing = page.getByLabel('Enforce rules at once');
@@ -1454,14 +1461,18 @@ test('an autopilot setting changed elsewhere during a save is not saved back ove
   await page.unroute('**/api/settings/autopilot');
   await expect(page.getByRole('checkbox', { name: 'Daily review' })).not.toBeChecked();
   await expect(enforcing).toHaveValue('');
+  await expect(subject(2)).toHaveValue('198.51.100.0/24');
   await enforcing.fill(before);
   await save();
   await expect(page.getByRole('status').filter({ hasText: 'Autopilot settings saved.' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('checkbox', { name: 'Hourly sweep' })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Daily review' })).not.toBeChecked();
-  // Later tests rely on the review.
+  await expect(subject(2)).toHaveValue('198.51.100.0/24');
+  // Later tests rely on the review, and on no protected subjects.
   await page.getByRole('checkbox', { name: 'Daily review' }).check();
+  await page.getByRole('button', { name: 'Remove protected subject 2' }).click();
+  await page.getByRole('button', { name: 'Remove protected subject 1' }).click();
   await save();
   await expect(page.getByRole('status').filter({ hasText: 'Autopilot settings saved.' })).toBeVisible();
 });

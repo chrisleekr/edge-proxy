@@ -754,9 +754,9 @@ function SettingsCard({ canManage }: { canManage: boolean }) {
   const save = useMutation({
     mutationFn: (sent: Partial<Settings>) => api('PUT', '/api/settings/autopilot', { ...q.data, ...sent }),
     onSuccess: (_, sent) => {
-      // Edits made while the save ran stay, without what it saved.
+      // Edits made while the save ran stay, without what it saved. By value: a list put back is a new array.
       setEdit((e) => {
-        const left = Object.entries(e ?? {}).filter(([k, x]) => !(k in sent) || x !== sent[k]);
+        const left = Object.entries(e ?? {}).filter(([k, x]) => !(k in sent) || JSON.stringify(x) !== JSON.stringify(sent[k]));
         return left.length ? Object.fromEntries(left) : undefined;
       });
       return qc.invalidateQueries({ queryKey: ['autopilot'] });
