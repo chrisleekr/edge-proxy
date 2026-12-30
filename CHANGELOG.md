@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.10.1](https://github.com/chrisleekr/edge-proxy/compare/v1.10.0...v1.10.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **admin:** stop wrong guard rollbacks, hung leaders and lost edits ([#86](https://github.com/chrisleekr/edge-proxy/issues/86)) ([cfa0448](https://github.com/chrisleekr/edge-proxy/commit/cfa04483aa147c2778f977ece8ff4b4b51389d68))
+* **edge:** tighten shutdown, slow uploads, SSRF guard and rule checks ([#85](https://github.com/chrisleekr/edge-proxy/issues/85)) ([8c1e9ec](https://github.com/chrisleekr/edge-proxy/commit/8c1e9ec32dc9a095d89115df4f8f982f6dbba2bd))
+
 ## [1.10.0](https://github.com/chrisleekr/edge-proxy/compare/v1.9.0...v1.10.0) (2026-12-28)
 
 
