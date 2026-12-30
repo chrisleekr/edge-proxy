@@ -216,6 +216,7 @@ function LineIssues({ error }: { error: unknown }) {
 // name is never checked against the rules that use it.
 function EditList({ s, onDone }: { s: Source; onDone: () => void }) {
   const typed = s.url === '';
+  const qc = useQueryClient();
   const entries = useQuery({ queryKey: ['ip-list-entries', s.id], queryFn: () => api<{ entries: string }>('GET', `/api/ip-lists/${s.id}/entries`), enabled: typed });
   // The list refetches every minute: compare against what the form opened with.
   const [start] = useState(s);
@@ -231,7 +232,11 @@ function EditList({ s, onDone }: { s: Source; onDone: () => void }) {
     ...(wide !== start.wide && { wide }),
     ...(typed && text !== undefined && text !== entries.data?.entries && { entries: text }),
   };
-  const save = useMutation({ mutationFn: () => api('PATCH', `/api/ip-lists/${s.id}`, patch), onSuccess: onDone });
+  const save = useMutation({
+    mutationFn: () => api('PATCH', `/api/ip-lists/${s.id}`, patch),
+    // Cached entries are from before the save, and typing over them would undo it.
+    onSuccess: () => (qc.removeQueries({ queryKey: ['ip-list-entries', s.id] }), onDone()),
+  });
   const changed = Object.keys(patch).length > 0;
   const count = body.split('\n').filter((l) => l.trim()).length;
   return (

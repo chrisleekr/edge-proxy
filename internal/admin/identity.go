@@ -140,10 +140,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	name := strings.ToLower(in.Username)
-	if len(name) > 64 {
-		name = name[:64] // audit stores what was tried, bounded
-	}
+	// Audit stores what was tried, bounded. Postgres refuses a NUL or a cut character as text.
+	tried := strings.ToLower(in.Username)
+	name := strings.ReplaceAll(strings.ToValidUTF8(tried[:min(len(tried), 64)], ""), "\x00", "")
 	if !s.throttle(name, s.peer(r)) {
 		return errTooMany
 	}
@@ -152,6 +151,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		WHERE u.username = $1 AND NOT u.disabled`, name).Scan(&userID, &hash)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if name != tried {
+		userID = "" // what is left of the name may be someone else's
 	}
 	if userID == "" {
 		hash = dummyHash // same work as a wrong password, so timing doesn't reveal users

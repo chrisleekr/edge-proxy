@@ -151,7 +151,12 @@ test('a rule built with And and Or survives a trip through text', async () => {
   const root = page.locator('.ruleGroup').first();
   await root.locator('.ruleGroup-addRule').first().click();
   const first = page.locator('.rule').nth(0);
+  // A header name typed first must not follow the condition to a field that
+  // takes none: the server would refuse the rule with no input left to clear.
+  await first.locator('.rule-fields').selectOption('http.request.headers');
+  await first.getByLabel('Key').fill('x-api-key');
   await first.locator('.rule-fields').selectOption('http.request.uri.path');
+  await expect(first.getByLabel('Key')).toHaveCount(0);
   await first.getByLabel('Value').fill('/login');
   await root.locator('.ruleGroup-addGroup').first().click();
   const inner = page.locator('.ruleGroup .ruleGroup');
@@ -232,6 +237,40 @@ test('the guard form saves a percent as a ratio', async () => {
   await page.getByRole('button', { name: 'Use the form' }).click();
   await edgeFloor().fill('1');
   await saveGuard();
+});
+
+test('guard JSON still being typed stays when a save finishes', async () => {
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route('**/api/settings/guard', async (r) => {
+    if (r.request().method() === 'PUT') await held;
+    await r.continue();
+  });
+  await nav('Settings');
+  const floor = page.getByRole('listitem').filter({ has: page.getByText('Edge 5xx', { exact: true }) }).getByLabel('Never below');
+  await floor.fill('2');
+  await page.getByRole('button', { name: 'Edit as JSON' }).click();
+  await page.getByRole('button', { name: 'Save guard settings' }).click();
+  await confirm('Save guard settings');
+  const editor = page.getByLabel('Guard settings', { exact: true });
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.type('unfinished');
+  const reloaded = page.waitForResponse((r) => r.url().endsWith('/api/settings/guard') && r.request().method() === 'GET');
+  release();
+  await reloaded;
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(editor).toContainText('unfinished');
+  await expect(page.getByRole('alert').filter({ hasText: 'Not valid JSON' })).toBeVisible();
+  await page.unroute('**/api/settings/guard');
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(editor).not.toContainText('unfinished');
+  // Put the default 1% back so later tests see the default guard.
+  await page.getByRole('button', { name: 'Use the form' }).click();
+  await floor.fill('1');
+  await page.getByRole('button', { name: 'Save guard settings' }).click();
+  await confirm('Save guard settings');
+  await expect(page.getByRole('status').filter({ hasText: 'Guard settings saved.' })).toBeVisible();
 });
 
 test('a rule gets its own notification setting, which outlives a reload', async () => {
@@ -1383,6 +1422,59 @@ test('turning the hourly sweep off is saved, shown in the status card, and turne
   await page.reload();
   await expect(page.getByRole('checkbox', { name: 'Hourly sweep' })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Daily review' })).toBeChecked();
+});
+
+test('an autopilot setting changed elsewhere during a save is not saved back over', async () => {
+  await page.goto('/autopilot?tab=settings');
+  const save = async () => {
+    await page.getByRole('button', { name: 'Save autopilot settings' }).click();
+    await confirm('Save autopilot settings');
+  };
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route('**/api/settings/autopilot', async (r) => {
+    if (r.request().method() !== 'PUT') return r.fallback();
+    const response = await r.fetch();
+    // Another tab turns the sweep back on and protects a network before this page hears of its save.
+    const url = r.request().url();
+    const now = (await (await page.request.get(url)).json()) as { protected_subjects: string[] };
+    const theirs = { ...now, sweep_enabled: true, protected_subjects: [...now.protected_subjects, '198.51.100.0/24'] };
+    expect((await page.request.put(url, { data: theirs })).ok()).toBe(true);
+    await held;
+    await r.fulfill({ response });
+  });
+  const subject = (n: number) => page.getByLabel(`Protected subject ${n}`, { exact: true });
+  await page.getByRole('checkbox', { name: 'Hourly sweep' }).uncheck();
+  await page.getByRole('button', { name: '+ Add a protected subject' }).click();
+  await subject(1).fill('203.0.113.0/24');
+  await save();
+  // A list changed and put back holds what the save sent, so it is not an edit.
+  await subject(1).fill('203.0.113.0/25');
+  await subject(1).fill('203.0.113.0/24');
+  await page.getByRole('checkbox', { name: 'Daily review' }).uncheck();
+  // A cleared number is an edit too, though it has no value.
+  const enforcing = page.getByLabel('Enforce rules at once');
+  const before = await enforcing.inputValue();
+  await enforcing.fill('');
+  release();
+  await expect(page.getByRole('checkbox', { name: 'Hourly sweep' })).toBeChecked();
+  await page.unroute('**/api/settings/autopilot');
+  await expect(page.getByRole('checkbox', { name: 'Daily review' })).not.toBeChecked();
+  await expect(enforcing).toHaveValue('');
+  await expect(subject(2)).toHaveValue('198.51.100.0/24');
+  await enforcing.fill(before);
+  await save();
+  await expect(page.getByRole('status').filter({ hasText: 'Autopilot settings saved.' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('checkbox', { name: 'Hourly sweep' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Daily review' })).not.toBeChecked();
+  await expect(subject(2)).toHaveValue('198.51.100.0/24');
+  // Later tests rely on the review, and on no protected subjects.
+  await page.getByRole('checkbox', { name: 'Daily review' }).check();
+  await page.getByRole('button', { name: 'Remove protected subject 2' }).click();
+  await page.getByRole('button', { name: 'Remove protected subject 1' }).click();
+  await save();
+  await expect(page.getByRole('status').filter({ hasText: 'Autopilot settings saved.' })).toBeVisible();
 });
 
 test('Investigate from a rule opens a case that leads with its answer, and Find opens it by its rule', async () => {
@@ -2977,7 +3069,9 @@ test('a rule is tested on live traffic from its page, which marks what matched a
     await expect.poll(running, { timeout: 5000 }).toBeNull();
     await other.goto('/rules/config/block-traversal');
     await other.getByRole('button', { name: 'Test on live traffic', exact: true }).click();
-    await expect.poll(running).not.toBeNull();
+    // Until the page has the test's ID, closing it can't stop the test.
+    await expect(other.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+    expect(await running()).not.toBeNull();
     await other.close({ runBeforeUnload: true });
     await expect.poll(running, { timeout: 5000 }).toBeNull();
     await page.unroute('**/api/capture/*/results');

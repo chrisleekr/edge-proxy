@@ -513,6 +513,14 @@ func TestFirstSaveRefusesDraftCreatedWhileWaiting(t *testing.T) {
 	}
 }
 
+// A file with no tests is a config with no tests.
+func TestImportWithoutTests(t *testing.T) {
+	h := newHarness(t)
+	h.user("pub", "publisher")
+	pub := h.signedIn("pub")
+	status(t, pub.do("POST", "/api/import", map[string]any{"config": testConfig(), "message": "Promote from staging"}), 201)
+}
+
 // A first save is stale once an import or revert has published since the
 // draft was read. Taken as current, it would record the new version as its
 // base, and the next publish would quietly put back the rules read before.

@@ -752,8 +752,15 @@ function SettingsCard({ canManage }: { canManage: boolean }) {
   const [edit, setEdit] = useState<Partial<Settings>>();
   useLeaveGuard(edit ? 'The autopilot settings have changes that are not saved. Leave and lose them?' : undefined);
   const save = useMutation({
-    mutationFn: () => api('PUT', '/api/settings/autopilot', { ...q.data, ...edit }),
-    onSuccess: () => (setEdit(undefined), qc.invalidateQueries({ queryKey: ['autopilot'] })),
+    mutationFn: (sent: Partial<Settings>) => api('PUT', '/api/settings/autopilot', { ...q.data, ...sent }),
+    onSuccess: (_, sent) => {
+      // Edits made while the save ran stay, without what it saved. By value: a list put back is a new array.
+      setEdit((e) => {
+        const left = Object.entries(e ?? {}).filter(([k, x]) => !(k in sent) || JSON.stringify(x) !== JSON.stringify(sent[k]));
+        return left.length ? Object.fromEntries(left) : undefined;
+      });
+      return qc.invalidateQueries({ queryKey: ['autopilot'] });
+    },
   });
   if (!q.data) return <Pending error={q.error} />;
   const v: Settings = { ...q.data, ...edit };
@@ -886,7 +893,7 @@ function SettingsCard({ canManage }: { canManage: boolean }) {
           action="Save autopilot settings"
           confirm="They apply from the autopilot's next run. Rules already live keep the expiry they have."
           disabled={!canManage || !edit || save.isPending}
-          onConfirm={() => save.mutate()}
+          onConfirm={() => save.mutate(edit!)}
         >
           Save autopilot settings
         </ConfirmButton>

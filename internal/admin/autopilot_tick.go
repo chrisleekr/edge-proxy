@@ -64,9 +64,9 @@ func (s *Server) runAutopilot(ctx context.Context) error {
 	// A refused publish is tried again with less. First without new rules,
 	// which are rejected with the reason (compile on 422; schema or
 	// deployment on 409), so a stuck proposal never holds back renewals.
-	// Then, on a 409, with removals only, which wait on no edge. A 422
-	// without new rules would refuse removals too, since what remains
-	// already ran.
+	// Then with removals only, which wait on no edge and compile as edges
+	// do: a renewal that admin's own deployment refuses must not keep a
+	// rolled back rule blocking.
 	gate, why := tickAll, ""
 	for {
 		err = s.tickRules(ctx, gate, why)
@@ -76,7 +76,7 @@ func (s *Server) runAutopilot(ctx context.Context) error {
 			gate, why = tickNoNew, "compile"
 		case ok && gate == tickAll && p.Status == http.StatusConflict:
 			gate, why = tickNoNew, cmp.Or(p.held, "deployment")
-		case ok && gate == tickNoNew && p.Status == http.StatusConflict:
+		case ok && gate == tickNoNew && (p.Status == http.StatusConflict || p.Status == http.StatusUnprocessableEntity):
 			gate = tickRemovals
 		default:
 			return err

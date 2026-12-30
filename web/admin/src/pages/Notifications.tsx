@@ -362,8 +362,9 @@ function Settings({ canManage }: { canManage: boolean }) {
   const [edit, setEdit] = useState<JsonObject>();
   useLeaveGuard(edit !== undefined ? 'The notification settings have changes that are not saved. Leave and lose them?' : undefined);
   const save = useMutation({
-    mutationFn: () => api('PUT', '/api/settings/notifications', edit),
-    onSuccess: () => (setEdit(undefined), qc.invalidateQueries({ queryKey: ['notifications'] })),
+    mutationFn: (sent: JsonObject) => api('PUT', '/api/settings/notifications', sent),
+    // Edits made while the save ran stay.
+    onSuccess: (_, sent) => (setEdit((e) => (e === sent ? undefined : e)), qc.invalidateQueries({ queryKey: ['notifications'] })),
   });
   if (!q.data) return <Pending error={q.error} />;
   const value = edit ?? q.data;
@@ -429,7 +430,7 @@ function Settings({ canManage }: { canManage: boolean }) {
           action="Save notification settings"
           confirm="They apply from the next check, about a minute from now, without a publish."
           disabled={!canManage || !edit || save.isPending}
-          onConfirm={() => save.mutate()}
+          onConfirm={() => save.mutate(edit!)}
         >
           Save notification settings
         </ConfirmButton>

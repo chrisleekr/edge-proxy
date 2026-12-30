@@ -217,7 +217,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, _ *principal) (e
 	}
 	// Before the bans, which can fail: the edge never resends, so its counts
 	// are kept either way.
-	s.agg.add(s.now(), rep.Versions)
+	s.agg.add(s.now, rep.Versions)
 	ingested = true
 	if err := s.recordBans(r.Context(), rep.Instance, bans); err != nil {
 		return err
@@ -377,16 +377,24 @@ type aggregator struct {
 	m  map[aggKey]*minuteAgg
 }
 
-func (a *aggregator) add(now time.Time, counts []edge.StatsCounts) {
+// maxAggKeys bounds the (minute, version) entries held between flushes. A
+// fleet reports the active version, a canary and a few autopilot versions.
+const maxAggKeys = 256
+
+func (a *aggregator) add(now func() time.Time, counts []edge.StatsCounts) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	// The minute is taken under the lock, so nothing is added to a minute
+	// The clock is read under the lock, so nothing is added to a minute
 	// after flush has written it.
-	minute := now.UTC().Truncate(time.Minute)
+	minute := now().UTC().Truncate(time.Minute)
 	for _, c := range counts {
 		k := aggKey{minute, c.Version}
 		m := a.m[k]
 		if m == nil {
+			// Version numbers come from the reporter, so they can't key an unbounded map.
+			if len(a.m) >= maxAggKeys {
+				continue
+			}
 			m = &minuteAgg{rules: map[string]*edge.RuleCounts{}, top: map[string]*edge.TopCount{}, outcomes: map[string]*edge.RuleOutcome{}}
 			a.m[k] = m
 		}

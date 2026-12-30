@@ -445,7 +445,9 @@ func (s *Server) tokenPrincipal(ctx context.Context, db *pgxpool.Pool, h []byte,
 	p.userID, p.username = *userID, *username
 	owner, err := s.userPerms(ctx, p.userID)
 	for _, sc := range scopes {
-		p.perms[sc] = owner[sc]
+		if owner[sc] {
+			p.perms[sc] = true
+		}
 	}
 	return p, err
 }

@@ -45,6 +45,93 @@ func TestGuardAbortsABadCanary(t *testing.T) {
 	h.wantMetrics(`admin_guard_actions_total{action="canary_abort"} 1`, `admin_guard_actions_total{action="rollback"} 0`, `admin_publishes_total{source="guard_rollback"} 0`)
 }
 
+// An aborted canary never served everyone, so a later rollback goes back
+// past it to the version that did.
+func TestGuardRollsBackPastAnAbortedCanary(t *testing.T) {
+	h, pub := published(t)
+	c := testConfig()
+	c.RateLimitRules[0].Limit = 7
+	status(t, pub.save(pub.revision(), c, adminTest), 200)
+	status(t, pub.do("POST", "/api/publish", map[string]any{"message": "v2", "canary_percent": 10}, "If-Match", pub.revision()), 201)
+	status(t, pub.do("POST", "/api/canary/abort", map[string]string{"reason": "bad"}), 204)
+	status(t, pub.do("POST", "/api/draft/rebase", nil, "If-Match", pub.revision()), 200)
+	h.advance(20 * time.Minute)
+	h.putStats(1, 10, 2_000, 0, 10, []int64{2_000}, "[]", "[]")
+	h.advance(time.Minute)
+	c = testConfig()
+	c.RateLimitRules[0].Limit = 9
+	status(t, pub.save(pub.revision(), c, adminTest), 200)
+	status(t, pub.publishDraft("v3"), 201)
+	h.advance(5 * time.Minute)
+	h.live("edge-a", 3)
+	h.putStats(3, 4, 2_000, 0, 400, []int64{2_000}, "[]", "[]")
+	if err := h.s.runGuard(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if out := outcomeOf(t, pub, 3); out.Decision != "rollback" || out.Baseline != 1 {
+		t.Fatalf("decision %s against version %d, want rollback against 1", out.Decision, out.Baseline)
+	}
+	if got := pub.version(4); *got.BasedOn != 1 || limitOf(got.Config, "login") != 10 {
+		t.Fatalf("restored version %d with login limit %d, want version 1 with 10", *got.BasedOn, limitOf(got.Config, "login"))
+	}
+}
+
+// The traffic before a guard rollback is mostly the version it replaced, so
+// that version is its baseline, not a canary aborted since or the version it
+// restored. Otherwise a rule the replaced version changed reads as unchanged.
+func TestGuardComparesARollbackWithTheVersionItReplaced(t *testing.T) {
+	h, pub := published(t)
+	h.putStats(1, 10, 2_000, 0, 10, []int64{2_000}, "[]", "[]")
+	h.advance(time.Minute)
+	c := testConfig()
+	c.RateLimitRules[0].Limit = 9
+	status(t, pub.save(pub.revision(), c, adminTest), 200)
+	status(t, pub.publishDraft("v2"), 201)
+	h.advance(2 * time.Minute)
+	c.RateLimitRules[0].Limit = 7
+	status(t, pub.save(pub.revision(), c, adminTest), 200)
+	status(t, pub.do("POST", "/api/publish", map[string]any{"message": "v3", "canary_percent": 10}, "If-Match", pub.revision()), 201)
+	if err := h.s.runGuard(t.Context()); err != nil { // judges the canary, against version 2
+		t.Fatal(err)
+	}
+	status(t, pub.do("POST", "/api/canary/abort", map[string]string{"reason": "bad"}), 204)
+	h.advance(3 * time.Minute)
+	h.live("edge-a", 2)
+	h.putStats(2, 4, 2_000, 0, 400, []int64{2_000}, "[]", "[]")
+	for range 2 { // rolls version 2 back, then judges the rollback
+		if err := h.s.runGuard(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v := pub.version(4); v.Source != "guard_rollback" || *v.BasedOn != 1 {
+		t.Fatalf("version 4 is %s based on %d, want a guard rollback to 1", v.Source, *v.BasedOn)
+	}
+	if out := outcomeOf(t, pub, 4); out.Baseline != 2 {
+		t.Fatalf("rollback compared with version %d, want 2", out.Baseline)
+	}
+}
+
+// With no edge reporting, nothing says the version failed to load, and a
+// rollback would reach no edge anyway.
+func TestGuardKeepsAVersionWhenNoEdgeReports(t *testing.T) {
+	h, pub := published(t)
+	h.putStats(1, 10, 2_000, 0, 0, []int64{2_000}, "[]", "[]")
+	h.advance(time.Minute)
+	c := testConfig()
+	c.RateLimitRules[0].Limit = 9
+	status(t, pub.save(pub.revision(), c, adminTest), 200)
+	status(t, pub.publishDraft("v2"), 201)
+	h.live("edge-a", 2)
+	h.advance(5 * time.Minute) // edge-a was last seen 5 minutes ago
+	h.putStats(2, 4, 2_000, 0, 0, []int64{2_000}, "[]", "[]")
+	if err := h.s.runGuard(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if out := outcomeOf(t, pub, 2); out.Decision == "rollback" || pub.version(2).Status != "active" || out.Signals["fleet_adoption"].Detail != "no edge reporting" {
+		t.Fatalf("decision %s, version 2 is %s: %+v", out.Decision, pub.version(2).Status, out.Signals["fleet_adoption"])
+	}
+}
+
 // The guard judges state it read before taking the publish lock. If an
 // operator promoted the canary meanwhile, the guard must not roll back what
 // is now the active version.
